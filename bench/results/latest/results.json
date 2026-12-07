@@ -298,7 +298,7 @@
           "total": 54
         }
       },
-      "version": "v0.1 development"
+      "version": "0.1.0"
     },
     {
       "carriers": {
@@ -443,7 +443,7 @@
           "total": 54
         }
       },
-      "version": "v0.1 development"
+      "version": "0.1.0"
     }
   ]
 }

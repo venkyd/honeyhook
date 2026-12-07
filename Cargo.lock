@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "getrandom",
  "honeyhook-core",
@@ -249,7 +249,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-core"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "aho-corasick",
  "criterion",
@@ -260,7 +260,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-server"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "hmac",

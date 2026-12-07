@@ -102,3 +102,10 @@ jobs:
         with:
           name: scoreboard
           path: bench/results/latest
+
+  demo:
+    name: Five-minute demo
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: demo/run.sh

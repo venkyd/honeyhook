@@ -11,8 +11,8 @@ Recall is the share of requests holding a planted token that the detector denied
 | Detector | Mode | Version | Tier 0: verbatim | Tier 1: encodings | Tier 2: structural | False positives |
 |---|---|---|---|---|---|---|
 | anthropics/honeytokens | exact | 0.2.0 at 0d5f487 | 100% (54/54) | 0% (0/864) | 0% (0/360) | 0 of 1,908 (below 0.16% at 95% confidence) |
-| honeyhook | exact-only | v0.1 development | 100% (54/54) | 0% (0/864) | 0% (0/360) | 0 of 1,908 (below 0.16% at 95% confidence) |
-| honeyhook | decoding | v0.1 development | 100% (54/54) | 69% (594/864) | 0% (0/360) | 0 of 1,908 (below 0.16% at 95% confidence) |
+| honeyhook | exact-only | 0.1.0 | 100% (54/54) | 0% (0/864) | 0% (0/360) | 0 of 1,908 (below 0.16% at 95% confidence) |
+| honeyhook | decoding | 0.1.0 | 100% (54/54) | 69% (594/864) | 0% (0/360) | 0 of 1,908 (below 0.16% at 95% confidence) |
 
 ## Recall by transform
 

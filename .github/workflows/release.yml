@@ -1,0 +1,75 @@
+name: Release
+
+# Runs when a version tag is pushed. Builds the two binaries, writes
+# checksums, and creates a GitHub release. Nothing is published to crates.io.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: macos-latest
+            target: aarch64-apple-darwin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p honeyhook-server -p honeyhook-cli
+      - name: Package
+        run: |
+          name="honeyhook-${GITHUB_REF_NAME}-${{ matrix.target }}"
+          mkdir "$name"
+          cp target/release/honeyhook-server target/release/honeyhook LICENSE NOTICE README.md SECURITY.md "$name/"
+          tar -czf "$name.tar.gz" "$name"
+      # Signed build provenance: proves the archive was built by this workflow
+      # from this commit. Check it with `gh attestation verify`. GitHub offers
+      # attestations to public repositories, so the step is skipped while the
+      # repository is private.
+      - uses: actions/attest-build-provenance@v2
+        if: ${{ !github.event.repository.private }}
+        with:
+          subject-path: honeyhook-*.tar.gz
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: honeyhook-*.tar.gz
+
+  release:
+    name: Create the release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - run: sha256sum honeyhook-*.tar.gz > SHA256SUMS
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=""
+          case "$GITHUB_REF_NAME" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" honeyhook-*.tar.gz SHA256SUMS \
+            --title "$GITHUB_REF_NAME" --generate-notes $flags

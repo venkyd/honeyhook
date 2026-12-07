@@ -1,0 +1,49 @@
+# The five-minute demo. Run it with demo/run.sh.
+#
+# Three steps run in order: `plant` makes a honeytoken and plants it in a
+# workspace, `hook` screens requests for it, and `agent` plays an agent session
+# whose requests are signed and sent to the hook the way Anthropic sends them.
+#
+# The signing secret below is for this demo only.
+
+x-demo: &demo
+  build:
+    context: ..
+    target: demo
+  environment:
+    HONEYTOKENS_SECRET: whsec_ZGVtby1vbmx5LW5vdC1hLXJlYWwtc2VjcmV0
+  volumes:
+    - state:/state
+    - workspace:/workspace
+    - ./:/demo:ro
+
+services:
+  plant:
+    <<: *demo
+    command: ["python3", "/demo/plant.py"]
+
+  hook:
+    <<: *demo
+    # The server runs until it is stopped; these make it stop at once when the demo ends.
+    init: true
+    stop_grace_period: 1s
+    depends_on:
+      plant:
+        condition: service_completed_successfully
+    command:
+      - honeyhook-server
+      - --manifest
+      - --passes=all
+      - --on-budget-exceeded=deny
+      - /state/manifest.json
+      - 0.0.0.0:8000
+
+  agent:
+    <<: *demo
+    depends_on:
+      - hook
+    command: ["python3", "/demo/agent.py"]
+
+volumes:
+  state:
+  workspace:

@@ -749,6 +749,8 @@ Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python
 | 9   | Performance        | Upstream's published figure reproduced; exact-only mode within noise of upstream; results recorded                              |
 | 10  | Release            | README with threat model and limits, `SECURITY.md`, five-minute demo, tagged release with signed artefacts                      |
 
+As built, milestone 10: the demo is `demo/run.sh` (Docker; a scripted agent session posts signed requests to the real server, with no model). Release archives are built by a workflow on a version tag, with SHA-256 checksums. They are signed with GitHub build attestations, which GitHub offers only to public repositories, so signing starts when the repository is made public. Until then only a release candidate is tagged. The final `v0.1.0` tag, the move of `bench/` to its own repository and the public scoreboard all wait for that step, which is the owner's.
+
 **Exit criteria**
 
 - The hook server is a drop-in replacement for upstream.
