@@ -79,6 +79,7 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
 | `crates/gateway`| Tower middleware for a model gateway             |
+| `crates/envoy-filter` | External-processing filter for Envoy        |
 | `crates/mcp-proxy` | Proxy for MCP servers, with session quarantine |
 | `python`        | The Python package: the same core as an extension module |
 | `bench`         | Evasion benchmark and speed measurements         |
@@ -131,6 +132,22 @@ let app = axum::Router::new().route("/v1/messages", post(forward)).layer(layer);
 - Tested with scripted bodies and one axum example over HTTP/1; not yet in front of a real vendor.
 
 See `crates/gateway/examples/axum_gateway.rs`.
+
+## Envoy filter
+
+`honeyhook-envoy-filter` is an Envoy external-processing (`ext_proc`) server, for gateways built on Envoy. Envoy sends it each request body; a body holding a token gets a 403 with the hook server's deny JSON, and the upstream never sees the request.
+
+```sh
+honeyhook-envoy-filter --manifest --passes all --on-budget-exceeded deny manifest.json 127.0.0.1:9001
+```
+
+- Use Envoy's `BUFFERED` or `BUFFERED_PARTIAL` body mode. In `STREAMED` mode Envoy forwards each chunk as soon as it is answered, so the earlier part of a request has already reached the upstream when a token is found later in it.
+- Set `failure_mode_allow: false`, or Envoy forwards unscreened requests whenever the filter is down.
+- A body Envoy cut short, or did not send at all, counts as not fully screened and follows `--on-budget-exceeded`.
+- It takes the hook server's options, including hashed manifests, alerts and `--reload-secs`. Not built: `--manifest-key`, TLS on the filter's listener (run it on loopback beside Envoy), per-tenant token sets.
+- Run against a real Envoy v1.40.2 in Docker; other versions and Envoy-based gateways are untested.
+
+See [crates/envoy-filter/README.md](crates/envoy-filter/README.md) for the Envoy configuration.
 
 ## MCP proxy
 

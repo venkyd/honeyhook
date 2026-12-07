@@ -1,0 +1,120 @@
+# Copyright 2026 The honeyhook authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# An Envoy that sends every request body to honeyhook-envoy-filter before it
+# goes upstream. Tried with Envoy v1.40.2; see ../README.md for what was seen.
+#
+# The parts that matter are the ext_proc filter and the `honeyhook` cluster.
+# The listener, the routes and the `upstream` cluster stand in for your own.
+static_resources:
+  listeners:
+    - name: ingress
+      address:
+        socket_address: { address: 0.0.0.0, port_value: 10000 }
+      filter_chains:
+        - filters:
+            - name: envoy.filters.network.http_connection_manager
+              typed_config:
+                "@type": type.googleapis.com/envoy.extensions.filters.network.http_connection_manager.v3.HttpConnectionManager
+                stat_prefix: ingress
+                access_log:
+                  - name: envoy.access_loggers.stdout
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.access_loggers.stream.v3.StdoutAccessLog
+                      log_format:
+                        text_format_source:
+                          inline_string: "%REQ(:METHOD)% %REQ(:PATH)% -> %RESPONSE_CODE% %RESPONSE_CODE_DETAILS% id=%REQ(X-REQUEST-ID)%\n"
+                http_filters:
+                  - name: envoy.filters.http.ext_proc
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExternalProcessor
+                      grpc_service:
+                        envoy_grpc:
+                          cluster_name: honeyhook
+                      # false (the default): if the filter is down or fails, the
+                      # client gets a 500 and nothing goes upstream unscreened.
+                      failure_mode_allow: false
+                      # How long Envoy waits for each answer. The default is
+                      # 200 ms; with decoding passes on, a large body can take
+                      # longer, up to --decode-time-ms.
+                      message_timeout: 6s
+                      processing_mode:
+                        # SEND, so that alerts carry the request's x-request-id.
+                        request_header_mode: SEND
+                        # BUFFERED: Envoy holds the whole body back until the
+                        # filter has answered. A body over the buffer limit
+                        # (1 MiB unless raised, see below) gets a 413 from Envoy.
+                        request_body_mode: BUFFERED
+                        request_trailer_mode: SKIP
+                        # The response is not scanned: do not send it.
+                        response_header_mode: SKIP
+                        response_body_mode: NONE
+                        response_trailer_mode: SKIP
+                  - name: envoy.filters.http.router
+                    typed_config:
+                      "@type": type.googleapis.com/envoy.extensions.filters.http.router.v3.Router
+                route_config:
+                  name: local
+                  virtual_hosts:
+                    - name: all
+                      domains: ["*"]
+                      routes:
+                        # /streamed and /partial are here to show the other two
+                        # body modes; a real deployment picks one.
+                        - match: { prefix: "/streamed" }
+                          route: { cluster: upstream }
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_proc:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                              overrides:
+                                processing_mode:
+                                  # Chunks go upstream as the filter answers
+                                  # them: a token in a later chunk stops only
+                                  # the rest of the request.
+                                  request_body_mode: STREAMED
+                        - match: { prefix: "/partial" }
+                          # A body over the buffer limit (1 MiB here, the
+                          # listener's default) reaches the filter cut short,
+                          # and --on-budget-exceeded decides.
+                          route: { cluster: upstream }
+                          typed_per_filter_config:
+                            envoy.filters.http.ext_proc:
+                              "@type": type.googleapis.com/envoy.extensions.filters.http.ext_proc.v3.ExtProcPerRoute
+                              overrides:
+                                processing_mode:
+                                  request_body_mode: BUFFERED_PARTIAL
+                        - match: { prefix: "/" }
+                          route: { cluster: upstream }
+                          # The largest body BUFFERED mode accepts on this
+                          # route, raised from the listener's 1 MiB. Keep it
+                          # under --max-message-mib.
+                          request_body_buffer_limit: 8388608
+  clusters:
+    - name: honeyhook
+      type: STRICT_DNS
+      connect_timeout: 1s
+      # gRPC needs HTTP/2. The filter speaks it without TLS.
+      typed_extension_protocol_options:
+        envoy.extensions.upstreams.http.v3.HttpProtocolOptions:
+          "@type": type.googleapis.com/envoy.extensions.upstreams.http.v3.HttpProtocolOptions
+          explicit_http_config:
+            http2_protocol_options: {}
+      load_assignment:
+        cluster_name: honeyhook
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    # The filter, on the machine that runs the containers. Where
+                    # Envoy and the filter share a host or a pod, use 127.0.0.1.
+                    socket_address: { address: host.docker.internal, port_value: 9001 }
+    - name: upstream
+      type: STRICT_DNS
+      connect_timeout: 1s
+      load_assignment:
+        cluster_name: upstream
+        endpoints:
+          - lb_endpoints:
+              - endpoint:
+                  address:
+                    socket_address: { address: upstream, port_value: 8080 }

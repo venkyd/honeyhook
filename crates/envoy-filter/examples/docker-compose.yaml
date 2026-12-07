@@ -1,0 +1,33 @@
+# Copyright 2026 The honeyhook authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# Envoy in front of a stand-in upstream, with the filter running on this
+# machine. From the repository root:
+#
+#   printf 'hh9f2c61d07ab34e5c8a1f6b3d\n' > /tmp/tokens.txt
+#   cargo run -p honeyhook-envoy-filter -- /tmp/tokens.txt &
+#   docker-compose -f crates/envoy-filter/examples/docker-compose.yaml up
+#
+#   curl -i localhost:10000/v1/messages -d '{"content":"hello"}'                        # 200
+#   curl -i localhost:10000/v1/messages -d '{"content":"hh9f2c61d07ab34e5c8a1f6b3d"}'   # 403
+#
+# The filter listens on 127.0.0.1:9001. With Docker Desktop and colima on
+# macOS, a container reaches that as host.docker.internal. Docker on Linux has
+# no such name, and a container cannot reach the host's loopback: there, run
+# Envoy with `network_mode: host` and point the honeyhook cluster in
+# envoy.yaml at 127.0.0.1.
+services:
+  envoy:
+    image: envoyproxy/envoy:v1.40.2
+    command: ["envoy", "-c", "/etc/envoy/envoy.yaml", "--log-level", "warn"]
+    volumes:
+      - ./envoy.yaml:/etc/envoy/envoy.yaml:ro
+    ports:
+      - "127.0.0.1:10000:10000"
+    depends_on:
+      - upstream
+  upstream:
+    image: python:3-alpine
+    command: ["python3", "/upstream.py"]
+    volumes:
+      - ./upstream.py:/upstream.py:ro

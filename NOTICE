@@ -29,3 +29,24 @@ Files derived from it:
 The token rules in crates/core/src/token.rs and the search settings in
 crates/core/src/matcher.rs follow upstream's so that both give the same
 answer for the same input; that code was written for this project.
+
+Vendored interface definitions
+
+crates/envoy-filter/proto/ holds unmodified copies of protobuf files, each
+project's licence beside them, and crates/envoy-filter/src/generated/ holds
+Rust code generated from them:
+
+    Envoy (https://github.com/envoyproxy/envoy), api/, at commit
+    b2d89e0ae53916f28770771fbdd49c5c99c5c5a2 (v1.40.2)
+    Copyright The Envoy Project Authors
+    Licensed under the Apache License, Version 2.0
+    (LICENSE.envoy, NOTICE.envoy)
+
+    xDS (https://github.com/cncf/xds) at commit
+    ee656c7534f5d7dc23d44dd611689568f72017a6
+    Licensed under the Apache License, Version 2.0 (LICENSE.xds)
+
+    protoc-gen-validate (https://github.com/bufbuild/protoc-gen-validate)
+    at commit 92b9a7df69ca9f71bfc492f7a90adf4d36eab569 (v1.3.3)
+    Licensed under the Apache License, Version 2.0
+    (LICENSE.protoc-gen-validate)

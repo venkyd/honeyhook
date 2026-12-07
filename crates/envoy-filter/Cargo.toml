@@ -1,0 +1,35 @@
+[package]
+name = "honeyhook-envoy-filter"
+description = "Envoy external-processing filter that denies requests whose body contains a honeytoken."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+# The .proto files and the tool that regenerates src/generated are not part of the build.
+exclude = ["proto-gen"]
+
+[dependencies]
+honeyhook-core.workspace = true
+honeyhook-alert.workspace = true
+# For the digest of the loaded tokens file, as in the hook server.
+sha2 = "0.10"
+# gRPC. tonic is used without its own server and router (which bring in axum):
+# connections are served with hyper directly, see `serve` in src/main.rs.
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+tonic-prost = "0.14"
+prost = "0.14"
+prost-types = "0.14"
+hyper = { version = "1", features = ["http2", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "sync", "time"] }
+
+[dev-dependencies]
+# The tests talk to the filter over a real HTTP/2 connection.
+hyper = { version = "1", features = ["http2", "client"] }
+# To read back the alerts the tests write.
+serde_json = "1"
+
+[lints]
+workspace = true

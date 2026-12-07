@@ -4,3 +4,4 @@ bench
 .git
 .github
 demo
+**/target

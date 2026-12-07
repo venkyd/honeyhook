@@ -818,6 +818,24 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Open: the demo has not been run against a real non-Claude model. No model runtime or vendor key was available where it was built.
 
+**Working defaults taken, milestone 5 (Envoy filter)**
+
+- Binary `honeyhook-envoy-filter`: an `ext_proc` gRPC server, using tonic for the codec and hyper's HTTP/2 server directly. Tonic is held at 0.14.5, the newest that builds on Rust 1.85.
+
+- The Envoy and xDS protobuf files are vendored at pinned commits, and the generated Rust is checked in, so a build needs no `protoc`. NOTICE lists them.
+
+- Enforcement needs Envoy's `BUFFERED` or `BUFFERED_PARTIAL` body mode. `STREAMED` is accepted but documented as detection with a late cut-off, because Envoy forwards chunks as they are answered.
+
+- "Not fully screened" covers four cases, all answered by `--on-budget-exceeded`, which here defaults to deny: decode budget exceeded, a body Envoy cut short, a message over `--max-message-mib`, and an Envoy configured to send no body.
+
+- `FULL_DUPLEX_STREAMED` and `GRPC` body modes are refused. In observability mode the filter alerts and sends no answer.
+
+- Token echo is off unless `--echo-token` is given.
+
+- Not built: `--manifest-key`, TLS or authentication of Envoy, per-tenant token sets, a whole-stream decode budget, a container image.
+
+- Follow-up noted for core: the option parsing, reloader and screener are now copied in three binaries (hook server, Envoy filter, MCP proxy) and should move to a shared crate.
+
 **Working defaults taken, milestone 6 (MCP proxy)**
 
 - Binary `honeyhook-mcp-proxy`, stdio transport only, built against MCP revision 2026-07-28 with the older message shapes still handled. No async runtime and no new dependencies.

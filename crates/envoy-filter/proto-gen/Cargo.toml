@@ -1,0 +1,21 @@
+# Regenerates crates/envoy-filter/src/generated from the .proto files in
+# crates/envoy-filter/proto. It is its own workspace, so that building honeyhook
+# never builds a protobuf compiler:
+#
+#   cargo run --manifest-path crates/envoy-filter/proto-gen/Cargo.toml
+[package]
+name = "honeyhook-envoy-proto-gen"
+description = "Generates the Rust code for Envoy's external-processing protos."
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+
+[workspace]
+
+[dependencies]
+# A protobuf compiler written in Rust, so protoc does not have to be installed.
+protox = "0.9"
+# Keep this at the version of tonic that the filter itself uses.
+tonic-prost-build = { version = "0.14", default-features = false }

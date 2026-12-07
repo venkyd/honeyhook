@@ -7,6 +7,7 @@ members = [
     "crates/cli",
     "crates/gateway",
     "crates/mcp-proxy",
+    "crates/envoy-filter",
 ]
 # The fuzz targets need a nightly toolchain and are their own workspace.
 # The Python package needs a Python interpreter to build and is its own workspace.
