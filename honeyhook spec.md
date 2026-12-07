@@ -343,6 +343,8 @@ The registry manifest is signed, and the server refuses an unsigned or altered o
 
 Expiry is never silent. The server emits a warning event ahead of each expiry date, and an expired token moves to retired, not out of the registry.
 
+As built in v0.3: the warning is a log line, not an OCSF alert, written once per day for each active token inside the window (`--expiry-warning-days`, default 30) and for each expired one. An expired token stays in the registry and stays matched, as a retired one does. No enforcement point rewrites the manifest: a person records the change with `honeyhook retire` or `rotate`, and `honeyhook status` lists what is due.
+
 **Plant surfaces in v1**
 
 | Surface         | Examples                                                        | Planter                                       |

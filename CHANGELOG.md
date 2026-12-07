@@ -12,6 +12,7 @@ Added:
 - **Scanner allowlists.** `honeyhook allowlist` writes the decoys' paths in the form gitleaks, trufflehog, detect-secrets or GitHub secret scanning accept. Only the gitleaks form has been checked against the real tool.
 - **Coverage.** `honeyhook coverage` replays recorded agent runs against the placement file and reports which decoys the runs would have reached, which they nearly reached, and what it could not judge. The trace format is in `docs/spec/trace-format.md`. A sample report on a synthetic trace set is in `demo/coverage/`.
 - **Benchmark tiers 3 and 4** (corpus 0.2.0): 18 nested transforms, and 8 fixed tokens spelled out or described 13 ways each. honeyhook with decoding finds 56% of tier 3 (10 transforms fully, 8 not at all: compression, three layers, base32 or reversal inside base64) and 0% of tier 4, as does every string matcher. Tiers 0 to 2 are unchanged.
+- **Expiry warnings.** The hook server and the Envoy filter write a log line for every active token within `--expiry-warning-days` of its expiry date (default 30; 0 turns it off), and for every expired one: at start, after each reload and once a day. The MCP proxy does so at start. An expired token is still matched. The warning is a log line, not an alert event.
 - **Agent skill.** `skills/honeyhook/SKILL.md` lets a coding agent run the lifecycle commands without seeing token text.
 
 Known limits:

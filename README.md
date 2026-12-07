@@ -117,6 +117,7 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 | `--manifest-key <file>` | Require the manifest to be signed. The file holds the public key; the signature is read from `<tokens-file>.sig`. Implies `--manifest`. |
 | `--alerts <target>` | Write an alert, one line of OCSF JSON, for every request that is denied, would be denied in dry-run, or is not fully screened. The target is `stdout`, `file:<path>` or `http://host:port/path`; repeat for more. |
 | `--reload-secs <n>` | Look at the tokens file every n seconds and load it when it has changed, without a restart. |
+| `--expiry-warning-days <n>` | Write a log line for every active token whose expiry date is n days away or less, or has passed: at start, after a reload and once a day (default 30; 0 turns it off). An expired token is still matched. |
 
 With `--reload-secs`, a change is loaded once two checks in a row have seen the same contents, so allow up to twice the interval. A file that does not load (a bad token, an empty or missing file) leaves the tokens already in force, and the log says so once. Replace the file by renaming a new one over it. Requests being screened during a reload finish on the token set they started with. Only the tokens file is reloaded: the signing secret and the options still need a restart.
 
