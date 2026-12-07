@@ -2,7 +2,7 @@
 
 A corpus and a harness that score any honeytoken detector on the same inputs. A honeytoken detector is given a list of planted strings and must deny every request that holds one.
 
-It stands alone: nothing here depends on honeyhook, and it needs only Python 3 and its standard library. It lives in this folder during honeyhook's v0.1 development and moves to its own repository, `honeytoken-evasion-bench`, at the v0.1 release.
+It stands alone: nothing here depends on honeyhook, and it needs only Python 3 and its standard library. The same code, with its history, is in its own repository, `honeytoken-evasion-bench`. While both repositories are private, honeyhook's CI runs this folder; once both are public, CI will check that repository out and this folder will go.
 
 Current results: [results/latest/SCOREBOARD.md](results/latest/SCOREBOARD.md).
 
