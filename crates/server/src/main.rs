@@ -419,7 +419,10 @@ impl Screener {
             time_ms,
             uid: &format!("hook-server-{time_ms}-{count}"),
             enforcement_point: "hook-server",
-            request_reference: (!request_id.is_empty()).then_some(request_id),
+            // An id that holds a token is left out, so that the alert cannot.
+            request_reference: Some(request_id).filter(|id| {
+                !id.is_empty() && matches!(self.matcher().scan(id.as_bytes()), Verdict::Allow)
+            }),
             finding,
             outcome,
         };

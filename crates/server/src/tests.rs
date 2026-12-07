@@ -807,3 +807,12 @@ fn the_manifest_key_option_parses_and_implies_a_manifest() {
     assert_eq!(args("manifest.json").unwrap().manifest_key, None);
     assert!(args("--manifest-key").is_err());
 }
+
+#[test]
+fn a_request_id_that_holds_a_token_is_left_out_of_the_alert() {
+    let found = frame(TOKEN);
+    // `alerts_for` itself checks that nothing written holds the token.
+    let events = alerts_for("id-token", screener(), &[(&found, TOKEN)]);
+    assert_eq!(events.len(), 1);
+    assert!(events[0]["metadata"].get("correlation_uid").is_none());
+}
