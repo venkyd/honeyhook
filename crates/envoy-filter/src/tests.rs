@@ -924,7 +924,7 @@ fn debug_output_never_holds_token_text() {
 
     let matcher = screener.matcher();
     let mut exchange = Exchange::new(&screener, &matcher);
-    let Step::Reply(_) = exchange.handle(body(TOKEN[..20].as_bytes(), false)) else {
+    let Step::Reply(_) = exchange.handle(body(&TOKEN.as_bytes()[..20], false)) else {
         panic!("half a token continues");
     };
     // The scanner carries the last bytes it saw over to the next chunk.
