@@ -35,6 +35,19 @@ Known limits of this release:
 - The gateway demo has run only with a scripted stand-in for the model. The MCP proxy has run only against a fake server. The Envoy filter has run against Envoy v1.40.2 only.
 - Nothing is published to crates.io or PyPI, and release archives are not signed while the repository is private.
 
+### Fixed after review (since 0.2.0-rc.1)
+
+Each enforcement point added in 0.2 was reviewed line by line. Fixed:
+
+- **Gateway middleware:** a compressed body (`Content-Encoding`) was forwarded unscreened; it is now 415 or follows the policy. Many tiny or empty frames could hold memory far past the body limit and pin the executor. Request trailers are now screened.
+- **Envoy filter:** a token in `x-request-id` reached the alert. A compressed body was passed as screened. An unknown body mode is now refused.
+- **MCP proxy:** a server line the proxy's JSON parser rejected, but clients accept, was relayed with an escaped token in it; such lines are now withheld. An error could echo a token placed in a message id. Two shutdown hangs. `release` under `sudo` left the session quarantined while reporting success. A quarantined session could still send a tool call without an id.
+- **Hashed manifests:** text built from the manifest's tags could force an HMAC every few bytes with no limit applying; the search now stops and reports the body as not fully screened. `honeyhook hash` could write a manifest that would not load (more than 8 token lengths).
+- **Hook server:** a request id that holds a token is left out of the alert.
+- **Python:** `Registry.load(path, public_key=...)` and `Registry.from_signed_manifest` check signed manifests.
+
+Still open from the review: the Envoy filter does not limit connections or concurrent scans (keep its port private); the Envoy filter and Tower middleware do not take `--manifest-key`; with duplicate JSON object members the MCP proxy scans the last one, and a client that reads the first would see the other; the secret key is not zeroised in memory.
+
 ## 0.1.0 (release candidate)
 
 - Core library: token generator, registry and manifest, exact matcher, decoding passes (JSON, percent, base64, hex) with a decode budget.

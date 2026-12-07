@@ -168,6 +168,8 @@ honeyhook-mcp-proxy --manifest-key signing.pub --state-dir /var/lib/honeyhook ha
 - A server message holding a token is withheld and replaced by an error that names the tool and the token id. The session is then **quarantined**: further tool calls are refused until a person runs `honeyhook-mcp-proxy release`.
 - Quarantine is a file in the state directory, so it outlasts a restart and is shared by every proxy of the same session.
 - **The agent can release itself** if its tools can reach the state directory or the MCP configuration, because the proxy runs as the agent's user. Keep both out of the agent's reach (a sandbox or a separate OS user) and send alerts off the host. The proxy slows a compromised agent down; it does not contain one on its own.
+- A server line that is not valid JSON is withheld, not relayed, so a server that prints log lines on stdout will have them dropped.
+- `release` must be run as the user who owns the state directory.
 - Not built: the HTTP transport, and token reload. A token split across two messages is not found.
 - Tested against a fake MCP server only, not yet with a real client or server.
 

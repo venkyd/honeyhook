@@ -94,15 +94,19 @@ On a refusal the upstream must not receive the request. A gateway that has alrea
 
 ### MCP proxy (stdio)
 
-A server message that holds a token is replaced by a JSON-RPC error with the same `id`, or dropped if it has none.
+A server message that holds a token is replaced by a JSON-RPC error, or dropped if it has no `id`.
+
+The error carries the `id` exactly as the client wrote it, but only if it is a string or a number, at most 128 bytes, and holds no token; otherwise the `id` is `null`. Nothing else from the withheld message is sent on.
+
+A server line the proxy cannot parse as JSON is never relayed, whatever the policy: a client may parse what the proxy could not, and read an escaped token out of it. It is answered with `-31003` if its `id` can be recovered, and dropped otherwise.
 
 | Code | Meaning |
 |---|---|
 | `-31001` | A token was found in this message |
 | `-31002` | The session is quarantined; the call was not forwarded |
-| `-31003` | This message could not be fully screened and was withheld |
+| `-31003` | This message could not be fully screened, or could not be parsed, and was withheld |
 
-After `-31001` the session is **quarantined**: requests other than `initialize`, `server/discover`, `ping` and `tools/list` are answered with `-31002` until a person releases the session. Quarantine must outlast a restart of the proxy. `-31003` does not quarantine.
+After `-31001` the session is **quarantined**: requests other than `initialize`, `server/discover`, `ping` and `tools/list` are answered with `-31002` until a person releases the session. From the client, only those requests, responses, and notifications whose method starts with `notifications/` are forwarded; any other message without an `id` is dropped. Quarantine must outlast a restart of the proxy. `-31003` does not quarantine.
 
 ## Alerts
 
