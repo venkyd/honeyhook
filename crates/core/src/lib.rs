@@ -6,7 +6,8 @@
 //!
 //! It holds the [`Token`] type, the [`Registry`], and the [`Matcher`] with its
 //! exact pass and optional decoding passes. See the [`matcher`] module for what
-//! each pass does and how decoding is bounded.
+//! each pass does and how decoding is bounded. A body that arrives in pieces is
+//! scanned with a [`StreamScanner`].
 //!
 //! ```
 //! use honeyhook_core::{Matcher, Passes, Registry, Verdict};
@@ -32,11 +33,13 @@ mod decode;
 pub mod generate;
 pub mod matcher;
 pub mod registry;
+pub mod stream;
 pub mod token;
 pub mod verdict;
 
 pub use generate::{GenerateError, generate};
 pub use matcher::{Limits, Matcher, MatcherError, Passes};
 pub use registry::{Date, Entry, ManifestError, Registry, State, Warning};
+pub use stream::StreamScanner;
 pub use token::{Token, TokenError};
 pub use verdict::{Hit, Pass, Verdict};

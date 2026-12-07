@@ -23,4 +23,11 @@ test = false
 doc = false
 bench = false
 
+[[bin]]
+name = "stream"
+path = "fuzz_targets/stream.rs"
+test = false
+doc = false
+bench = false
+
 [workspace]

@@ -141,7 +141,7 @@ cargo deny check
 cargo audit
 ```
 
-CI also fuzzes the matcher for 60 seconds. To run that locally you need a nightly toolchain and `cargo-fuzz`:
+CI also fuzzes the matcher and the streaming scanner for 60 seconds each. To run that locally you need a nightly toolchain and `cargo-fuzz`:
 
 ```sh
 cargo +nightly fuzz run scan -- -max_total_time=60

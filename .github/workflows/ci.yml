@@ -56,7 +56,7 @@ jobs:
       - run: cargo audit
 
   fuzz:
-    name: Fuzz the matcher (60 s)
+    name: Fuzz the matcher (60 s each target)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -72,6 +72,9 @@ jobs:
       - run: cargo fuzz run scan --target x86_64-unknown-linux-gnu -- -max_total_time=60
         env:
           # cargo-fuzz sets its own flags; warnings in generated code are not ours to deny.
+          RUSTFLAGS: ""
+      - run: cargo fuzz run stream --target x86_64-unknown-linux-gnu -- -max_total_time=60
+        env:
           RUSTFLAGS: ""
 
   benchmark:

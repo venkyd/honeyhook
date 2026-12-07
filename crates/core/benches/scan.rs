@@ -142,5 +142,37 @@ fn decoding(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, exact, decoding);
+/// A streamed scan against a whole-body scan of the same 4 MiB transcript.
+fn streaming(c: &mut Criterion) {
+    let mut group = c.benchmark_group("streaming");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(8));
+    let body = transcript(4 << 20);
+    group.throughput(Throughput::Bytes(body.len() as u64));
+    for (passes_name, passes) in [("exact", Passes::EXACT), ("all", Passes::ALL)] {
+        let matcher = matcher(16, passes);
+        group.bench_with_input(BenchmarkId::new(passes_name, "whole"), &body, |b, body| {
+            b.iter(|| black_box(matcher.scan(black_box(body))))
+        });
+        for piece in [1 << 10, 16 << 10, 256 << 10] {
+            group.bench_with_input(
+                BenchmarkId::new(passes_name, size_name(piece)),
+                &body,
+                |b, body| {
+                    b.iter(|| {
+                        let mut stream = matcher.stream();
+                        for chunk in body.chunks(piece) {
+                            stream.push(black_box(chunk));
+                        }
+                        black_box(stream.finish())
+                    })
+                },
+            );
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, exact, decoding, streaming);
 criterion_main!(benches);

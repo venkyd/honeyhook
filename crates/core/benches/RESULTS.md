@@ -32,3 +32,15 @@ Throughput in MiB/s (criterion's middle estimate).
 - Decoding is optional cost: with it off, the figures are the exact pass's.
 - On ordinary text, all passes together cost about a factor of three.
 - A body that is one long base64 run is the expensive case, about 24 times slower than exact-only with every pass on. The run is decoded at each of its four alignments, and each decoded copy is then normalised and searched again. This is the first thing to optimise.
+
+## Streaming
+
+The same 4 MiB transcript handed to a `StreamScanner` in pieces, against one whole-body scan. 16 tokens of 32 characters, throughput in MiB/s.
+
+| Passes enabled | Whole body | 256 KiB pieces | 16 KiB pieces | 1 KiB pieces |
+|----------------|-----------:|---------------:|--------------:|-------------:|
+| exact only     |        713 |            703 |           688 |          672 |
+| all            |        207 |            206 |           184 |           95 |
+
+- For the exact pass the scanner carries over 31 bytes per piece, so streaming costs a few percent at most.
+- With decoding on it carries over 36 times the longest token plus 64 bytes (1,216 bytes here) and scans that again with each piece. Pieces much larger than that cost nothing extra; pieces smaller than it cost about half the throughput.

@@ -178,7 +178,7 @@ The core has no network code, no async runtime and no file watching, so it embed
 
 - Budget exhaustion is a third outcome, not a silent allow. Otherwise junk padding placed ahead of a token would be an evasion. The enforcement point applies its fail-open or fail-closed setting, and an alert is emitted either way.
 
-- Streaming (v0.2, with the gateway): accepts chunks and carries state across chunk boundaries, so a token split across two network reads is still found. The hook server receives whole bodies and does not need it.
+- Streaming (v0.2, with the gateway): accepts chunks and carries state across chunk boundaries, so a token split across two network reads is still found. The hook server receives whole bodies and does not need it. As built: `Matcher::stream` returns a `StreamScanner`; see the v0.2 implementation plan for its window rule.
 
 - A matcher is compiled from one registry snapshot. On reload the host compiles a new matcher and swaps it in; scans in flight finish on the old one.
 
@@ -778,6 +778,45 @@ As built, milestone 10: the demo is `demo/run.sh` (Docker; a scripted agent sess
 - Which decoding passes are on by default. In the core crate the answer is none: a matcher runs the exact pass only until the host enables others, which keeps the upstream-equivalent path the default. The hook server follows the same rule: with no options it runs the exact pass only, so it behaves as upstream does, and `--passes` turns decoding on.
 
 - Fail-open or fail-closed as the default, including for an exceeded decode budget. As built, the hook server has no default for an exceeded budget: turning on any decoding pass requires `--on-budget-exceeded allow` or `deny`, so the choice is always written down. Errors and timeouts are handled by the caller's own failure setting, as with upstream.
+
+## v0.2 implementation plan
+
+Started after v0.1 reached its release candidate. The public steps of v0.1 (final tag, signed archives, the benchmark's own repository) still wait for the repositories to be made public; v0.2 work does not depend on them.
+
+**Milestones, in build order**
+
+| \#  | Milestone | Done when |
+|-----|-----------|-----------|
+| 1   | Streaming matcher | The core scans a body handed over in chunks and finds a token split across chunks, for the exact pass and the decoding passes; property tests and a fuzz target compare it with a whole-body scan |
+| 2   | Hot reload | The hook server picks up a changed tokens file or manifest without a restart; a file that fails to load leaves the old token set in force; requests in flight finish on the old matcher |
+| 3   | Alerts | One OCSF event per deny and per exceeded budget, to stdout, a file or a webhook; no token text in any event |
+| 4   | Signed manifest and hashed registry | A manifest carries a signature that is checked on load; hashed mode finds fixed-length tokens without the server holding their plaintext |
+| 5   | Gateway layer | A Tower middleware and an Envoy external-processing filter scan request bodies, streamed, for any model vendor |
+| 6   | MCP proxy | Tool results are scanned before the agent sees them; a hit quarantines the session until a person releases it |
+| 7   | Python package | A wheel built from the Rust core with PyO3; the scan releases the GIL; type stubs; wheels built in CI for Linux, macOS and Windows |
+| 8   | Equivalence and demo | The benchmark scores the Python and Rust entry points identically; one end-to-end demo with a non-Claude model |
+| 9   | Draft open spec | The manifest format and the verdict protocol written as a standalone document |
+| 10  | Release | Docs updated; tagged release |
+
+Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7 builds wheels and does not upload them.
+
+**Exit criteria**
+
+- One end-to-end demo with a non-Claude model.
+
+- Zero false positives on the benchmark's negative set.
+
+- Python and Rust score identically on the benchmark.
+
+**Working defaults taken, milestone 1**
+
+- The streaming scanner keeps the last part of what it has seen (the window) and scans it again together with the start of each new chunk. This reuses the whole-body matcher unchanged, so the two cannot drift apart.
+
+- Window size: the longest token's length minus one byte for the exact pass, which is exact; with any decoding pass on, 36 times the longest token plus 64 bytes. An encoded token that straddles a chunk boundary is found if its encoded form fits in the window. 36 covers two nested layers of the most verbose encoding (`\uXXXX`, six characters per byte). The host can set a larger window.
+
+- The decode budget applies to each chunk separately, not to the stream as a whole. A total per stream is the host's to enforce, since it knows when a stream ends.
+
+- After a deny the scanner keeps answering deny; it does not look for further tokens.
 
 ## Risks and open questions
 

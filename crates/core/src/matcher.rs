@@ -157,6 +157,8 @@ pub struct Matcher {
     limits: Limits,
     /// Length of the shortest token. A run too short to hold it is not decoded.
     min_token_len: usize,
+    /// Length of the longest token. Sets how much a streaming scan carries over.
+    max_token_len: usize,
 }
 
 impl Matcher {
@@ -179,6 +181,7 @@ impl Matcher {
         let lengths = || entries.iter().map(|e| e.token().as_bytes().len());
         let token_bytes: usize = lengths().sum();
         let min_token_len = lengths().min().unwrap_or(crate::token::MIN_LEN);
+        let max_token_len = lengths().max().unwrap_or(crate::token::MIN_LEN);
         let kind = if token_bytes <= DFA_TOKEN_BYTES_LIMIT {
             AhoCorasickKind::DFA
         } else {
@@ -197,6 +200,7 @@ impl Matcher {
             passes: Passes::EXACT,
             limits: Limits::default(),
             min_token_len,
+            max_token_len,
         })
     }
 
@@ -225,6 +229,11 @@ impl Matcher {
     /// How many tokens this matcher searches for.
     pub fn token_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Length in bytes of the longest token this matcher searches for.
+    pub fn longest_token(&self) -> usize {
+        self.max_token_len
     }
 
     /// Scans a body.
@@ -429,7 +438,7 @@ impl std::error::Error for MatcherError {}
 
 /// Encoders for building test bodies. The crate itself only decodes.
 #[cfg(test)]
-mod encode {
+pub(crate) mod encode {
     const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     const URL_SAFE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
