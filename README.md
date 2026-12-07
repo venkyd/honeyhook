@@ -18,7 +18,7 @@ It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens)
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-Try it in one command: [demo/](demo/README.md). The design and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
+Try it in one command: [demo/](demo/README.md). How it is built is in [docs/DESIGN.md](docs/DESIGN.md); the plan, decisions and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
 ## How it works
 
