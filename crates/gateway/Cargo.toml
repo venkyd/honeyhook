@@ -11,19 +11,22 @@ publish.workspace = true
 [dependencies]
 honeyhook-core.workspace = true
 honeyhook-alert.workspace = true
+# The deny reply and its wording, as every enforcement point sends it. Brings
+# in nothing the two crates above do not: no async runtime.
+honeyhook-enforce.workspace = true
 bytes = "1"
 http = "1"
 http-body = "1"
 # To hand out the response body without boxing it.
 pin-project-lite = "0.2"
-# To write the deny reply; already in the tree through the core.
-serde_json = "1"
 # No features: only the `Layer` and `Service` traits.
 tower = { version = "0.5", default-features = false }
 
 [dev-dependencies]
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 http-body-util = "0.1"
+# To read the deny reply and the alerts.
+serde_json = "1"
 tokio = { version = "1", features = ["macros", "net", "rt", "sync"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 

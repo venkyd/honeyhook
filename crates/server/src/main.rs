@@ -7,8 +7,13 @@
 // the search moved into the honeyhook-core crate; added JSON manifest input,
 // optional decoding passes with a decode budget, a fail-open or fail-closed
 // choice for an exceeded budget, dry-run mode, reloading the tokens file
-// without a restart, alerts, and signed and hashed manifests. The HTTP handling and the signature check
-// are upstream's. The HTTP handling and the signature check are upstream's.
+// without a restart, alerts, and signed and hashed manifests. What this server
+// shares with honeyhook's other enforcement points lives in the
+// honeyhook-enforce crate and is used from there: reading the tokens file
+// (`TokenSource`, `registry_from`, `compile`), the `Reloader`, the options
+// those programs have in common (`Options`, `parse_passes`, `BudgetPolicy`)
+// and the deny reply (`deny_reply`, `DENY_REASON`, `DENY_UNSCREENED`). The HTTP
+// handling and the signature check are upstream's.
 
 //! A Claude Inference hooks endpoint that denies any request whose body
 //! contains a planted honeytoken, and allows everything else.
@@ -37,7 +42,6 @@ use hmac::Mac;
 use honeyhook_alert::Alerts;
 use honeyhook_alert::Target;
 use honeyhook_core::Limits;
-use honeyhook_core::ManifestError;
 use honeyhook_core::Matcher;
 use honeyhook_core::Pass;
 use honeyhook_core::Passes;
@@ -46,9 +50,25 @@ use honeyhook_core::Verdict;
 use honeyhook_core::alert::Alert;
 use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
-use honeyhook_core::signature::PublicKey;
-use sha2::Digest;
+use honeyhook_enforce::BudgetPolicy;
+use honeyhook_enforce::DENY_UNSCREENED;
+use honeyhook_enforce::Flag;
+use honeyhook_enforce::LoadError;
+use honeyhook_enforce::Options;
+use honeyhook_enforce::Reloadable;
+use honeyhook_enforce::Reloader;
+use honeyhook_enforce::compile;
+use honeyhook_enforce::deny_reply;
+use honeyhook_enforce::signature_path;
 use sha2::Sha256;
+
+// For what only the tests call; see the `Screener` methods at the end of this file.
+#[cfg(test)]
+use honeyhook_core::signature::PublicKey;
+#[cfg(test)]
+use honeyhook_enforce::DENY_REASON;
+#[cfg(test)]
+use honeyhook_enforce::registry_from;
 
 /// Inference hooks request bodies can be up to 64 MiB.
 const MAX_BODY: usize = 64 << 20;
@@ -65,13 +85,7 @@ const TIMESTAMP_TOLERANCE_SECS: u64 = 300;
 /// Connections are served by this many threads, unless HONEYTOKENS_THREADS says
 /// otherwise; others wait in the listen backlog.
 const THREADS: usize = 16;
-/// The decoding passes may take this long per request unless --decode-time-ms
-/// says otherwise. Half the longest verdict timeout an organization can set.
-const DECODE_TIME: Duration = Duration::from_secs(5);
 const ALLOW: &str = r#"{"action":"allow"}"#;
-const DENY_REASON: &str = "This request contains a string your organization has blocked";
-/// The reply when the decode budget ran out and the policy is to deny.
-const DENY_UNSCREENED: &str = r#"{"action":"deny","deny_reason":"This request could not be fully screened for strings your organization has blocked.","reference_id":"budget-exceeded"}"#;
 const USAGE: &str = "usage: honeyhook-server [options] <tokens-file> [listen-address]   (default 127.0.0.1:8000)
   When a request is denied, the error message the user sees names the token found; --no-echo-token leaves it out.
   Set the environment variable HONEYTOKENS_SECRET to the whsec_... signing secret (or to the new and the old one, separated by a space, while rotating).
@@ -104,32 +118,14 @@ options:
                              tokens already in force. Replace the file by renaming a new one
                              over it, so a half-written file is never read.";
 
-/// What to answer when the decoding passes could not finish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BudgetPolicy {
-    /// Fail open: let the request through, and log it.
-    Allow,
-    /// Fail closed: deny the request.
-    Deny,
-}
-
 /// The command line, parsed.
 #[derive(Debug, PartialEq, Eq)]
 struct Config {
     path: String,
     addr: String,
     echo: bool,
-    manifest: bool,
-    dry_run: bool,
-    passes: Passes,
-    on_budget: Option<BudgetPolicy>,
-    limits: Limits,
-    /// How often to look for a changed tokens file; `None` means never.
-    reload: Option<Duration>,
-    /// Where alerts are written; empty means nowhere.
-    alerts: Vec<Target>,
-    /// File holding the public key manifests must be signed with, if any.
-    manifest_key: Option<String>,
+    /// The options this server shares with the other enforcement points.
+    common: Options,
 }
 
 impl Config {
@@ -140,17 +136,7 @@ impl Config {
             path: String::new(),
             addr: "127.0.0.1:8000".to_string(),
             echo: true,
-            manifest: false,
-            dry_run: false,
-            passes: Passes::EXACT,
-            on_budget: None,
-            limits: Limits {
-                max_time: Some(DECODE_TIME),
-                ..Limits::default()
-            },
-            reload: None,
-            alerts: Vec::new(),
-            manifest_key: None,
+            common: Options::new(),
         };
         let mut positional = Vec::new();
         let mut args = args.into_iter();
@@ -159,54 +145,10 @@ impl Config {
                 positional.push(arg);
                 continue;
             }
-            let (name, inline) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_string())),
-                None => (arg.as_str(), None),
-            };
-            let mut value = || {
-                inline
-                    .clone()
-                    .or_else(|| args.next())
-                    .ok_or(format!("{name} needs a value\n{USAGE}"))
-            };
-            let number = |text: String| {
-                text.parse::<u64>()
-                    .map_err(|_| format!("{name} needs a whole number, not `{text}`"))
-            };
-            match name {
+            let mut flag = Flag::new(&arg, &mut args, USAGE);
+            match flag.name() {
                 "--no-echo-token" => config.echo = false,
-                "--manifest" => config.manifest = true,
-                "--manifest-key" => {
-                    config.manifest_key = Some(value()?);
-                    config.manifest = true;
-                }
-                "--dry-run" => config.dry_run = true,
-                "--passes" => config.passes = parse_passes(&value()?)?,
-                "--on-budget-exceeded" => {
-                    config.on_budget = Some(match value()?.as_str() {
-                        "allow" => BudgetPolicy::Allow,
-                        "deny" => BudgetPolicy::Deny,
-                        _ => return Err("--on-budget-exceeded must be allow or deny".into()),
-                    })
-                }
-                "--decode-limit-mib" => {
-                    let mib = usize::try_from(number(value()?)?).unwrap_or(usize::MAX);
-                    config.limits.max_decoded_bytes = mib.saturating_mul(1 << 20);
-                }
-                "--decode-time-ms" => {
-                    config.limits.max_time = Some(Duration::from_millis(number(value()?)?));
-                }
-                "--alerts" => config.alerts.push(Target::parse(&value()?)?),
-                "--reload-secs" => {
-                    let secs = number(value()?)?;
-                    if secs == 0 {
-                        return Err("--reload-secs must be 1 or more".into());
-                    }
-                    config.reload = Some(Duration::from_secs(secs));
-                }
-                "--decode-depth" => {
-                    config.limits.max_depth = u8::try_from(number(value()?)?).unwrap_or(u8::MAX);
-                }
+                _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
         }
@@ -215,36 +157,9 @@ impl Config {
             Err(mut one) if one.len() == 1 => config.path = one.remove(0),
             Err(_) => return Err(USAGE.into()),
         }
-        if config.passes != Passes::EXACT && config.on_budget.is_none() {
-            return Err(
-                "--passes turns on decoding, and decoding can hit its limits before it finishes: \
-                 say what happens to such a request with --on-budget-exceeded allow or \
-                 --on-budget-exceeded deny"
-                    .into(),
-            );
-        }
+        config.common.require_budget_policy("request")?;
         Ok(config)
     }
-}
-
-fn parse_passes(list: &str) -> Result<Passes, String> {
-    let mut passes = Passes::EXACT;
-    for name in list.split(',').map(str::trim) {
-        passes |= match name {
-            "exact" => Passes::EXACT,
-            "json" => Passes::JSON,
-            "percent" => Passes::PERCENT,
-            "base64" => Passes::BASE64,
-            "hex" => Passes::HEX,
-            "all" => Passes::ALL,
-            _ => {
-                return Err(format!(
-                    "--passes: `{name}` is not a pass; the passes are exact, json, percent, base64, hex, and all"
-                ));
-            }
-        };
-    }
-    Ok(passes)
 }
 
 /// What every request is checked against: the signing keys, then the tokens.
@@ -267,35 +182,11 @@ struct Screener {
 }
 
 impl Screener {
-    /// `lines`: one token per line; blank lines and lines starting with `#`
-    /// are ignored, surrounding whitespace is trimmed. `secrets`: the `whsec_...`
-    /// signing secret from the Inference hooks settings page, or several separated by spaces.
-    ///
-    /// Tokens get the ids `canary-1`, `canary-2`, ... in file order, as upstream numbers them.
-    fn new(lines: &str, secrets: &str) -> Result<Screener, String> {
-        Self::build(&registry_from(lines.as_bytes(), false, None)?, secrets)
-    }
-
-    /// `manifest`: the bytes of a honeyhook JSON manifest. Tokens keep the ids it gives them.
-    fn from_manifest(manifest: &[u8], secrets: &str) -> Result<Screener, String> {
-        Self::build(&registry_from(manifest, true, None)?, secrets)
-    }
-
-    /// As `from_manifest`, for a manifest that must carry a good signature.
-    fn from_signed_manifest(
-        manifest: &[u8],
-        signature: &[u8],
-        key: &PublicKey,
-        secrets: &str,
-    ) -> Result<Screener, String> {
-        Self::build(
-            &registry_from(manifest, true, Some((signature, key)))?,
-            secrets,
-        )
-    }
-
+    /// A screener for the tokens of `registry`. `secrets`: the `whsec_...`
+    /// signing secret from the Inference hooks settings page, or several
+    /// separated by spaces.
     fn build(registry: &Registry, secrets: &str) -> Result<Screener, String> {
-        let matcher = compile(registry)?;
+        let matcher = compile(registry, log_line)?;
         // Every secret listed must be good: a mistyped one is refused, not skipped.
         let decode = |secret: &str| {
             let key = B64.decode(secret.strip_prefix("whsec_")?).ok()?;
@@ -333,24 +224,6 @@ impl Screener {
         let matcher = Matcher::clone(&self.matcher());
         self.swap(matcher.with_passes(passes).with_limits(limits));
         self
-    }
-
-    /// Replaces the token set with the one in `tokens`, the new contents of the
-    /// tokens file, keeping the decoding settings. Returns how many tokens were
-    /// in force before and are now. On an error nothing changes.
-    fn reload(
-        &self,
-        tokens: &[u8],
-        manifest: bool,
-        signed: Option<(&[u8], &PublicKey)>,
-    ) -> Result<(usize, usize), String> {
-        let old = self.matcher();
-        let new = compile(&registry_from(tokens, manifest, signed)?)?
-            .with_passes(old.passes())
-            .with_limits(old.limits());
-        let counts = (old.token_count(), new.token_count());
-        self.swap(new);
-        Ok(counts)
     }
 
     /// Screens a verified body. Returns the reply to send and a line for the
@@ -454,156 +327,23 @@ impl Screener {
     }
 }
 
-/// Reads a tokens file: one token per line, or a JSON manifest. Errors never
-/// hold token text.
-fn registry_from(
-    tokens: &[u8],
-    manifest: bool,
-    signed: Option<(&[u8], &PublicKey)>,
-) -> Result<Registry, String> {
-    if let Some((signature, key)) = signed {
-        return Registry::from_signed_manifest(tokens, signature, key)
-            .map_err(|error| format!("manifest: {error}"));
-    }
-    if manifest {
-        return Registry::from_manifest(tokens).map_err(|error| format!("manifest: {error}"));
-    }
-    let lines = std::str::from_utf8(tokens).map_err(|_| "the tokens file is not UTF-8 text")?;
-    Registry::from_token_list(lines).map_err(|error| match error {
-        ManifestError::Empty => "the tokens file has no tokens: put one token per line (blank lines and lines starting with # are skipped)".to_string(),
-        other => format!("tokens file {other}"),
-    })
-}
-
-/// Compiles the search for a registry, logging its warnings. Those name
-/// problems and never token text.
-fn compile(registry: &Registry) -> Result<Matcher, String> {
-    for warning in registry.warnings() {
-        log_line(&format!("warning: {warning}"));
-    }
-    Matcher::for_registry(registry).map_err(|e| e.to_string())
-}
-
-/// Watches the tokens file and loads it into a running server when it changes.
-struct Reloader {
-    path: String,
-    manifest: bool,
-    /// The key the manifest must be signed with, if signatures are required.
-    /// The signature is then read from `<path>.sig` at every check.
-    key: Option<PublicKey>,
-    /// Digest of the file contents now in force (of the manifest and its
-    /// signature, when signed). Digests are kept, not the contents, so there
-    /// is no second copy of the tokens in memory.
-    loaded: [u8; 32],
-    /// Digest seen at the last check, if it differed from `loaded`. A change is
-    /// acted on only when two checks in a row see the same contents, so a file
-    /// that is still being written is not loaded half-way.
-    pending: Option<[u8; 32]>,
-    /// Digest of contents that failed to load, so the failure is logged once.
-    failed: Option<[u8; 32]>,
-}
-
-/// One digest for a tokens file and, if there is one, its signature file.
-fn digest_of(tokens: &[u8], signature: Option<&[u8]>) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    // The length keeps the boundary between the two files in the digest.
-    hasher.update((tokens.len() as u64).to_le_bytes());
-    hasher.update(tokens);
-    hasher.update(signature.unwrap_or_default());
-    hasher.finalize().into()
-}
-
-/// Where the signature of the manifest at `path` is kept.
-fn signature_path(path: &str) -> String {
-    format!("{path}.sig")
-}
-
-impl Reloader {
-    /// `loaded`: the file contents the server started with.
-    fn new(path: &str, manifest: bool, loaded: &[u8]) -> Reloader {
-        Reloader {
-            path: path.to_string(),
-            manifest,
-            key: None,
-            loaded: digest_of(loaded, None),
-            pending: None,
-            failed: None,
-        }
+/// What a reload of the tokens file does to a running server.
+impl Reloadable for Screener {
+    /// Replaces the token set with the one in `registry`, the new contents of
+    /// the tokens file, keeping the decoding settings.
+    fn install(&self, registry: &Registry) -> Result<(usize, usize), String> {
+        let old = self.matcher();
+        let new = compile(registry, log_line)?
+            .with_passes(old.passes())
+            .with_limits(old.limits());
+        let counts = (old.token_count(), new.token_count());
+        self.swap(new);
+        Ok(counts)
     }
 
-    /// For a manifest that must be signed. `loaded` and `signature`: the
-    /// manifest and signature the server started with.
-    fn signed(path: &str, key: PublicKey, loaded: &[u8], signature: &[u8]) -> Reloader {
-        Reloader {
-            key: Some(key),
-            loaded: digest_of(loaded, Some(signature)),
-            ..Reloader::new(path, true, loaded)
-        }
+    fn token_count(&self) -> usize {
+        self.matcher().token_count()
     }
-
-    /// Looks at the file once. Returns a line for the log if the token set
-    /// changed or a changed file could not be loaded.
-    fn check(&mut self, screener: &Screener) -> Option<String> {
-        let read = std::fs::read(&self.path).and_then(|tokens| {
-            let signature = match &self.key {
-                Some(_) => Some(std::fs::read(signature_path(&self.path))?),
-                None => None,
-            };
-            Ok((tokens, signature))
-        });
-        let digest: [u8; 32] = match &read {
-            Ok((tokens, signature)) => digest_of(tokens, signature.as_deref()),
-            // An unreadable file is a state of its own, told apart by its error.
-            Err(error) => Sha256::digest(format!("unreadable: {error}")).into(),
-        };
-        if digest == self.loaded {
-            (self.pending, self.failed) = (None, None);
-            return None;
-        }
-        if self.pending != Some(digest) {
-            self.pending = Some(digest);
-            return None;
-        }
-        if self.failed == Some(digest) {
-            return None;
-        }
-        let path = &self.path;
-        let outcome = match read {
-            Ok((tokens, signature)) => {
-                let signed = signature.as_deref().zip(self.key.as_ref());
-                screener.reload(&tokens, self.manifest, signed)
-            }
-            Err(error) => Err(error.to_string()),
-        };
-        match outcome {
-            Ok((old, new)) => {
-                (self.loaded, self.pending, self.failed) = (digest, None, None);
-                let plural = if new == 1 { "" } else { "s" };
-                Some(format!(
-                    "reloaded {path}: {new} token{plural} in force (was {old})"
-                ))
-            }
-            Err(error) => {
-                self.failed = Some(digest);
-                let kept = screener.matcher().token_count();
-                Some(format!(
-                    "reload of {path} failed, the tokens loaded before stay in force ({kept}): {error}"
-                ))
-            }
-        }
-    }
-}
-
-/// The deny reply for the token called `id`. Its reason names the token when
-/// `token` is given; the token and the id go into the JSON as they are, because
-/// neither may hold a character that needs escaping. `reference_id` says which
-/// token was found and never the token's value.
-fn deny_reply(id: &str, token: Option<&str>) -> String {
-    let reason = match token {
-        Some(token) => format!("{DENY_REASON}: {token}"),
-        None => format!("{DENY_REASON}."),
-    };
-    format!(r#"{{"action":"deny","deny_reason":"{reason}","reference_id":"{id}"}}"#)
 }
 
 fn mac(key: &[u8], id: &str, timestamp: &str, body: &[u8]) -> Hmac<Sha256> {
@@ -630,7 +370,7 @@ fn env(name: &str) -> Result<String, std::env::VarError> {
 
 fn main() {
     let config = Config::parse(std::env::args().skip(1).collect()).unwrap_or_else(|e| fail(&e));
-    let (path, addr) = (config.path.as_str(), config.addr.as_str());
+    let (path, addr, common) = (config.path.as_str(), config.addr.as_str(), &config.common);
     let secrets = env("SECRET").unwrap_or_default();
     let threads = match env("THREADS") {
         Err(std::env::VarError::NotPresent) => THREADS,
@@ -640,47 +380,36 @@ fn main() {
             .filter(|&n| n > 0)
             .unwrap_or_else(|| fail("HONEYTOKENS_THREADS must be a whole number, 1 or more")),
     };
-    let tokens = std::fs::read(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
     // With --manifest-key: the public key, and the signature next to the manifest.
-    let signed = config.manifest_key.as_deref().map(|key_path| {
-        let key = std::fs::read_to_string(key_path)
-            .map_err(|e| e.to_string())
-            .and_then(|text| PublicKey::parse(&text).map_err(|e| e.to_string()))
-            .unwrap_or_else(|e| fail(&format!("{key_path}: {e}")));
-        let signature_path = signature_path(path);
-        let signature = std::fs::read(&signature_path).unwrap_or_else(|e| {
-            fail(&format!(
-                "{signature_path}: {e}\n--manifest-key needs the manifest's signature there; make it with `honeyhook sign`"
-            ))
-        });
-        (key, signature)
+    let source = common.token_source(path).unwrap_or_else(|e| fail(&e));
+    let signed = source.is_signed();
+    let (registry, digest) = source.load().unwrap_or_else(|error| {
+        fail(&match error {
+            LoadError::Signature(e) => format!(
+                "{}: {e}\n--manifest-key needs the manifest's signature there; make it with `honeyhook sign`",
+                signature_path(path)
+            ),
+            // What is wrong inside an unsigned tokens file is said without its path.
+            LoadError::Rejected(why) if !signed => why,
+            error => format!("{path}: {error}"),
+        })
     });
-    let screener = match &signed {
-        Some((key, signature)) => Screener::from_signed_manifest(&tokens, signature, key, &secrets)
-            .map_err(|e| format!("{path}: {e}")),
-        None if config.manifest => Screener::from_manifest(&tokens, &secrets),
-        None => std::str::from_utf8(&tokens)
-            .map_err(|_| format!("{path}: the tokens file is not UTF-8 text"))
-            .and_then(|text| Screener::new(text, &secrets)),
-    };
-    let reloader = config.reload.map(|every| {
-        let reloader = match &signed {
-            Some((key, signature)) => Reloader::signed(path, key.clone(), &tokens, signature),
-            None => Reloader::new(path, config.manifest, &tokens),
-        };
-        (reloader, every)
-    });
-    drop(tokens);
+    let screener = Screener::build(&registry, &secrets)
+        .map_err(|e| if signed { format!("{path}: {e}") } else { e });
+    drop(registry);
+    let reloader = common
+        .reload
+        .map(|every| (Reloader::new(source, digest), every));
     let mut screener = screener
         .unwrap_or_else(|e| fail(&e))
-        .decoding(config.passes, config.limits);
+        .decoding(common.passes, common.limits);
     screener.echo = config.echo;
-    screener.dry_run = config.dry_run;
+    screener.dry_run = common.dry_run;
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
-    screener.on_budget = config.on_budget.unwrap_or(BudgetPolicy::Deny);
-    if !config.alerts.is_empty() {
+    screener.on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
+    if !common.alerts.is_empty() {
         let secret = env("ALERT_SECRET").ok();
-        let targets = config
+        let targets = common
             .alerts
             .iter()
             .cloned()
@@ -709,22 +438,22 @@ fn main() {
     eprintln!(
         "honeyhook-server: {n} token{plural}, listening on {addr}, threads: {threads}; denied users {shown}"
     );
-    if signed.is_some() {
+    if signed {
         eprintln!("honeyhook-server: the manifest's signature checked out");
     }
-    eprintln!("honeyhook-server: passes: {:?}", config.passes);
-    if config.passes != Passes::EXACT {
+    eprintln!("honeyhook-server: passes: {:?}", common.passes);
+    if common.passes != Passes::EXACT {
         eprintln!(
             "honeyhook-server: decoding limits: {:?}; when exceeded: {:?}",
-            config.limits, screener.on_budget
+            common.limits, screener.on_budget
         );
     }
-    if config.dry_run {
+    if common.dry_run {
         eprintln!(
             "honeyhook-server: DRY RUN: every request is allowed; would-be denies are logged"
         );
     }
-    for target in &config.alerts {
+    for target in &common.alerts {
         let shown = match target {
             Target::Stdout => "stdout".to_string(),
             Target::File(path) => path.display().to_string(),
@@ -732,7 +461,7 @@ fn main() {
         };
         eprintln!("honeyhook-server: alerts are written to {shown}");
     }
-    if let Some(every) = config.reload {
+    if let Some(every) = common.reload {
         eprintln!(
             "honeyhook-server: {path} is checked every {} s and reloaded when it changes",
             every.as_secs()
@@ -981,11 +710,39 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str) {
     }
 }
 
-/// What upstream's tests call on its `Screener` that this one does differently:
-/// they ask which token was found by its position in the file. Kept here so
-/// `upstream_tests.rs` can stay byte for byte what upstream ships.
+/// What the tests call on `Screener` that the server itself does not. The
+/// server reads its tokens through a `TokenSource`; the tests hand them over
+/// as text. And upstream's tests ask which token was found by its position in
+/// the file. Kept here so `upstream_tests.rs` can stay byte for byte what
+/// upstream ships.
 #[cfg(test)]
 impl Screener {
+    /// `lines`: one token per line; blank lines and lines starting with `#`
+    /// are ignored, surrounding whitespace is trimmed. `secrets`: as for `build`.
+    ///
+    /// Tokens get the ids `canary-1`, `canary-2`, ... in file order, as upstream numbers them.
+    fn new(lines: &str, secrets: &str) -> Result<Screener, String> {
+        Self::build(&registry_from(lines.as_bytes(), false, None)?, secrets)
+    }
+
+    /// `manifest`: the bytes of a honeyhook JSON manifest. Tokens keep the ids it gives them.
+    fn from_manifest(manifest: &[u8], secrets: &str) -> Result<Screener, String> {
+        Self::build(&registry_from(manifest, true, None)?, secrets)
+    }
+
+    /// As `from_manifest`, for a manifest that must carry a good signature.
+    fn from_signed_manifest(
+        manifest: &[u8],
+        signature: &[u8],
+        key: &PublicKey,
+        secrets: &str,
+    ) -> Result<Screener, String> {
+        Self::build(
+            &registry_from(manifest, true, Some((signature, key)))?,
+            secrets,
+        )
+    }
+
     /// The position in the tokens file of the first token found in `body`, if any.
     fn scan(&self, body: &[u8]) -> Option<usize> {
         let matcher = self.matcher();

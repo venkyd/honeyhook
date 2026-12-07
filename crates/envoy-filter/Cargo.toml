@@ -13,8 +13,8 @@ exclude = ["proto-gen"]
 [dependencies]
 honeyhook-core.workspace = true
 honeyhook-alert.workspace = true
-# For the digest of the loaded tokens file, as in the hook server.
-sha2 = "0.10"
+# What this filter shares with the other enforcement points.
+honeyhook-enforce.workspace = true
 # gRPC. tonic is used without its own server and router (which bring in axum):
 # connections are served with hyper directly, see `serve` in src/main.rs.
 tonic = { version = "0.14", default-features = false, features = ["codegen"] }

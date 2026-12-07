@@ -125,10 +125,10 @@ use bytes::Bytes;
 use honeyhook_alert::Alerts;
 use honeyhook_core::alert::{Alert, Finding, Outcome};
 use honeyhook_core::{Matcher, Pass, Verdict};
+use honeyhook_enforce::{BUDGET_EXCEEDED, UNSCREENED_REASON, deny_reply, refusal_reply};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body, Frame};
-use serde_json::json;
 use tower::{Layer, Service};
 
 pub use body::{ResponseBody, ScreenedBody};
@@ -165,9 +165,6 @@ const TRAILER_OVERHEAD: usize = size_of::<HeaderName>() + size_of::<HeaderValue>
 /// small `max_body_bytes` does not refuse a body in a few ordinary frames.
 const MIN_OVERHEAD_ALLOWANCE: usize = 64 * 1024;
 
-const DENY_REASON: &str = "This request contains a string your organization has blocked";
-const UNSCREENED_REASON: &str =
-    "This request could not be fully screened for strings your organization has blocked.";
 const TOO_LARGE_REASON: &str =
     "This request is larger than can be screened for strings your organization has blocked.";
 const ENCODED_REASON: &str = "This request has a Content-Encoding, so it cannot be screened for strings \
@@ -655,16 +652,13 @@ impl Settings {
                 // The token is echoed as it was planted, whatever encoding it
                 // was found in. A hashed manifest holds no token text, so
                 // there is then nothing to echo.
-                let reason = match hit.token().filter(|_| self.echo) {
-                    Some(token) => format!("{DENY_REASON}: {}", token.as_str()),
-                    None => format!("{DENY_REASON}."),
-                };
+                let token = hit.token().filter(|_| self.echo).map(|t| t.as_str());
+                let reply = deny_reply(hit.token_id(), token);
                 let finding = Finding::Token {
                     token_id: hit.token_id(),
                     tenant: hit.tenant(),
                     pass: hit.pass(),
                 };
-                let reply = reply_json(&reason, hit.token_id());
                 (finding, StatusCode::FORBIDDEN, reply, what)
             }
             Verdict::Allow if !oversized => return Decision::Forward,
@@ -683,12 +677,12 @@ impl Settings {
         let (status, reply, what) = match cause {
             Unscreened::Budget => (
                 StatusCode::FORBIDDEN,
-                reply_json(UNSCREENED_REASON, "budget-exceeded"),
+                refusal_reply(UNSCREENED_REASON, BUDGET_EXCEEDED),
                 "decode budget exceeded, not fully screened".to_owned(),
             ),
             Unscreened::Oversized => (
                 StatusCode::PAYLOAD_TOO_LARGE,
-                reply_json(TOO_LARGE_REASON, "body-too-large"),
+                refusal_reply(TOO_LARGE_REASON, "body-too-large"),
                 format!(
                     "body over {} bytes or in too many frames, not fully screened",
                     self.max_body_bytes
@@ -696,7 +690,7 @@ impl Settings {
             ),
             Unscreened::Encoded => (
                 StatusCode::UNSUPPORTED_MEDIA_TYPE,
-                reply_json(ENCODED_REASON, "body-encoded"),
+                refusal_reply(ENCODED_REASON, "body-encoded"),
                 "body has a content-encoding, not screened".to_owned(),
             ),
             // Refused whatever the policy and the mode: there is no complete
@@ -704,7 +698,7 @@ impl Settings {
             Unscreened::Unreadable => {
                 self.alert(Finding::NotFullyScreened, Outcome::Denied, reference);
                 self.log("refused: the request body could not be read");
-                let reply = reply_json(UNREADABLE_REASON, "body-unreadable");
+                let reply = refusal_reply(UNREADABLE_REASON, "body-unreadable");
                 return Decision::Refuse(StatusCode::BAD_REQUEST, reply);
             }
         };
@@ -765,16 +759,6 @@ impl Settings {
             report(line);
         }
     }
-}
-
-/// The JSON body of a refusal, in the shape of the hook server's deny reply.
-fn reply_json(reason: &str, reference_id: &str) -> String {
-    json!({
-        "action": "deny",
-        "deny_reason": reason,
-        "reference_id": reference_id,
-    })
-    .to_string()
 }
 
 fn refusal<B>(status: StatusCode, reply: String) -> Response<ResponseBody<B>> {

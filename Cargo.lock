@@ -515,17 +515,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "honeyhook-enforce"
+version = "0.2.0"
+dependencies = [
+ "honeyhook-alert",
+ "honeyhook-core",
+ "serde_json",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "honeyhook-envoy-filter"
 version = "0.2.0"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
+ "honeyhook-enforce",
  "hyper",
  "hyper-util",
  "prost",
  "prost-types",
  "serde_json",
- "sha2 0.10.9",
  "tokio",
  "tonic",
  "tonic-prost",
@@ -539,6 +549,7 @@ dependencies = [
  "bytes",
  "honeyhook-alert",
  "honeyhook-core",
+ "honeyhook-enforce",
  "http",
  "http-body",
  "http-body-util",
@@ -554,6 +565,7 @@ version = "0.2.0"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
+ "honeyhook-enforce",
  "serde_json",
 ]
 
@@ -565,6 +577,7 @@ dependencies = [
  "hmac",
  "honeyhook-alert",
  "honeyhook-core",
+ "honeyhook-enforce",
  "httparse",
  "serde_json",
  "sha2 0.10.9",

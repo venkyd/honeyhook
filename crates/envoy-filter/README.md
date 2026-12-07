@@ -16,9 +16,18 @@ honeyhook-envoy-filter [options] <tokens-file> [listen-address]
 ```
 
 The listen address defaults to `127.0.0.1:9001`. The tokens file, `--manifest`,
-`--dry-run`, `--passes`, `--on-budget-exceeded`, the `--decode-*` limits,
-`--alerts` and `--reload-secs` mean what they mean for `honeyhook-server`. Run
-it with no arguments for the full list. What differs:
+`--manifest-key`, `--dry-run`, `--passes`, `--on-budget-exceeded`, the
+`--decode-*` limits, `--alerts` and `--reload-secs` mean what they mean for
+`honeyhook-server`. Run it with no arguments for the full list.
+
+With `--manifest-key <file>` the manifest must be signed: `<file>` holds the
+public key (`hhpk_...`) and the signature is read from `<tokens-file>.sig`
+(make it with `honeyhook sign`). A manifest whose signature does not check out
+is not loaded: at startup the filter does not start, and at a reload
+(`--reload-secs`) the tokens already in force stay, with one line in the log.
+The option implies `--manifest`.
+
+What differs from the hook server:
 
 - `--echo-token` puts the token found into the `403` body. It is off by
   default: the body names the token's id only. (The hook server echoes by

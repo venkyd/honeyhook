@@ -11,6 +11,8 @@ publish.workspace = true
 [dependencies]
 honeyhook-core.workspace = true
 honeyhook-alert.workspace = true
+# What this server shares with the other enforcement points.
+honeyhook-enforce.workspace = true
 # The same four crates, at the same major versions, that upstream's server uses
 # for the signature check and the HTTP parsing.
 base64 = "0.22"

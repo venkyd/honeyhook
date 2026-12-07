@@ -17,6 +17,11 @@ use super::envoy::service::ext_proc::v3::HttpTrailers;
 use super::envoy::service::ext_proc::v3::ProtocolConfiguration;
 use super::envoy::service::ext_proc::v3::common_response::ResponseStatus;
 use super::envoy::service::ext_proc::v3::external_processor_client::ExternalProcessorClient;
+use honeyhook_core::signature::SecretKey;
+use honeyhook_enforce::Digest;
+use honeyhook_enforce::TokenSource;
+use honeyhook_enforce::registry_from;
+
 use super::*;
 
 const TOKEN: &str = "8f3a2c9e1b7d4a6f0e5c3b2a9d8f7e61";
@@ -948,6 +953,12 @@ fn a_bad_tokens_file_is_refused_without_showing_tokens() {
 
 // Reloading the tokens file.
 
+/// A reloader for the tokens file at `path`, for a filter that started with
+/// the contents `loaded`.
+fn watching(path: &str, manifest: bool, loaded: &[u8]) -> Reloader {
+    Reloader::new(TokenSource::new(path, manifest), Digest::of(loaded, None))
+}
+
 /// Whether a request whose body holds `token` is denied.
 fn denies(filter: &Harness, token: &str) -> bool {
     let answers = filter.run(buffered("req", &frame(token)));
@@ -958,7 +969,7 @@ fn denies(filter: &Harness, token: &str) -> bool {
 fn a_reload_picks_up_a_new_token_once_the_file_has_settled() {
     let file = TempFile::new(TOKENS);
     let filter = start(screener());
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
     assert!(denies(&filter, TOKEN));
     assert!(!denies(&filter, OTHER_TOKEN));
 
@@ -979,7 +990,7 @@ fn a_reload_picks_up_a_new_token_once_the_file_has_settled() {
 fn a_request_in_flight_finishes_on_the_tokens_it_started_with() {
     let file = TempFile::new(TOKENS);
     let filter = start(screener());
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     let mut session = filter.open();
     session.send(headers("req-before"));
@@ -999,7 +1010,7 @@ fn a_request_in_flight_finishes_on_the_tokens_it_started_with() {
 fn a_file_that_does_not_load_leaves_the_old_tokens_in_force() {
     let file = TempFile::new(TOKENS);
     let filter = start(decoding(usize::MAX));
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     file.write(&format!("{OTHER_TOKEN}\nabc\n"));
     assert_eq!(reloader.check(&filter.screener), None);
@@ -1032,12 +1043,113 @@ fn a_manifest_reloads_as_a_manifest() {
     let answers = filter.run(buffered("req", &frame(TOKEN)));
     assert_eq!(denial(&answers[1])["reference_id"], "db-backup-key");
 
-    let mut reloader = Reloader::new(file.path(), true, first.as_bytes());
+    let mut reloader = watching(file.path(), true, first.as_bytes());
     file.write(&manifest("ci-deploy-key", OTHER_TOKEN));
     reloader.check(&filter.screener);
     reloader.check(&filter.screener).unwrap();
     let answers = filter.run(buffered("req", &frame(OTHER_TOKEN)));
     assert_eq!(denial(&answers[1])["reference_id"], "ci-deploy-key");
+}
+
+// Signed manifests.
+
+fn plain_manifest(id: &str, token: &str) -> String {
+    format!(r#"{{"version":1,"tokens":[{{"id":"{id}","token":"{token}"}}]}}"#)
+}
+
+fn signing_key() -> SecretKey {
+    SecretKey::from_seed([4; 32])
+}
+
+#[test]
+fn a_signed_manifest_loads_and_a_changed_one_does_not() {
+    let secret = signing_key();
+    let manifest = plain_manifest("decoy-1", TOKEN);
+    let file = TempFile::new(&manifest);
+    let signature_file = signature_path(file.path());
+    std::fs::write(&signature_file, secret.sign(manifest.as_bytes())).unwrap();
+    // As `main` loads it: the manifest and `<path>.sig`, read from disk.
+    let source = TokenSource::signed(file.path(), secret.public());
+    let (registry, _) = source.load().unwrap();
+    let filter = start(Screener::for_registry(&registry).unwrap());
+    let answers = filter.run(buffered("req", &frame(TOKEN)));
+    assert_eq!(denial(&answers[1])["reference_id"], "decoy-1");
+
+    // The same signature over a manifest with another token.
+    file.write(&plain_manifest("decoy-1", OTHER_TOKEN));
+    let error = source.load().unwrap_err().to_string();
+    assert!(error.contains("does not match its signature"), "{error}");
+    assert!(!error.contains(OTHER_TOKEN));
+
+    // A signature by some other key.
+    file.write(&manifest);
+    let other = SecretKey::from_seed([5; 32]).sign(manifest.as_bytes());
+    std::fs::write(&signature_file, other).unwrap();
+    assert!(source.load().is_err());
+
+    // No signature at all.
+    std::fs::remove_file(&signature_file).unwrap();
+    assert!(source.load().is_err());
+}
+
+#[test]
+fn a_reload_needs_a_signature_that_fits_the_new_manifest() {
+    let secret = signing_key();
+    let first = plain_manifest("first", TOKEN);
+    let first_signature = secret.sign(first.as_bytes());
+    let file = TempFile::new(&first);
+    let signature_file = signature_path(file.path());
+    std::fs::write(&signature_file, &first_signature).unwrap();
+    let key = secret.public();
+    let signed = Some((first_signature.as_bytes(), &key));
+    let registry = registry_from(first.as_bytes(), true, signed).unwrap();
+    let filter = start(Screener::for_registry(&registry).unwrap());
+    let mut reloader = Reloader::new(
+        TokenSource::signed(file.path(), key.clone()),
+        Digest::of(first.as_bytes(), Some(first_signature.as_bytes())),
+    );
+    assert_eq!(reloader.check(&filter.screener), None);
+
+    // Someone swaps the manifest but cannot sign it.
+    let second = plain_manifest("second", OTHER_TOKEN);
+    file.write(&second);
+    assert_eq!(reloader.check(&filter.screener), None);
+    let line = reloader.check(&filter.screener).unwrap();
+    assert!(
+        line.contains("failed") && line.contains("does not match its signature"),
+        "{line}"
+    );
+    assert!(!line.contains(OTHER_TOKEN), "{line}");
+    assert!(denies(&filter, TOKEN), "the signed tokens stay in force");
+    assert!(!denies(&filter, OTHER_TOKEN));
+    // Logged once, not at every check.
+    assert_eq!(reloader.check(&filter.screener), None);
+
+    // The owner signs the new manifest: now it loads.
+    std::fs::write(&signature_file, secret.sign(second.as_bytes())).unwrap();
+    assert_eq!(reloader.check(&filter.screener), None);
+    let line = reloader.check(&filter.screener).unwrap();
+    assert!(line.contains("reloaded"), "{line}");
+    assert!(denies(&filter, OTHER_TOKEN));
+    assert!(!denies(&filter, TOKEN));
+
+    // A missing signature file is a failure, not a pass.
+    file.write(&plain_manifest("third", TOKEN));
+    std::fs::remove_file(&signature_file).unwrap();
+    reloader.check(&filter.screener);
+    let line = reloader.check(&filter.screener).unwrap();
+    assert!(line.contains("failed"), "{line}");
+    assert!(denies(&filter, OTHER_TOKEN));
+    assert!(!denies(&filter, TOKEN));
+}
+
+#[test]
+fn the_manifest_key_option_parses_and_implies_a_manifest() {
+    let config = args("--manifest-key signing.pub manifest.json").unwrap();
+    assert_eq!(config.common.manifest_key.as_deref(), Some("signing.pub"));
+    assert!(config.common.manifest);
+    assert_eq!(args("manifest.json").unwrap().common.manifest_key, None);
+    assert!(args("--manifest-key").is_err());
 }
 
 // The command line.
@@ -1055,13 +1167,13 @@ fn the_defaults_are_loopback_no_echo_and_the_exact_pass() {
             .ip()
             .is_loopback()
     );
-    assert!(!config.echo && !config.manifest && !config.dry_run);
-    assert_eq!(config.passes, Passes::EXACT);
-    assert_eq!(config.on_budget, None);
-    assert_eq!(config.limits.max_time, Some(Duration::from_secs(5)));
+    assert!(!config.echo && !config.common.manifest && !config.common.dry_run);
+    assert_eq!(config.common.passes, Passes::EXACT);
+    assert_eq!(config.common.on_budget, None);
+    assert_eq!(config.common.limits.max_time, Some(Duration::from_secs(5)));
     assert_eq!(config.max_message, 64 << 20);
-    assert_eq!(config.reload, None);
-    assert!(config.alerts.is_empty());
+    assert_eq!(config.common.reload, None);
+    assert!(config.common.alerts.is_empty());
 }
 
 #[test]
@@ -1075,15 +1187,18 @@ fn the_options_parse() {
     .unwrap();
     assert_eq!(config.path, "tokens.json");
     assert_eq!(config.addr, "127.0.0.1:9100");
-    assert!(config.echo && config.manifest && config.dry_run);
-    assert_eq!(config.passes, Passes::JSON | Passes::BASE64);
-    assert_eq!(config.on_budget, Some(BudgetPolicy::Allow));
-    assert_eq!(config.limits.max_decoded_bytes, 8 << 20);
-    assert_eq!(config.limits.max_time, Some(Duration::from_millis(250)));
-    assert_eq!(config.limits.max_depth, 3);
+    assert!(config.echo && config.common.manifest && config.common.dry_run);
+    assert_eq!(config.common.passes, Passes::JSON | Passes::BASE64);
+    assert_eq!(config.common.on_budget, Some(BudgetPolicy::Allow));
+    assert_eq!(config.common.limits.max_decoded_bytes, 8 << 20);
+    assert_eq!(
+        config.common.limits.max_time,
+        Some(Duration::from_millis(250))
+    );
+    assert_eq!(config.common.limits.max_depth, 3);
     assert_eq!(config.max_message, 16 << 20);
-    assert_eq!(config.alerts.len(), 2);
-    assert_eq!(config.reload, Some(Duration::from_secs(5)));
+    assert_eq!(config.common.alerts.len(), 2);
+    assert_eq!(config.common.reload, Some(Duration::from_secs(5)));
 }
 
 #[test]
@@ -1095,7 +1210,7 @@ fn decoding_needs_an_explicit_budget_policy() {
     // Without decoding the option is still taken: it also covers a body Envoy
     // sends only part of.
     let config = args("--on-budget-exceeded allow tokens.txt").unwrap();
-    assert_eq!(config.on_budget, Some(BudgetPolicy::Allow));
+    assert_eq!(config.common.on_budget, Some(BudgetPolicy::Allow));
 }
 
 #[test]

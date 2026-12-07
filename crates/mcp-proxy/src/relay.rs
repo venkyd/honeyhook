@@ -74,14 +74,9 @@ const MAX_LABEL: usize = 128;
 
 const HOW_TO_RELEASE: &str = "A person, not the agent, releases it by running `honeyhook-mcp-proxy release` in a terminal outside this agent session.";
 
-/// What to answer when the decoding passes could not finish.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BudgetPolicy {
-    /// Fail open: let the message through, and raise an alert.
-    Allow,
-    /// Fail closed: withhold the message.
-    Deny,
-}
+/// What to do with a message when the decoding passes could not finish:
+/// `Allow` passes it on and raises an alert, `Deny` withholds it.
+pub use honeyhook_enforce::BudgetPolicy;
 
 /// What to do with a line from the client.
 #[derive(Debug, PartialEq, Eq)]

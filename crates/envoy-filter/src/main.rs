@@ -1,10 +1,5 @@
 // Copyright 2026 The honeyhook authors
 // SPDX-License-Identifier: Apache-2.0
-//
-// `Config::parse`, `parse_passes`, `registry_from`, `compile` and `Reloader`
-// are copied from crates/server/src/main.rs, which is a binary and cannot be
-// imported, and adapted to this filter's options. They are to move into a
-// shared crate.
 
 //! An Envoy external-processing (`ext_proc`) server that denies any HTTP
 //! request whose body contains a planted honeytoken, and lets everything else
@@ -36,7 +31,6 @@ use std::time::UNIX_EPOCH;
 use honeyhook_alert::Alerts;
 use honeyhook_alert::Target;
 use honeyhook_core::Limits;
-use honeyhook_core::ManifestError;
 use honeyhook_core::Matcher;
 use honeyhook_core::Pass;
 use honeyhook_core::Passes;
@@ -46,10 +40,20 @@ use honeyhook_core::Verdict;
 use honeyhook_core::alert::Alert;
 use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
+use honeyhook_enforce::BUDGET_EXCEEDED;
+use honeyhook_enforce::BudgetPolicy;
+use honeyhook_enforce::Flag;
+use honeyhook_enforce::LoadError;
+use honeyhook_enforce::Options;
+use honeyhook_enforce::Reloadable;
+use honeyhook_enforce::Reloader;
+use honeyhook_enforce::UNSCREENED_REASON;
+use honeyhook_enforce::compile;
+use honeyhook_enforce::deny_reply;
+use honeyhook_enforce::refusal_reply;
+use honeyhook_enforce::signature_path;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
-use sha2::Digest;
-use sha2::Sha256;
 use tokio::net::TcpListener;
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -141,18 +145,13 @@ const DEFAULT_ADDR: &str = "127.0.0.1:9001";
 /// otherwise. In BUFFERED mode one message holds a whole request body; 64 MiB
 /// is the largest body the hook server accepts.
 const MAX_MESSAGE_MIB: usize = 64;
-/// The decoding passes may take this long per body message unless
-/// --decode-time-ms says otherwise. The hook server's default.
-const DECODE_TIME: Duration = Duration::from_secs(5);
 /// An `x-request-id` longer than this is not put into an alert.
 const MAX_REQUEST_ID: usize = 256;
 /// The HTTP status of a denied request.
 const DENIED: u16 = 403;
-const DENY_REASON: &str = "This request contains a string your organization has blocked";
-/// The reply when the decode budget ran out and the policy is to deny.
-const DENY_UNSCREENED: &str = r#"{"action":"deny","deny_reason":"This request could not be fully screened for strings your organization has blocked.","reference_id":"budget-exceeded"}"#;
-/// The reply when Envoy handed over only part of the body and the policy is to deny.
-const DENY_UNSEEN: &str = r#"{"action":"deny","deny_reason":"This request could not be fully screened for strings your organization has blocked.","reference_id":"body-not-fully-seen"}"#;
+/// The `reference_id` of the reply when Envoy handed over only part of the
+/// body, or none of it, and the policy is to deny.
+const BODY_NOT_SEEN: &str = "body-not-fully-seen";
 const USAGE: &str = "usage: honeyhook-envoy-filter [options] <tokens-file> [listen-address]   (default 127.0.0.1:9001)
   An Envoy external-processing (ext_proc) gRPC server. Envoy sends it each request body; a body
   that holds a token is answered with 403 and is not forwarded.
@@ -162,6 +161,10 @@ const USAGE: &str = "usage: honeyhook-envoy-filter [options] <tokens-file> [list
 options:
   --echo-token               name the token found in the 403 body (default: only its id)
   --manifest                 the tokens file is a honeyhook JSON manifest, not one token per line
+  --manifest-key <file>      the manifest must be signed: <file> holds the public key
+                             (hhpk_...), and the signature is read from <tokens-file>.sig.
+                             A manifest whose signature does not check out is not loaded.
+                             Implies --manifest.
   --dry-run                  log what would be denied, but let every request continue
   --passes <list>            decoding passes to run besides the exact search: a comma-separated
                              list of json, percent, base64, hex; or all; or exact (the default)
@@ -185,32 +188,16 @@ options:
                              tokens already in force. Replace the file by renaming a new one
                              over it, so a half-written file is never read.";
 
-/// What to do with a request that could not be fully screened.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BudgetPolicy {
-    /// Fail open: let the request continue, and log it.
-    Allow,
-    /// Fail closed: deny the request.
-    Deny,
-}
-
 /// The command line, parsed.
 #[derive(Debug, PartialEq, Eq)]
 struct Config {
     path: String,
     addr: String,
     echo: bool,
-    manifest: bool,
-    dry_run: bool,
-    passes: Passes,
-    on_budget: Option<BudgetPolicy>,
-    limits: Limits,
     /// The largest message accepted from Envoy, in bytes.
     max_message: usize,
-    /// How often to look for a changed tokens file; `None` means never.
-    reload: Option<Duration>,
-    /// Where alerts are written; empty means nowhere.
-    alerts: Vec<Target>,
+    /// The options this filter shares with the other enforcement points.
+    common: Options,
 }
 
 impl Config {
@@ -219,17 +206,8 @@ impl Config {
             path: String::new(),
             addr: DEFAULT_ADDR.to_string(),
             echo: false,
-            manifest: false,
-            dry_run: false,
-            passes: Passes::EXACT,
-            on_budget: None,
-            limits: Limits {
-                max_time: Some(DECODE_TIME),
-                ..Limits::default()
-            },
             max_message: MAX_MESSAGE_MIB << 20,
-            reload: None,
-            alerts: Vec::new(),
+            common: Options::new(),
         };
         let mut positional = Vec::new();
         let mut args = args.into_iter();
@@ -238,61 +216,17 @@ impl Config {
                 positional.push(arg);
                 continue;
             }
-            let (name, inline) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_string())),
-                None => (arg.as_str(), None),
-            };
-            let mut value = || {
-                inline
-                    .clone()
-                    .or_else(|| args.next())
-                    .ok_or(format!("{name} needs a value\n{USAGE}"))
-            };
-            let number = |text: String| {
-                text.parse::<u64>()
-                    .map_err(|_| format!("{name} needs a whole number, not `{text}`"))
-            };
-            let mib = |n: u64| {
-                usize::try_from(n)
-                    .unwrap_or(usize::MAX)
-                    .saturating_mul(1 << 20)
-            };
-            match name {
+            let mut flag = Flag::new(&arg, &mut args, USAGE);
+            match flag.name() {
                 "--echo-token" => config.echo = true,
-                "--manifest" => config.manifest = true,
-                "--dry-run" => config.dry_run = true,
-                "--passes" => config.passes = parse_passes(&value()?)?,
-                "--on-budget-exceeded" => {
-                    config.on_budget = Some(match value()?.as_str() {
-                        "allow" => BudgetPolicy::Allow,
-                        "deny" => BudgetPolicy::Deny,
-                        _ => return Err("--on-budget-exceeded must be allow or deny".into()),
-                    })
-                }
-                "--decode-limit-mib" => {
-                    config.limits.max_decoded_bytes = mib(number(value()?)?);
-                }
-                "--decode-time-ms" => {
-                    config.limits.max_time = Some(Duration::from_millis(number(value()?)?));
-                }
-                "--decode-depth" => {
-                    config.limits.max_depth = u8::try_from(number(value()?)?).unwrap_or(u8::MAX);
-                }
                 "--max-message-mib" => {
-                    let n = number(value()?)?;
-                    if n == 0 {
+                    let mib = usize::try_from(flag.number()?).unwrap_or(usize::MAX);
+                    if mib == 0 {
                         return Err("--max-message-mib must be 1 or more".into());
                     }
-                    config.max_message = mib(n);
+                    config.max_message = mib.saturating_mul(1 << 20);
                 }
-                "--alerts" => config.alerts.push(Target::parse(&value()?)?),
-                "--reload-secs" => {
-                    let secs = number(value()?)?;
-                    if secs == 0 {
-                        return Err("--reload-secs must be 1 or more".into());
-                    }
-                    config.reload = Some(Duration::from_secs(secs));
-                }
+                _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
         }
@@ -301,36 +235,9 @@ impl Config {
             Err(mut one) if one.len() == 1 => config.path = one.remove(0),
             Err(_) => return Err(USAGE.into()),
         }
-        if config.passes != Passes::EXACT && config.on_budget.is_none() {
-            return Err(
-                "--passes turns on decoding, and decoding can hit its limits before it finishes: \
-                 say what happens to such a request with --on-budget-exceeded allow or \
-                 --on-budget-exceeded deny"
-                    .into(),
-            );
-        }
+        config.common.require_budget_policy("request")?;
         Ok(config)
     }
-}
-
-fn parse_passes(list: &str) -> Result<Passes, String> {
-    let mut passes = Passes::EXACT;
-    for name in list.split(',').map(str::trim) {
-        passes |= match name {
-            "exact" => Passes::EXACT,
-            "json" => Passes::JSON,
-            "percent" => Passes::PERCENT,
-            "base64" => Passes::BASE64,
-            "hex" => Passes::HEX,
-            "all" => Passes::ALL,
-            _ => {
-                return Err(format!(
-                    "--passes: `{name}` is not a pass; the passes are exact, json, percent, base64, hex, and all"
-                ));
-            }
-        };
-    }
-    Ok(passes)
 }
 
 /// What every request body is checked against, and what to do on a finding.
@@ -359,8 +266,15 @@ impl Screener {
     /// lines and lines starting with `#` are ignored; tokens get the ids
     /// `canary-1`, `canary-2`, ... in file order), or, with `manifest`, a
     /// honeyhook JSON manifest, whose tokens keep the ids it gives them.
+    /// The filter itself reads its tokens through a `TokenSource`.
+    #[cfg(test)]
     fn new(tokens: &[u8], manifest: bool) -> Result<Screener, String> {
-        let matcher = compile(&registry_from(tokens, manifest)?)?;
+        Self::for_registry(&honeyhook_enforce::registry_from(tokens, manifest, None)?)
+    }
+
+    /// A screener for the tokens of `registry`.
+    fn for_registry(registry: &Registry) -> Result<Screener, String> {
+        let matcher = compile(registry, log_line)?;
         Ok(Screener {
             matcher: RwLock::new(Arc::new(matcher)),
             echo: false,
@@ -387,19 +301,6 @@ impl Screener {
         let matcher = Matcher::clone(&self.matcher());
         self.swap(matcher.with_passes(passes).with_limits(limits));
         self
-    }
-
-    /// Replaces the token set with the one in `tokens`, the new contents of the
-    /// tokens file, keeping the decoding settings. Returns how many tokens were
-    /// in force before and are now. On an error nothing changes.
-    fn reload(&self, tokens: &[u8], manifest: bool) -> Result<(usize, usize), String> {
-        let old = self.matcher();
-        let new = compile(&registry_from(tokens, manifest)?)?
-            .with_passes(old.passes())
-            .with_limits(old.limits());
-        let counts = (old.token_count(), new.token_count());
-        self.swap(new);
-        Ok(counts)
     }
 
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
@@ -440,110 +341,23 @@ impl std::fmt::Debug for Screener {
     }
 }
 
-/// Reads a tokens file: one token per line, or a JSON manifest. Errors never
-/// hold token text.
-fn registry_from(tokens: &[u8], manifest: bool) -> Result<Registry, String> {
-    if manifest {
-        return Registry::from_manifest(tokens).map_err(|error| format!("manifest: {error}"));
-    }
-    let lines = std::str::from_utf8(tokens).map_err(|_| "the tokens file is not UTF-8 text")?;
-    Registry::from_token_list(lines).map_err(|error| match error {
-        ManifestError::Empty => "the tokens file has no tokens: put one token per line (blank lines and lines starting with # are skipped)".to_string(),
-        other => format!("tokens file {other}"),
-    })
-}
-
-/// Compiles the search for a registry, logging its warnings. Those name
-/// problems and never token text.
-fn compile(registry: &Registry) -> Result<Matcher, String> {
-    for warning in registry.warnings() {
-        log_line(&format!("warning: {warning}"));
-    }
-    Matcher::for_registry(registry).map_err(|e| e.to_string())
-}
-
-/// Watches the tokens file and loads it into a running filter when it changes.
-struct Reloader {
-    path: String,
-    manifest: bool,
-    /// Digest of the file contents now in force. Digests are kept, not the
-    /// contents, so there is no second copy of the tokens in memory.
-    loaded: [u8; 32],
-    /// Digest seen at the last check, if it differed from `loaded`. A change is
-    /// acted on only when two checks in a row see the same contents, so a file
-    /// that is still being written is not loaded half-way.
-    pending: Option<[u8; 32]>,
-    /// Digest of contents that failed to load, so the failure is logged once.
-    failed: Option<[u8; 32]>,
-}
-
-impl Reloader {
-    /// `loaded`: the file contents the filter started with.
-    fn new(path: &str, manifest: bool, loaded: &[u8]) -> Reloader {
-        Reloader {
-            path: path.to_string(),
-            manifest,
-            loaded: Sha256::digest(loaded).into(),
-            pending: None,
-            failed: None,
-        }
+/// What a reload of the tokens file does to a running filter.
+impl Reloadable for Screener {
+    /// Replaces the token set with the one in `registry`, the new contents of
+    /// the tokens file, keeping the decoding settings.
+    fn install(&self, registry: &Registry) -> Result<(usize, usize), String> {
+        let old = self.matcher();
+        let new = compile(registry, log_line)?
+            .with_passes(old.passes())
+            .with_limits(old.limits());
+        let counts = (old.token_count(), new.token_count());
+        self.swap(new);
+        Ok(counts)
     }
 
-    /// Looks at the file once. Returns a line for the log if the token set
-    /// changed or a changed file could not be loaded.
-    fn check(&mut self, screener: &Screener) -> Option<String> {
-        let read = std::fs::read(&self.path);
-        let digest: [u8; 32] = match &read {
-            Ok(bytes) => Sha256::digest(bytes).into(),
-            // An unreadable file is a state of its own, told apart by its error.
-            Err(error) => Sha256::digest(format!("unreadable: {error}")).into(),
-        };
-        if digest == self.loaded {
-            (self.pending, self.failed) = (None, None);
-            return None;
-        }
-        if self.pending != Some(digest) {
-            self.pending = Some(digest);
-            return None;
-        }
-        if self.failed == Some(digest) {
-            return None;
-        }
-        let path = &self.path;
-        let outcome = match read {
-            Ok(bytes) => screener.reload(&bytes, self.manifest),
-            Err(error) => Err(error.to_string()),
-        };
-        match outcome {
-            Ok((old, new)) => {
-                (self.loaded, self.pending, self.failed) = (digest, None, None);
-                let plural = if new == 1 { "" } else { "s" };
-                Some(format!(
-                    "reloaded {path}: {new} token{plural} in force (was {old})"
-                ))
-            }
-            Err(error) => {
-                self.failed = Some(digest);
-                let kept = screener.matcher().token_count();
-                Some(format!(
-                    "reload of {path} failed, the tokens loaded before stay in force ({kept}): {error}"
-                ))
-            }
-        }
+    fn token_count(&self) -> usize {
+        self.matcher().token_count()
     }
-}
-
-/// The deny body for the token called `id`. Its reason names the token when
-/// `token` is given; the token and the id go into the JSON as they are, because
-/// neither may hold a character that needs escaping. `reference_id` says which
-/// token was found and never the token's value. The shape is the hook server's
-/// deny reply, so a client sees the same thing from either enforcement point.
-fn deny_reply(id: &str, token: Option<&str>) -> String {
-    let reason = match token {
-        Some(token) => format!("{DENY_REASON}: {token}"),
-        None => format!("{DENY_REASON}."),
-    };
-    format!(r#"{{"action":"deny","deny_reason":"{reason}","reference_id":"{id}"}}"#)
 }
 
 /// What the filter does next on one ext_proc stream.
@@ -776,30 +590,34 @@ impl<'a> Exchange<'a> {
     /// The request was not fully screened: acts on the policy. Returns the
     /// step that stops the request, or `None` when it continues.
     fn unscreened(&mut self, why: Unscreened, observed: bool) -> Option<Step> {
-        let (reply, text) = match why {
-            Unscreened::Budget => (DENY_UNSCREENED, "decode budget exceeded"),
+        let (reference, text) = match why {
+            Unscreened::Budget => (BUDGET_EXCEEDED, "decode budget exceeded"),
             Unscreened::Truncated => (
-                DENY_UNSEEN,
+                BODY_NOT_SEEN,
                 "Envoy sent only part of the body (BUFFERED_PARTIAL, body over its buffer limit)",
             ),
-            Unscreened::TooLarge => (DENY_UNSEEN, "message over --max-message-mib, body not read"),
+            Unscreened::TooLarge => (
+                BODY_NOT_SEEN,
+                "message over --max-message-mib, body not read",
+            ),
             Unscreened::NotSent => (
-                DENY_UNSEEN,
+                BODY_NOT_SEEN,
                 "Envoy is set not to send request bodies (request_body_mode NONE)",
             ),
             Unscreened::Encoded => (
-                DENY_UNSEEN,
+                BODY_NOT_SEEN,
                 "the body is compressed (content-encoding); put Envoy's decompressor filter before ext_proc",
             ),
         };
         let first = !std::mem::replace(&mut self.alerted_unscreened, true);
         match self.screener.on_budget {
             BudgetPolicy::Deny => {
+                let reply = refusal_reply(UNSCREENED_REASON, reference);
                 let what = format!("{reply} {text}");
                 self.stop(
                     Finding::NotFullyScreened,
                     first,
-                    reply.to_string(),
+                    reply,
                     &what,
                     "honeyhook_not_fully_screened",
                     observed,
@@ -1045,24 +863,34 @@ async fn serve(listener: TcpListener, screener: Arc<Screener>, max_message: usiz
 
 fn main() {
     let config = Config::parse(std::env::args().skip(1).collect()).unwrap_or_else(|e| fail(&e));
-    let (path, addr) = (config.path.as_str(), config.addr.as_str());
-    let tokens = std::fs::read(path).unwrap_or_else(|e| fail(&format!("{path}: {e}")));
-    let screener =
-        Screener::new(&tokens, config.manifest).map_err(|error| format!("{path}: {error}"));
-    let reloader = config
+    let (path, addr, common) = (config.path.as_str(), config.addr.as_str(), &config.common);
+    // With --manifest-key: the public key, and the signature next to the manifest.
+    let source = common.token_source(path).unwrap_or_else(|e| fail(&e));
+    let signed = source.is_signed();
+    let (registry, digest) = source.load().unwrap_or_else(|error| {
+        fail(&match error {
+            LoadError::Signature(e) => format!(
+                "{}: {e}\n--manifest-key needs the manifest's signature there; make it with `honeyhook sign`",
+                signature_path(path)
+            ),
+            error => format!("{path}: {error}"),
+        })
+    });
+    let screener = Screener::for_registry(&registry).map_err(|error| format!("{path}: {error}"));
+    drop(registry);
+    let reloader = common
         .reload
-        .map(|every| (Reloader::new(path, config.manifest, &tokens), every));
-    drop(tokens);
+        .map(|every| (Reloader::new(source, digest), every));
     let mut screener = screener
         .unwrap_or_else(|e| fail(&e))
-        .decoding(config.passes, config.limits);
+        .decoding(common.passes, common.limits);
     screener.echo = config.echo;
-    screener.dry_run = config.dry_run;
+    screener.dry_run = common.dry_run;
     // Without the option, a request that was not fully screened is denied.
-    screener.on_budget = config.on_budget.unwrap_or(BudgetPolicy::Deny);
-    if !config.alerts.is_empty() {
+    screener.on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
+    if !common.alerts.is_empty() {
         let secret = std::env::var("HONEYHOOK_ALERT_SECRET").ok();
-        let targets = config
+        let targets = common
             .alerts
             .iter()
             .cloned()
@@ -1099,23 +927,26 @@ fn main() {
             "honeyhook-envoy-filter: WARNING: {addr} is not a loopback address. Nothing authenticates the caller: make sure only Envoy can reach this port"
         );
     }
-    eprintln!("honeyhook-envoy-filter: passes: {:?}", config.passes);
-    if config.passes != Passes::EXACT {
+    if signed {
+        eprintln!("honeyhook-envoy-filter: the manifest's signature checked out");
+    }
+    eprintln!("honeyhook-envoy-filter: passes: {:?}", common.passes);
+    if common.passes != Passes::EXACT {
         eprintln!(
             "honeyhook-envoy-filter: decoding limits: {:?}",
-            config.limits
+            common.limits
         );
     }
     eprintln!(
         "honeyhook-envoy-filter: a request that is not fully screened: {:?}",
         screener.on_budget
     );
-    if config.dry_run {
+    if common.dry_run {
         eprintln!(
             "honeyhook-envoy-filter: DRY RUN: every request continues; would-be denies are logged"
         );
     }
-    for target in &config.alerts {
+    for target in &common.alerts {
         let shown = match target {
             Target::Stdout => "stdout".to_string(),
             Target::File(path) => path.display().to_string(),
@@ -1123,7 +954,7 @@ fn main() {
         };
         eprintln!("honeyhook-envoy-filter: alerts are written to {shown}");
     }
-    if let Some(every) = config.reload {
+    if let Some(every) = common.reload {
         eprintln!(
             "honeyhook-envoy-filter: {path} is checked every {} s and reloaded when it changes",
             every.as_secs()

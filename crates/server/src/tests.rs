@@ -8,6 +8,10 @@
 use std::io::Read;
 use std::io::Write;
 
+use honeyhook_enforce::DECODE_TIME;
+use honeyhook_enforce::Digest;
+use honeyhook_enforce::TokenSource;
+
 use super::*;
 
 const KEY: &[u8] = b"my-secret-key";
@@ -256,7 +260,12 @@ fn upstreams_command_lines_parse_as_they_do_upstream() {
         ("tokens.txt", "127.0.0.1:8000", true)
     );
     assert_eq!(
-        (plain.passes, plain.dry_run, plain.manifest, plain.on_budget),
+        (
+            plain.common.passes,
+            plain.common.dry_run,
+            plain.common.manifest,
+            plain.common.on_budget
+        ),
         (Passes::EXACT, false, false, None),
         "nothing honeyhook adds is on unless asked for"
     );
@@ -283,11 +292,11 @@ fn the_new_options_parse() {
          --decode-limit-mib 8 --decode-time-ms=250 --decode-depth 3 m.json",
     )
     .unwrap();
-    assert!(config.manifest && config.dry_run);
-    assert_eq!(config.passes, Passes::JSON | Passes::BASE64);
-    assert_eq!(config.on_budget, Some(BudgetPolicy::Allow));
+    assert!(config.common.manifest && config.common.dry_run);
+    assert_eq!(config.common.passes, Passes::JSON | Passes::BASE64);
+    assert_eq!(config.common.on_budget, Some(BudgetPolicy::Allow));
     assert_eq!(
-        config.limits,
+        config.common.limits,
         Limits {
             max_depth: 3,
             max_decoded_bytes: 8 << 20,
@@ -298,12 +307,16 @@ fn the_new_options_parse() {
     assert_eq!(
         args("--passes all --on-budget-exceeded deny t")
             .unwrap()
+            .common
             .passes,
         Passes::ALL
     );
-    assert_eq!(args("--passes=exact t").unwrap().passes, Passes::EXACT);
     assert_eq!(
-        args("t").unwrap().limits.max_time,
+        args("--passes=exact t").unwrap().common.passes,
+        Passes::EXACT
+    );
+    assert_eq!(
+        args("t").unwrap().common.limits.max_time,
         Some(DECODE_TIME),
         "decoding is time-limited by default"
     );
@@ -368,6 +381,21 @@ impl Drop for TempFile {
     }
 }
 
+/// A reloader for the tokens file at `path`, for a server that started with
+/// the contents `loaded`.
+fn watching(path: &str, manifest: bool, loaded: &[u8]) -> Reloader {
+    Reloader::new(TokenSource::new(path, manifest), Digest::of(loaded, None))
+}
+
+/// As `watching`, for a manifest that must be signed. `loaded` and
+/// `signature`: the manifest and signature the server started with.
+fn watching_signed(path: &str, key: PublicKey, loaded: &[u8], signature: &[u8]) -> Reloader {
+    Reloader::new(
+        TokenSource::signed(path, key),
+        Digest::of(loaded, Some(signature)),
+    )
+}
+
 fn denies(screener: &Screener, token: &str) -> bool {
     screener.decide(&frame(token)).0 != ALLOW
 }
@@ -376,7 +404,7 @@ fn denies(screener: &Screener, token: &str) -> bool {
 fn a_changed_tokens_file_is_loaded_once_it_has_settled() {
     let file = TempFile::new("settled", TOKENS);
     let screener = screener();
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     // Nothing changed: nothing happens.
     assert_eq!(reloader.check(&screener), None);
@@ -397,7 +425,7 @@ fn a_changed_tokens_file_is_loaded_once_it_has_settled() {
 fn a_file_still_being_written_is_not_loaded() {
     let file = TempFile::new("writing", TOKENS);
     let screener = screener();
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     // Each check sees different contents, as it would during a slow write.
     file.write(&format!("{TOKENS}{}", &OTHER_TOKEN[..10]));
@@ -415,7 +443,7 @@ fn a_file_still_being_written_is_not_loaded() {
 fn a_file_that_does_not_load_leaves_the_old_tokens_in_force() {
     let file = TempFile::new("bad", TOKENS);
     let screener = screener();
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     // A token with a forbidden character, then an empty file, then no file.
     let bad_token = "bad/token-0123456789abcdef";
@@ -449,7 +477,7 @@ fn a_file_that_does_not_load_leaves_the_old_tokens_in_force() {
 fn putting_the_loaded_file_back_clears_a_reported_failure() {
     let file = TempFile::new("back", TOKENS);
     let screener = screener();
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
 
     file.write("");
     reloader.check(&screener);
@@ -466,7 +494,7 @@ fn putting_the_loaded_file_back_clears_a_reported_failure() {
 fn a_reload_keeps_the_decoding_settings() {
     let file = TempFile::new("decoding", TOKENS);
     let screener = decoding(usize::MAX);
-    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let mut reloader = watching(file.path(), false, TOKENS.as_bytes());
     file.write(&format!("{OTHER_TOKEN}\n"));
     reloader.check(&screener);
     reloader.check(&screener).unwrap();
@@ -484,7 +512,7 @@ fn a_manifest_reloads_as_a_manifest() {
     let first = manifest("first", TOKEN);
     let file = TempFile::new("manifest", &first);
     let screener = Screener::from_manifest(first.as_bytes(), SECRET).unwrap();
-    let mut reloader = Reloader::new(file.path(), true, first.as_bytes());
+    let mut reloader = watching(file.path(), true, first.as_bytes());
 
     file.write(&manifest("second", OTHER_TOKEN));
     reloader.check(&screener);
@@ -498,7 +526,7 @@ fn a_running_server_picks_up_a_changed_file() {
     let file = TempFile::new("running", TOKENS);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
-    let reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let reloader = watching(file.path(), false, TOKENS.as_bytes());
     let every = Duration::from_millis(20);
     std::thread::spawn(move || {
         serve_reloading(listener, &screener(), 2, Some((reloader, every)));
@@ -517,9 +545,9 @@ fn a_running_server_picks_up_a_changed_file() {
 
 #[test]
 fn the_reload_option_parses() {
-    assert_eq!(args("tokens.txt").unwrap().reload, None);
+    assert_eq!(args("tokens.txt").unwrap().common.reload, None);
     let config = args("--reload-secs 5 tokens.txt").unwrap();
-    assert_eq!(config.reload, Some(Duration::from_secs(5)));
+    assert_eq!(config.common.reload, Some(Duration::from_secs(5)));
     assert!(args("--reload-secs 0 tokens.txt").is_err());
     assert!(args("--reload-secs soon tokens.txt").is_err());
 }
@@ -635,10 +663,10 @@ fn a_served_request_puts_its_webhook_id_in_the_alert() {
 
 #[test]
 fn the_alerts_option_parses() {
-    assert!(args("tokens.txt").unwrap().alerts.is_empty());
+    assert!(args("tokens.txt").unwrap().common.alerts.is_empty());
     let config = args("--alerts stdout --alerts file:/tmp/a.jsonl tokens.txt").unwrap();
     assert_eq!(
-        config.alerts,
+        config.common.alerts,
         vec![
             Target::Stdout,
             Target::File(std::path::PathBuf::from("/tmp/a.jsonl"))
@@ -647,6 +675,7 @@ fn the_alerts_option_parses() {
     assert!(matches!(
         args("--alerts http://127.0.0.1:9000/a tokens.txt")
             .unwrap()
+            .common
             .alerts[..],
         [Target::Webhook(_)]
     ));
@@ -706,7 +735,7 @@ fn a_hashed_manifest_reloads() {
     let first = hashed_manifest("first", TOKEN);
     let file = TempFile::new("hashed-reload", &first);
     let screener = Screener::from_manifest(first.as_bytes(), SECRET).unwrap();
-    let mut reloader = Reloader::new(file.path(), true, first.as_bytes());
+    let mut reloader = watching(file.path(), true, first.as_bytes());
     file.write(&hashed_manifest("second", OTHER_TOKEN));
     reloader.check(&screener);
     reloader.check(&screener).unwrap();
@@ -763,7 +792,7 @@ fn a_reload_needs_a_signature_that_fits_the_new_manifest() {
         SECRET,
     )
     .unwrap();
-    let mut reloader = Reloader::signed(
+    let mut reloader = watching_signed(
         file.path(),
         secret.public(),
         first.as_bytes(),
@@ -802,9 +831,9 @@ fn a_reload_needs_a_signature_that_fits_the_new_manifest() {
 #[test]
 fn the_manifest_key_option_parses_and_implies_a_manifest() {
     let config = args("--manifest-key signing.pub manifest.json").unwrap();
-    assert_eq!(config.manifest_key.as_deref(), Some("signing.pub"));
-    assert!(config.manifest);
-    assert_eq!(args("manifest.json").unwrap().manifest_key, None);
+    assert_eq!(config.common.manifest_key.as_deref(), Some("signing.pub"));
+    assert!(config.common.manifest);
+    assert_eq!(args("manifest.json").unwrap().common.manifest_key, None);
     assert!(args("--manifest-key").is_err());
 }
 

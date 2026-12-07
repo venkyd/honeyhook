@@ -12,9 +12,9 @@
 //! quarantined until a person releases it. See `README.md` in this crate.
 //!
 //! The command-line options that the hook server also has (`--manifest`,
-//! `--dry-run`, `--passes`, `--on-budget-exceeded`, the decode limits and
-//! `--alerts`) are parsed by code copied from `crates/server/src/main.rs`,
-//! which is a binary crate and cannot be imported.
+//! `--manifest-key`, `--dry-run`, `--passes`, `--on-budget-exceeded`, the
+//! decode limits and `--alerts`) and the reading of the tokens file come from
+//! the `honeyhook-enforce` crate, which the hook server uses too.
 
 mod envelope;
 mod relay;
@@ -42,12 +42,12 @@ use std::time::Instant;
 
 use honeyhook_alert::Alerts;
 use honeyhook_alert::Target;
-use honeyhook_core::Limits;
-use honeyhook_core::ManifestError;
-use honeyhook_core::Matcher;
 use honeyhook_core::Passes;
-use honeyhook_core::Registry;
-use honeyhook_core::signature::PublicKey;
+use honeyhook_enforce::Flag;
+use honeyhook_enforce::LoadError;
+use honeyhook_enforce::Options;
+use honeyhook_enforce::compile;
+use honeyhook_enforce::signature_path;
 
 use crate::relay::BudgetPolicy;
 use crate::relay::ClientAction;
@@ -57,9 +57,6 @@ use crate::state::Gate;
 use crate::state::Released;
 use crate::state::Store;
 
-/// The decoding passes may take this long per scan unless --decode-time-ms
-/// says otherwise. The same default as the hook server.
-const DECODE_TIME: Duration = Duration::from_secs(5);
 /// How long the server gets to exit once its input has been closed, or once
 /// it has closed its output, before it is killed.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -115,15 +112,9 @@ struct Config {
     path: String,
     /// The server program and its arguments.
     command: Vec<String>,
-    manifest: bool,
-    /// File holding the public key the manifest must be signed with, if any.
-    manifest_key: Option<String>,
-    dry_run: bool,
-    passes: Passes,
-    on_budget: Option<BudgetPolicy>,
-    limits: Limits,
-    /// Where alerts are written; empty means nowhere.
-    alerts: Vec<Target>,
+    /// The options this proxy shares with the other enforcement points.
+    /// `reload` is never set: the tokens are read once, when the proxy starts.
+    common: Options,
     state_dir: Option<PathBuf>,
     session: Option<String>,
 }
@@ -160,22 +151,13 @@ impl Invocation {
 impl Admin {
     fn parse(args: &[String], release: bool) -> Result<Admin, String> {
         let mut admin = Admin::default();
-        let mut args = args.iter();
+        let mut args = args.iter().cloned();
         while let Some(arg) = args.next() {
-            let (name, inline) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_string())),
-                None => (arg.as_str(), None),
-            };
-            let mut value = || {
-                inline
-                    .clone()
-                    .or_else(|| args.next().cloned())
-                    .ok_or(format!("{name} needs a value\n{USAGE}"))
-            };
-            match name {
-                "--state-dir" => admin.state_dir = Some(PathBuf::from(value()?)),
-                "--session" => admin.session = Some(session_name(value()?)?),
-                "--by" if release => admin.by = Some(value()?),
+            let mut flag = Flag::new(&arg, &mut args, USAGE);
+            match flag.name() {
+                "--state-dir" => admin.state_dir = Some(PathBuf::from(flag.value()?)),
+                "--session" => admin.session = Some(session_name(flag.value()?)?),
+                "--by" if release => admin.by = Some(flag.value()?),
                 "--yes" if release => admin.yes = true,
                 _ => return Err(USAGE.into()),
             }
@@ -191,16 +173,7 @@ impl Config {
         let mut config = Config {
             path: String::new(),
             command: Vec::new(),
-            manifest: false,
-            manifest_key: None,
-            dry_run: false,
-            passes: Passes::EXACT,
-            on_budget: None,
-            limits: Limits {
-                max_time: Some(DECODE_TIME),
-                ..Limits::default()
-            },
-            alerts: Vec::new(),
+            common: Options::new(),
             state_dir: None,
             session: None,
         };
@@ -215,46 +188,9 @@ impl Config {
                 positional.push(arg);
                 continue;
             }
-            let (name, inline) = match arg.split_once('=') {
-                Some((name, value)) => (name, Some(value.to_string())),
-                None => (arg.as_str(), None),
-            };
-            let mut value = || {
-                inline
-                    .clone()
-                    .or_else(|| args.next())
-                    .ok_or(format!("{name} needs a value\n{USAGE}"))
-            };
-            let number = |text: String| {
-                text.parse::<u64>()
-                    .map_err(|_| format!("{name} needs a whole number, not `{text}`"))
-            };
-            match name {
-                "--manifest" => config.manifest = true,
-                "--manifest-key" => {
-                    config.manifest_key = Some(value()?);
-                    config.manifest = true;
-                }
-                "--dry-run" => config.dry_run = true,
-                "--passes" => config.passes = parse_passes(&value()?)?,
-                "--on-budget-exceeded" => {
-                    config.on_budget = Some(match value()?.as_str() {
-                        "allow" => BudgetPolicy::Allow,
-                        "deny" => BudgetPolicy::Deny,
-                        _ => return Err("--on-budget-exceeded must be allow or deny".into()),
-                    })
-                }
-                "--decode-limit-mib" => {
-                    let mib = usize::try_from(number(value()?)?).unwrap_or(usize::MAX);
-                    config.limits.max_decoded_bytes = mib.saturating_mul(1 << 20);
-                }
-                "--decode-time-ms" => {
-                    config.limits.max_time = Some(Duration::from_millis(number(value()?)?));
-                }
-                "--decode-depth" => {
-                    config.limits.max_depth = u8::try_from(number(value()?)?).unwrap_or(u8::MAX);
-                }
-                "--alerts" => match Target::parse(&value()?)? {
+            let mut flag = Flag::new(&arg, &mut args, USAGE);
+            match flag.name() {
+                "--alerts" => match Target::parse(&flag.value()?)? {
                     Target::Stdout => {
                         return Err(
                             "--alerts stdout cannot be used here: standard output carries the \
@@ -262,10 +198,13 @@ impl Config {
                                 .into(),
                         );
                     }
-                    target => config.alerts.push(target),
+                    target => config.common.alerts.push(target),
                 },
-                "--state-dir" => config.state_dir = Some(PathBuf::from(value()?)),
-                "--session" => config.session = Some(session_name(value()?)?),
+                // The tokens are read once: a proxy lasts as long as its server does.
+                "--reload-secs" => return Err(USAGE.into()),
+                "--state-dir" => config.state_dir = Some(PathBuf::from(flag.value()?)),
+                "--session" => config.session = Some(session_name(flag.value()?)?),
+                _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
         }
@@ -278,14 +217,7 @@ impl Config {
                 "the server command is missing: put it after `--`\n{USAGE}"
             ));
         }
-        if config.passes != Passes::EXACT && config.on_budget.is_none() {
-            return Err(
-                "--passes turns on decoding, and decoding can hit its limits before it finishes: \
-                 say what happens to such a message with --on-budget-exceeded allow or \
-                 --on-budget-exceeded deny"
-                    .into(),
-            );
-        }
+        config.common.require_budget_policy("message")?;
         Ok(config)
     }
 }
@@ -293,39 +225,6 @@ impl Config {
 fn session_name(name: String) -> Result<String, String> {
     state::check_session(&name).map_err(|e| format!("--session: {e}"))?;
     Ok(name)
-}
-
-fn parse_passes(list: &str) -> Result<Passes, String> {
-    let mut passes = Passes::EXACT;
-    for name in list.split(',').map(str::trim) {
-        passes |= match name {
-            "exact" => Passes::EXACT,
-            "json" => Passes::JSON,
-            "percent" => Passes::PERCENT,
-            "base64" => Passes::BASE64,
-            "hex" => Passes::HEX,
-            "all" => Passes::ALL,
-            _ => {
-                return Err(format!(
-                    "--passes: `{name}` is not a pass; the passes are exact, json, percent, base64, hex, and all"
-                ));
-            }
-        };
-    }
-    Ok(passes)
-}
-
-/// Reads a tokens file: one token per line, or a JSON manifest. Errors never
-/// hold token text.
-fn registry_from(tokens: &[u8], manifest: bool) -> Result<Registry, String> {
-    if manifest {
-        return Registry::from_manifest(tokens).map_err(|error| format!("manifest: {error}"));
-    }
-    let lines = std::str::from_utf8(tokens).map_err(|_| "the tokens file is not UTF-8 text")?;
-    Registry::from_token_list(lines).map_err(|error| match error {
-        ManifestError::Empty => "the tokens file has no tokens: put one token per line (blank lines and lines starting with # are skipped)".to_string(),
-        other => format!("tokens file {other}"),
-    })
 }
 
 /// The state directory: the one named, else the environment's, else the
@@ -502,34 +401,20 @@ enum ToServer {
 /// Runs the server and relays until either side closes. Returns the exit
 /// status to pass on.
 fn proxy(config: Config) -> Result<i32, String> {
-    let path = config.path.as_str();
-    let tokens = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
-    let registry = match &config.manifest_key {
-        Some(key_path) => {
-            let key = std::fs::read_to_string(key_path)
-                .map_err(|e| e.to_string())
-                .and_then(|text| PublicKey::parse(&text).map_err(|e| e.to_string()))
-                .map_err(|e| format!("{key_path}: {e}"))?;
-            let signature_path = format!("{path}.sig");
-            let signature =
-                std::fs::read(&signature_path).map_err(|e| format!("{signature_path}: {e}"))?;
-            Registry::from_signed_manifest(&tokens, &signature, &key)
-                .map_err(|e| format!("{path}: manifest: {e}"))?
-        }
-        None => registry_from(&tokens, config.manifest).map_err(|e| format!("{path}: {e}"))?,
-    };
-    drop(tokens);
-    for warning in registry.warnings() {
-        log_line(&format!("warning: {warning}"));
-    }
-    let matcher = Matcher::for_registry(&registry)
-        .map_err(|e| e.to_string())?
-        .with_passes(config.passes)
-        .with_limits(config.limits);
+    let (path, common) = (config.path.as_str(), &config.common);
+    // With --manifest-key: the public key, and the signature next to the manifest.
+    let source = common.token_source(path)?;
+    let (registry, _) = source.load().map_err(|error| match error {
+        LoadError::Signature(e) => format!("{}: {e}", signature_path(path)),
+        error => format!("{path}: {error}"),
+    })?;
+    let matcher = compile(&registry, log_line)?
+        .with_passes(common.passes)
+        .with_limits(common.limits);
     let n = matcher.token_count();
     drop(registry);
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
-    let on_budget = config.on_budget.unwrap_or(BudgetPolicy::Deny);
+    let on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
 
     let directory = std::env::current_dir().unwrap_or_default();
     let session = config
@@ -538,7 +423,7 @@ fn proxy(config: Config) -> Result<i32, String> {
         .unwrap_or_else(|| state::default_session(&directory));
     let dir = state_dir(config.state_dir.clone());
     // Dry-run never quarantines, so it needs no state directory.
-    let gate = if config.dry_run {
+    let gate = if common.dry_run {
         None
     } else {
         let store = Store::new(&dir.clone()?, &session)?;
@@ -550,11 +435,11 @@ fn proxy(config: Config) -> Result<i32, String> {
     };
     let already = gate.as_ref().map(Gate::quarantined);
 
-    let alerts = if config.alerts.is_empty() {
+    let alerts = if common.alerts.is_empty() {
         None
     } else {
         let secret = std::env::var("HONEYHOOK_ALERT_SECRET").ok();
-        let targets = config
+        let targets = common
             .alerts
             .iter()
             .cloned()
@@ -605,21 +490,21 @@ fn proxy(config: Config) -> Result<i32, String> {
     log_line(&format!(
         "{n} token{plural}, scanning what `{server}` sends; session `{session}`"
     ));
-    log_line(&format!("passes: {:?}", config.passes));
-    if config.passes != Passes::EXACT {
+    log_line(&format!("passes: {:?}", common.passes));
+    if common.passes != Passes::EXACT {
         log_line(&format!(
             "decoding limits: {:?}; when exceeded: {on_budget:?}",
-            config.limits
+            common.limits
         ));
     }
-    if config.dry_run {
+    if common.dry_run {
         log_line(
             "DRY RUN: every message is passed on; would-be withholdings are logged; nothing is quarantined",
         );
     } else if let Ok(dir) = &dir {
         log_line(&format!("quarantine records are kept in {}", dir.display()));
     }
-    for target in &config.alerts {
+    for target in &common.alerts {
         let shown = match target {
             Target::Stdout => "stdout".to_string(),
             Target::File(path) => path.display().to_string(),

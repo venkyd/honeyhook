@@ -56,9 +56,12 @@ fn the_command_line_splits_at_the_double_dash() {
     let config = Config::parse(args("--dry-run tokens.txt -- npx server --dry-run -- x")).unwrap();
     assert_eq!(config.path, "tokens.txt");
     assert_eq!(config.command, args("npx server --dry-run -- x"));
-    assert!(config.dry_run);
-    assert_eq!(config.passes, Passes::EXACT);
-    assert_eq!(config.limits.max_time, Some(crate::DECODE_TIME));
+    assert!(config.common.dry_run);
+    assert_eq!(config.common.passes, Passes::EXACT);
+    assert_eq!(
+        config.common.limits.max_time,
+        Some(honeyhook_enforce::DECODE_TIME)
+    );
 
     let config = Config::parse(args(
         "--manifest --passes=json,base64 --on-budget-exceeded deny --decode-limit-mib 8 \
@@ -67,19 +70,19 @@ fn the_command_line_splits_at_the_double_dash() {
          manifest.json -- server",
     ))
     .unwrap();
-    assert!(config.manifest);
-    assert_eq!(config.passes, Passes::JSON | Passes::BASE64);
-    assert_eq!(config.on_budget, Some(BudgetPolicy::Deny));
+    assert!(config.common.manifest);
+    assert_eq!(config.common.passes, Passes::JSON | Passes::BASE64);
+    assert_eq!(config.common.on_budget, Some(BudgetPolicy::Deny));
     assert_eq!(
-        config.limits,
+        config.common.limits,
         Limits {
             max_depth: 3,
             max_decoded_bytes: 8 << 20,
             max_time: Some(std::time::Duration::from_millis(250)),
         }
     );
-    assert_eq!(config.alerts.len(), 2);
-    assert_eq!(config.alerts[0], Target::File("/tmp/a.jsonl".into()));
+    assert_eq!(config.common.alerts.len(), 2);
+    assert_eq!(config.common.alerts[0], Target::File("/tmp/a.jsonl".into()));
     assert_eq!(config.state_dir, Some(PathBuf::from("/var/lib/hh")));
     assert_eq!(config.session.as_deref(), Some("team-a"));
 }

@@ -15,6 +15,8 @@ path = "src/main.rs"
 [dependencies]
 honeyhook-core.workspace = true
 honeyhook-alert.workspace = true
+# What this proxy shares with the other enforcement points.
+honeyhook-enforce.workspace = true
 # To read JSON-RPC messages and to write the quarantine record. Already used by the core.
 serde_json = "1"
 

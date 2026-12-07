@@ -1,0 +1,21 @@
+[package]
+name = "honeyhook-enforce"
+description = "What honeyhook's enforcement points share: loading and reloading the tokens file, the common command-line options and the deny reply."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+honeyhook-core.workspace = true
+# For the alert targets that `--alerts` names.
+honeyhook-alert.workspace = true
+# To write the strings of the deny reply; already in the tree through the core.
+serde_json = "1"
+# For the digest of the loaded tokens file.
+sha2 = "0.10"
+
+[lints]
+workspace = true

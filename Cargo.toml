@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/core",
     "crates/alert",
+    "crates/enforce",
     "crates/server",
     "crates/cli",
     "crates/gateway",
@@ -26,6 +27,7 @@ publish = false
 [workspace.dependencies]
 honeyhook-core = { path = "crates/core" }
 honeyhook-alert = { path = "crates/alert" }
+honeyhook-enforce = { path = "crates/enforce" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
