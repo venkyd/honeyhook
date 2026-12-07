@@ -82,6 +82,7 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 |-----------------|--------------------------------------------------|
 | `crates/core`   | Generator, registry, matcher, verdict            |
 | `crates/alert`  | Alert delivery: stdout, file, webhook            |
+| `crates/enforce`| What the binaries share: options, token loading, reload, deny replies |
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
 | `crates/gateway`| Tower middleware for a model gateway             |
@@ -152,7 +153,7 @@ honeyhook-envoy-filter --manifest --passes all --on-budget-exceeded deny manifes
 - Use Envoy's `BUFFERED` or `BUFFERED_PARTIAL` body mode. In `STREAMED` mode Envoy forwards each chunk as soon as it is answered, so the earlier part of a request has already reached the upstream when a token is found later in it.
 - Set `failure_mode_allow: false`, or Envoy forwards unscreened requests whenever the filter is down.
 - A body Envoy cut short, or did not send at all, counts as not fully screened and follows `--on-budget-exceeded`.
-- It takes the hook server's options, including hashed manifests, alerts and `--reload-secs`. Not built: `--manifest-key`, TLS on the filter's listener (run it on loopback beside Envoy), per-tenant token sets.
+- It takes the hook server's options, including signed and hashed manifests, alerts and `--reload-secs`. Not built: TLS on the filter's listener (run it on loopback beside Envoy), per-tenant token sets.
 - Run against a real Envoy v1.40.2 in Docker; other versions and Envoy-based gateways are untested.
 
 See [crates/envoy-filter/README.md](crates/envoy-filter/README.md) for the Envoy configuration.

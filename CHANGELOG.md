@@ -31,7 +31,7 @@ Known limits of this release:
 - In Envoy's streamed body mode, earlier chunks reach the upstream before a later token is found.
 - An agent that can reach the MCP proxy's state directory can release its own quarantine.
 - The alert webhook is plain HTTP only.
-- The Envoy filter and the Tower middleware do not take `--manifest-key`; the Envoy filter has no TLS on its own listener.
+- The Envoy filter has no TLS on its own listener. (The Tower middleware is given a registry by its host, which can verify a signed manifest with the core library.)
 - The gateway demo has run only with a scripted stand-in for the model. The MCP proxy has run only against a fake server. The Envoy filter has run against Envoy v1.40.2 only.
 - Nothing is published to crates.io or PyPI, and release archives are not signed while the repository is private.
 
@@ -46,7 +46,9 @@ Each enforcement point added in 0.2 was reviewed line by line. Fixed:
 - **Hook server:** a request id that holds a token is left out of the alert.
 - **Python:** `Registry.load(path, public_key=...)` and `Registry.from_signed_manifest` check signed manifests.
 
-Still open from the review: the Envoy filter does not limit connections or concurrent scans (keep its port private); the Envoy filter and Tower middleware do not take `--manifest-key`; with duplicate JSON object members the MCP proxy scans the last one, and a client that reads the first would see the other; the secret key is not zeroised in memory.
+Also since 0.2.0-rc.1: the option parsing, token loading, reloader and deny replies that three binaries each carried a copy of now live in one crate, `honeyhook-enforce`. With it the Envoy filter takes `--manifest-key`.
+
+Still open from the review: the Envoy filter does not limit connections or concurrent scans (keep its port private); with duplicate JSON object members the MCP proxy scans the last one, and a client that reads the first would see the other; the secret key is not zeroised in memory.
 
 ## 0.1.0 (release candidate)
 

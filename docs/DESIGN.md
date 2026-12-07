@@ -32,6 +32,7 @@ A honeytoken is a decoy secret planted where an agent has no reason to look. If 
 |---|---|
 | `crates/core` | Everything that decides. Pure library: no network, no files except what callers pass in, no async runtime, `unsafe` forbidden. |
 | `crates/alert` | Delivers alert lines. A bounded queue and a worker thread, so delivery never delays a verdict. |
+| `crates/enforce` | What the three binaries share: option parsing, loading and verifying the tokens file, reload, and the deny reply. |
 | `crates/server` | The hook server, derived from `anthropics/honeytokens` and passing its tests unchanged. |
 | `crates/gateway` | A Tower layer. |
 | `crates/envoy-filter` | An Envoy external-processing server. |

@@ -852,9 +852,9 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Token echo is off unless `--echo-token` is given.
 
-- Not built: `--manifest-key`, TLS or authentication of Envoy, per-tenant token sets, a whole-stream decode budget, a container image.
+- Not built: TLS or authentication of Envoy, per-tenant token sets, a whole-stream decode budget, a container image.
 
-- Follow-up noted for core: the option parsing, reloader and screener are now copied in three binaries (hook server, Envoy filter, MCP proxy) and should move to a shared crate.
+- The option parsing, token loading, reloader and deny replies that were copied in three binaries (hook server, Envoy filter, MCP proxy) were moved to a shared crate, `honeyhook-enforce`, after the 0.2.0-rc.1 review. The Envoy filter gained `--manifest-key` with it.
 
 **Working defaults taken, milestone 6 (MCP proxy)**
 
