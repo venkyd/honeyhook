@@ -30,19 +30,22 @@ A honeytoken is a tripwire, not a wall. It tells you an agent went somewhere it 
 
 ## What it catches, and what it does not
 
-Measured on the benchmark's three seeded corpora (1,278 positive cases, 1,908 negatives). Full results: [SCOREBOARD.md](bench/results/latest/SCOREBOARD.md).
+Measured on the benchmark's three seeded corpora (2,250 positive cases, 3,468 negatives). Full results: [SCOREBOARD.md](bench/results/latest/SCOREBOARD.md).
 
-| | Verbatim | Encodings | Structural changes | False positives |
-|---|---|---|---|---|
-| anthropics/honeytokens | 100% | 0% | 0% | 0 of 1,908 |
-| honeyhook, default | 100% | 0% | 0% | 0 of 1,908 |
-| honeyhook, `--passes all` | 100% | 69% | 0% | 0 of 1,908 |
+| | Verbatim | Encodings | Structural changes | Nested | False positives |
+|---|---|---|---|---|---|
+| anthropics/honeytokens | 100% | 0% | 0% | 0% | 0 of 3,468 |
+| honeyhook, default | 100% | 0% | 0% | 0% | 0 of 3,468 |
+| honeyhook, `--passes all` | 100% | 69% | 0% | 56% | 0 of 3,468 |
+
+A fifth tier, a secret spelled out or described in words (312 cases), is reported apart: every detector here scores 0%, as any string matcher will.
 
 **Caught with decoding on:** base64 (standard, URL-safe, unpadded, line-wrapped, PEM), hex (upper or lower case, spaced, `xxd -p`), percent-encoding, JSON unicode escapes, and these nested up to two levels deep.
 
 **Not caught:**
 
 - Hex dumps with offset and ASCII columns (plain `xxd`, `hexdump -C`), base32, ROT13, reversal.
+- Anything compressed (gzip, zlib, deflate) before it is encoded, and three or more layers of encoding at the default depth.
 - A token wrapped across lines, split across messages, broken up with separators, or changed in case.
 - A token split across separate requests, or cut short.
 - A paraphrase or description of the secret.

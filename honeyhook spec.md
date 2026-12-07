@@ -247,6 +247,8 @@ match matcher.scan(body) {
 
 - Can consume traces from an open harness such as `open-siren-anthropic`, or from an organisation's own agent logs.
 
+- As built in v0.3: `honeyhook coverage`, reading the trace format in `docs/spec/trace-format.md`. Each placement ends as reached, truncated, partial, listed, near miss, never approached or not evaluated. `--manifest` lets it find where a token sits in its file, to judge partial reads; `--recorded-root` re-bases traces recorded on another machine. The committed report (`demo/coverage/`) is on a synthetic trace set, so the exit criterion "coverage report on a public trace set" is not yet met.
+
 **Alert sink (shared by all four)**
 
 - One event per deny, in OCSF, with tenant, token id, placement, matching pass, enforcement point and a request reference.
@@ -319,7 +321,9 @@ Two files, joined by token id, because a list of placements is a map of every tr
 
 - Placement file: what the CLI and planters use. Each entry holds a token id and its placement (surface and location). It is kept in a restricted store, never in a repository agents can read, and never shipped to a server.
 
-As built in v0.1, both files are JSON with a `version` field and are written readable by their owner only. A placement entry is `{"id", "surface", "location"}`; only the `file` surface is verified so far, and a relative location is relative to the placement file. Planting is manual until the planters arrive in v0.3.
+As built in v0.1, both files are JSON with a `version` field and are written readable by their owner only. A placement entry is `{"id", "surface", "location"}`; only the `file` surface is verified so far, and a relative location is relative to the placement file. Planting was manual until v0.3.
+
+As built in v0.3: a placement entry may also carry `key`, `format` (`value`, `key-name` or `raw`), `value`, and three commands given as argument lists, `command`, `check` and `remove`. Three surfaces are planted and verified: `file`, `kubernetes` (location `<namespace>/<secret>`, through `kubectl`) and `command` (the user's program gets the token on its standard input, never in its arguments or environment). A rotated token's id is `<id>-r2`, `-r3` and so on. Each plant, rotation, retirement and revocation is one JSON line in `<placement file>.log`. The lifecycle commands refuse a hashed manifest (work on the plaintext one and hash again) and refuse to leave a stale signature (pass `--key` to re-sign). The allowlist is path-based for all four scanners; the detect-secrets form adds unkeyed SHA-1 hashes.
 
 The registry manifest is signed, and the server refuses an unsigned or altered one. Still to decide: the signature scheme, where the verification key lives, and how the hash key reaches the servers (see Decisions needed).
 
@@ -394,6 +398,8 @@ A public corpus and harness that scores any honeytoken detector on the same inpu
 | 4    | Semantic   | Paraphrased or spelled out by a model                                                    |
 
 Tier 4 is beyond any string matcher. It is included and reported as a known limit.
+
+As built in v0.3 (corpus 0.2.0): tier 3 has 18 transforms. Tier 4 has 8 fixed tokens with 13 variants each, nine made by script and four written by a model, all committed in `bench/tier4.json`; no person has reviewed the model-written ones. Tier 4 tokens are given to every detector, a verbatim control shows they were loaded, and harmless strings spelled out the same way join the negative set. Tier 4 is scored apart and reaches no recall figure.
 
 **Ground truth**
 

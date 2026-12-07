@@ -2,6 +2,26 @@
 
 Pre-1.0: the library API, the manifest format and the command line may change between minor versions.
 
+## 0.3.0 (in progress)
+
+Added:
+
+- **Planting.** `honeyhook plant` writes each token to its location: a file, a Kubernetes Secret (through `kubectl`), or anywhere a command you supply can write (a cloud secret manager, a database, a wiki). `verify` checks all three.
+- **Rotate, retire, revoke.** `honeyhook rotate` replaces a token in place and keeps the old one matching as retired, or removes it with `--revoke`. `retire` and `revoke` end a placement. Each action is appended to an audit log next to the placement file. A signed manifest is re-signed with `--key`, or the command refuses.
+- **Status.** `honeyhook status` lists tokens by state and flags those expired or about to expire.
+- **Scanner allowlists.** `honeyhook allowlist` writes the decoys' paths in the form gitleaks, trufflehog, detect-secrets or GitHub secret scanning accept. Only the gitleaks form has been checked against the real tool.
+- **Coverage.** `honeyhook coverage` replays recorded agent runs against the placement file and reports which decoys the runs would have reached, which they nearly reached, and what it could not judge. The trace format is in `docs/spec/trace-format.md`. A sample report on a synthetic trace set is in `demo/coverage/`.
+- **Benchmark tiers 3 and 4** (corpus 0.2.0): 18 nested transforms, and 8 fixed tokens spelled out or described 13 ways each. honeyhook with decoding finds 56% of tier 3 (10 transforms fully, 8 not at all: compression, three layers, base32 or reversal inside base64) and 0% of tier 4, as does every string matcher. Tiers 0 to 2 are unchanged.
+- **Agent skill.** `skills/honeyhook/SKILL.md` lets a coding agent run the lifecycle commands without seeing token text.
+
+Known limits:
+
+- The Kubernetes planter was tested against a stand-in `kubectl`, not a cluster.
+- The detect-secrets, trufflehog and GitHub allowlist forms were written from those tools' documented formats and not run against them. The GitHub form only takes effect from a committed file, which names the decoys' paths to anyone who can read the repository.
+- The coverage report in the repository is on a synthetic trace set. No public trace set has been chosen. The converter for Claude Code transcripts has not been run on a real transcript.
+- Coverage judges file reads only. Shell commands, searches and other surfaces are reported as not evaluated.
+- Planting inside `--root` checks the path and then writes; a directory swapped in between is not caught.
+
 ## 0.2.0 (release candidate)
 
 Added:
