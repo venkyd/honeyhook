@@ -1508,3 +1508,66 @@ fn a_state_directory_that_others_can_write_is_warned_about_at_startup() {
         "{stderr}"
     );
 }
+
+#[test]
+fn expiry_is_warned_about_at_start_and_an_expired_token_is_still_withheld() {
+    use honeyhook_core::Registry;
+    use honeyhook_core::hashed::Salt;
+
+    const FAR_TOKEN: &str = "hh7d1e93b5c2a84f60e9d3b7a1";
+    const RETIRED_TOKEN: &str = "hh2b8f4e6a0c9d1357f5e3a9c7";
+    // Dates that are in the past and far ahead whatever the clock says.
+    let plain = format!(
+        r#"{{"version":1,"tokens":[
+            {{"id":"past","tenant":"acme","expires":"2020-02-29","token":"{TOKEN}"}},
+            {{"id":"far","expires":"9999-12-31","token":"{FAR_TOKEN}"}},
+            {{"id":"gone","state":"retired","expires":"2020-02-29","token":"{RETIRED_TOKEN}"}}
+        ]}}"#
+    );
+    let hashed = Registry::from_manifest(plain.as_bytes())
+        .unwrap()
+        .to_hashed_manifest(&Salt::new([5; 32]))
+        .unwrap();
+    for (name, manifest) in [("plain", &plain), ("hashed", &hashed)] {
+        let sandbox = Sandbox::new(&format!("expiry-{name}"));
+        std::fs::write(sandbox.path("tokens.txt"), manifest).unwrap();
+
+        let mut proxy = sandbox.start(&["--manifest"]);
+        // Nothing was dropped: the expired token is withheld as before.
+        let answer = proxy.echo(1, &decoy());
+        assert_eq!(code_of(&answer), CODE_TOKEN, "{name}");
+        assert_eq!(answer["error"]["data"]["honeyhook"]["token_id"], "past");
+        let (_, stderr) = proxy.finish();
+        let warnings: Vec<&str> = stderr
+            .lines()
+            .filter(|line| line.contains("expiry warning"))
+            .collect();
+        assert_eq!(warnings.len(), 1, "{name}: {stderr}");
+        let warning = warnings[0];
+        assert!(
+            warning.starts_with(
+                "honeyhook-mcp-proxy: expiry warning: token past (tenant acme), expiry date 2020-02-29, "
+            ),
+            "{warning}"
+        );
+        assert!(
+            warning.ends_with(" days ago: expired; still matched, as a retired token is"),
+            "{warning}"
+        );
+        for token in [TOKEN, FAR_TOKEN, RETIRED_TOKEN] {
+            assert!(!stderr.contains(token), "{name}: the log holds a token");
+        }
+
+        // The widest window takes in the far date too; 0 turns the warnings off.
+        let (_, stderr) = sandbox
+            .start(&["--manifest", "--expiry-warning-days", "4294967295"])
+            .finish();
+        assert_eq!(stderr.matches("expiry warning").count(), 2, "{stderr}");
+        assert!(stderr.contains("token far (tenant default), expiry date 9999-12-31, "));
+        assert!(stderr.contains(" days left: expires soon; it stays matched after that date"));
+        let (_, stderr) = sandbox
+            .start(&["--manifest", "--expiry-warning-days", "0"])
+            .finish();
+        assert!(!stderr.contains("expiry warning"), "{stderr}");
+    }
+}

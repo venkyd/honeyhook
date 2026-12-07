@@ -42,6 +42,8 @@ use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
 use honeyhook_enforce::BUDGET_EXCEEDED;
 use honeyhook_enforce::BudgetPolicy;
+use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
+use honeyhook_enforce::ExpiryWatch;
 use honeyhook_enforce::Flag;
 use honeyhook_enforce::LoadError;
 use honeyhook_enforce::Options;
@@ -52,6 +54,7 @@ use honeyhook_enforce::compile;
 use honeyhook_enforce::deny_reply;
 use honeyhook_enforce::refusal_reply;
 use honeyhook_enforce::signature_path;
+use honeyhook_enforce::today_utc;
 use hyper_util::rt::TokioExecutor;
 use hyper_util::rt::TokioIo;
 use tokio::net::TcpListener;
@@ -186,7 +189,12 @@ options:
   --reload-secs <n>          look at the tokens file every n seconds and load it when it has
                              changed, without a restart. A file that does not load leaves the
                              tokens already in force. Replace the file by renaming a new one
-                             over it, so a half-written file is never read.";
+                             over it, so a half-written file is never read.
+  --expiry-warning-days <n>  warn in the log about every active token whose expiry date is n
+                             days away or less, or has passed: at start, after a reload and
+                             once a day
+                             (default 30; 0 turns the warnings off). An expired token is still
+                             matched, as a retired token is: the warning changes nothing else.";
 
 /// The command line, parsed.
 #[derive(Debug, PartialEq, Eq)]
@@ -877,6 +885,9 @@ fn main() {
         })
     });
     let screener = Screener::for_registry(&registry).map_err(|error| format!("{path}: {error}"));
+    // The dates are kept for the expiry warnings; the tokens are not.
+    let mut expiry = ExpiryWatch::new(common.expiry_warning_days);
+    expiry.load(&registry);
     drop(registry);
     let reloader = common
         .reload
@@ -960,6 +971,23 @@ fn main() {
             every.as_secs()
         );
     }
+    if expiry.is_on() {
+        eprintln!(
+            "honeyhook-envoy-filter: expiry warnings start {} days ahead of a token's expiry date; an expired token is still matched",
+            common.expiry_warning_days
+        );
+        for line in expiry.lines_now() {
+            log_line(&line);
+        }
+    }
+    // The warnings come again each day: from the reloader when there is one.
+    let reloader = match reloader {
+        Some((reloader, every)) => Some((reloader.with_expiry(expiry), every)),
+        None => {
+            warn_of_expiry_daily(expiry);
+            None
+        }
+    };
     let screener = Arc::new(screener);
     if let Some((mut reloader, every)) = reloader {
         let screener = Arc::clone(&screener);
@@ -967,13 +995,29 @@ fn main() {
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(every);
-                if let Some(line) = reloader.check(&screener) {
+                for line in reloader.tick(&screener, today_utc()) {
                     log_line(&line);
                 }
             }
         });
     }
     runtime.block_on(serve(listener, screener, config.max_message));
+}
+
+/// Without a reloader to do it, looks at the date every hour, so that the
+/// expiry warnings come again each day. Starts nothing when they are off.
+fn warn_of_expiry_daily(mut expiry: ExpiryWatch) {
+    if !expiry.is_on() {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(EXPIRY_CHECK_INTERVAL);
+            for line in expiry.lines_now() {
+                log_line(&line);
+            }
+        }
+    });
 }
 
 fn fail(msg: &str) -> ! {

@@ -11,6 +11,7 @@ use honeyhook_core::Passes;
 use honeyhook_core::signature::PublicKey;
 
 use crate::BudgetPolicy;
+use crate::EXPIRY_WARNING_DAYS;
 use crate::TokenSource;
 
 /// The decoding passes may take this long per scan unless `--decode-time-ms`
@@ -92,6 +93,9 @@ pub struct Options {
     /// `--reload-secs`: how often to look for a changed tokens file; `None`
     /// means never.
     pub reload: Option<Duration>,
+    /// `--expiry-warning-days`: how many days ahead of a token's expiry date
+    /// the log starts to warn about it; 0 means no expiry warnings.
+    pub expiry_warning_days: u32,
 }
 
 impl Default for Options {
@@ -116,6 +120,7 @@ impl Options {
             },
             alerts: Vec::new(),
             reload: None,
+            expiry_warning_days: EXPIRY_WARNING_DAYS,
         }
     }
 
@@ -155,6 +160,9 @@ impl Options {
                     return Err("--reload-secs must be 1 or more".into());
                 }
                 self.reload = Some(Duration::from_secs(secs));
+            }
+            "--expiry-warning-days" => {
+                self.expiry_warning_days = u32::try_from(flag.number()?).unwrap_or(u32::MAX);
             }
             _ => return Ok(false),
         }

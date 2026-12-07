@@ -1316,3 +1316,83 @@ fn a_deny_after_the_request_seemed_over_is_still_logged() {
     let (logs, _) = filter.finish();
     assert!(logs.iter().any(|line| line.starts_with("403 ")), "{logs:?}");
 }
+
+// Expiry warnings.
+
+/// A manifest with one token that expired on 2026-12-01 and, with `soon`, one
+/// that expires on 2027-01-06.
+fn dated_manifest(soon: bool) -> String {
+    let past =
+        format!(r#"{{"id":"past","tenant":"acme","expires":"2026-12-01","token":"{TOKEN}"}}"#);
+    let soon = if soon {
+        format!(r#",{{"id":"soon","expires":"2027-01-06","token":"{OTHER_TOKEN}"}}"#)
+    } else {
+        String::new()
+    };
+    format!(r#"{{"version":1,"tokens":[{past}{soon}]}}"#)
+}
+
+/// The watch a program would hold after starting with `manifest`.
+fn expiry_watch(manifest: &str, within_days: u32) -> ExpiryWatch {
+    let registry = honeyhook_core::Registry::from_manifest(manifest.as_bytes()).unwrap();
+    let mut watch = ExpiryWatch::new(within_days);
+    watch.load(&registry);
+    watch
+}
+
+#[test]
+fn the_expiry_warning_option_parses() {
+    assert_eq!(args("tokens.txt").unwrap().common.expiry_warning_days, 30);
+    let config = args("--expiry-warning-days 7 tokens.txt").unwrap();
+    assert_eq!(config.common.expiry_warning_days, 7);
+    let config = args("--expiry-warning-days=0 tokens.txt").unwrap();
+    assert_eq!(config.common.expiry_warning_days, 0);
+    assert!(args("--expiry-warning-days soon tokens.txt").is_err());
+    assert!(args("--expiry-warning-days").is_err());
+    assert!(USAGE.contains("--expiry-warning-days <n>"));
+}
+
+#[test]
+fn a_reload_warns_of_expiry_and_an_expired_token_is_still_denied() {
+    let first = dated_manifest(false);
+    let file = TempFile::new(&first);
+    let filter = start(Screener::new(first.as_bytes(), true).unwrap());
+    let mut watch = expiry_watch(&first, 30);
+    let today = honeyhook_core::Date::parse("2026-12-07").unwrap();
+    let at_start = watch.lines(today);
+    assert_eq!(
+        at_start,
+        [
+            "expiry warning: token past (tenant acme), expiry date 2026-12-01, 6 days ago: \
+          expired; still matched, as a retired token is"
+        ]
+    );
+    let answers = filter.run(buffered("req", &frame(TOKEN)));
+    assert_eq!(denial(&answers[1])["reference_id"], "past");
+
+    let mut reloader = watching(file.path(), true, first.as_bytes()).with_expiry(watch);
+    assert!(reloader.tick(&filter.screener, Some(today)).is_empty());
+    file.write(&dated_manifest(true));
+    assert!(reloader.tick(&filter.screener, Some(today)).is_empty());
+    let lines = reloader.tick(&filter.screener, Some(today));
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].starts_with("reloaded "), "{lines:?}");
+    assert_eq!(
+        lines[1],
+        "expiry warning: token soon (tenant default), expiry date 2027-01-06, 30 days left: \
+         expires soon; it stays matched after that date"
+    );
+    for (token, id) in [(TOKEN, "past"), (OTHER_TOKEN, "soon")] {
+        let answers = filter.run(buffered("req", &frame(token)));
+        assert_eq!(denial(&answers[1])["reference_id"], id);
+    }
+    // Later the same day: nothing. The next day: both again, once.
+    assert!(reloader.tick(&filter.screener, Some(today)).is_empty());
+    let tomorrow = today.plus_days(1);
+    let lines = reloader.tick(&filter.screener, tomorrow);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(reloader.tick(&filter.screener, tomorrow).is_empty());
+    for line in at_start.iter().chain(&lines) {
+        assert!(!line.contains(TOKEN) && !line.contains(OTHER_TOKEN));
+    }
+}

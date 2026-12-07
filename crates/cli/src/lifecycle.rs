@@ -379,20 +379,10 @@ fn timestamp() -> String {
 /// The number of days from 1 January 1970 to `date`; the inverse of
 /// [`crate::civil_date`].
 pub(crate) fn day_number(date: Date) -> i64 {
-    let text = date.to_string();
-    let part = |range: std::ops::Range<usize>| text[range].parse::<i64>().unwrap_or(0);
-    let (year, month, day) = (part(0..4), part(5..7), part(8..10));
-    // Years start on 1 March, so a leap day is the last day of its year.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year.rem_euclid(400);
-    let month_index = (month + 9) % 12;
-    let day_of_year = (153 * month_index + 2) / 5 + day - 1;
-    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
-    era * 146_097 + day_of_era - 719_468
+    date.days_from_epoch()
 }
 
 /// `date` moved by `days`, or `None` when the result cannot be written as a date.
 pub(crate) fn add_days(date: Date, days: i64) -> Option<Date> {
-    Date::parse(&crate::civil_date(day_number(date) + days))
+    date.plus_days(days)
 }

@@ -13,7 +13,7 @@ use std::fmt::Write as _;
 
 use honeyhook_core::{Date, Registry, State};
 
-use crate::lifecycle::{Args, day_number};
+use crate::lifecycle::Args;
 use crate::read_file;
 
 /// How far ahead of an expiry date the warning starts, in days.
@@ -53,20 +53,20 @@ pub(crate) fn status_command(
         let expires = entry
             .expires()
             .map_or("no expiry".to_string(), |date| format!("expires {date}"));
-        let days_left = entry
-            .expires()
-            .map(|date| day_number(date) - day_number(today));
-        // A retired token's date has nothing left to warn about.
-        let note = match days_left {
-            Some(days) if entry.state() == State::Active && days < 0 => {
+        // The rule is the core's, and the enforcement points warn by it too:
+        // a retired token's date has nothing left to warn about. No date is
+        // further ahead than the widest window.
+        let within = u32::try_from(window).unwrap_or(u32::MAX);
+        let note = match entry.expiry(today, within) {
+            Some(expiry) if expiry.is_expired() => {
                 expired += 1;
                 "  EXPIRED: still matched; retire it"
             }
-            Some(days) if entry.state() == State::Active && days <= window as i64 => {
+            Some(_) => {
                 expiring += 1;
                 "  EXPIRING"
             }
-            _ => "",
+            None => "",
         };
         writeln!(
             out,

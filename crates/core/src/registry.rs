@@ -92,7 +92,7 @@ pub enum State {
 }
 
 /// A calendar date, as written in a manifest (`YYYY-MM-DD`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Date {
     year: u16,
     month: u8,
@@ -134,11 +134,120 @@ impl Date {
             day: day as u8,
         })
     }
+
+    /// The date `days` days after 1 January 1970 (before it, when negative).
+    /// Returns `None` for a date outside the years 0000 to 9999, which
+    /// cannot be written as `YYYY-MM-DD`.
+    pub fn from_days(days: i64) -> Option<Self> {
+        // Days-to-civil conversion over 400-year eras that start on 1 March.
+        let z = days.checked_add(719_468)?;
+        let era = z.div_euclid(146_097);
+        let day_of_era = z.rem_euclid(146_097);
+        let year_of_era =
+            (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+        let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let month_index = (5 * day_of_year + 2) / 153;
+        let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+        let month = if month_index < 10 {
+            month_index + 3
+        } else {
+            month_index - 9
+        };
+        let year = era
+            .checked_mul(400)?
+            .checked_add(year_of_era + i64::from(month <= 2))?;
+        if !(0..=9999).contains(&year) {
+            return None;
+        }
+        Some(Self {
+            year: year as u16,
+            month: month as u8,
+            day: day as u8,
+        })
+    }
+
+    /// The date in UTC at `seconds` seconds after the start of 1 January 1970
+    /// UTC, which is how a system clock tells the time. The core does not read
+    /// the clock: the host does, and hands the result to this.
+    pub fn from_unix_seconds(seconds: u64) -> Option<Self> {
+        Self::from_days(i64::try_from(seconds / 86_400).ok()?)
+    }
+
+    /// The number of days from 1 January 1970 to this date; negative before
+    /// it. The inverse of [`Date::from_days`].
+    pub fn days_from_epoch(self) -> i64 {
+        let (year, month, day) = (
+            i64::from(self.year),
+            i64::from(self.month),
+            i64::from(self.day),
+        );
+        // Years start on 1 March, so a leap day is the last day of its year.
+        let year = if month <= 2 { year - 1 } else { year };
+        let era = year.div_euclid(400);
+        let year_of_era = year.rem_euclid(400);
+        let month_index = (month + 9) % 12;
+        let day_of_year = (153 * month_index + 2) / 5 + day - 1;
+        let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+        era * 146_097 + day_of_era - 719_468
+    }
+
+    /// How many days after this date `later` is; negative when it is earlier.
+    pub fn days_until(self, later: Date) -> i64 {
+        later.days_from_epoch() - self.days_from_epoch()
+    }
+
+    /// This date moved by `days`, or `None` when the result cannot be written
+    /// as a date.
+    pub fn plus_days(self, days: i64) -> Option<Self> {
+        Self::from_days(self.days_from_epoch().checked_add(days)?)
+    }
 }
 
 impl fmt::Display for Date {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:04}-{:02}-{:02}", self.year, self.month, self.day)
+    }
+}
+
+/// An expiry date that is worth a warning: it has passed, or it comes within
+/// the warning window.
+///
+/// An expiry date is a record, not a switch: a token is matched whatever its
+/// dates say. This is what lets a program tell a person that the date has
+/// come or is coming.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Expiry {
+    date: Date,
+    days_left: i64,
+}
+
+impl Expiry {
+    /// Whether a token that expires on `expires` is worth a warning on
+    /// `today`, with a warning window of `within_days` days: `None` when the
+    /// date is more than that many days ahead. A token that expires today has
+    /// 0 days left and is not yet expired; it is expired from the day after.
+    pub fn of(expires: Date, today: Date, within_days: u32) -> Option<Self> {
+        let days_left = today.days_until(expires);
+        (days_left <= i64::from(within_days)).then_some(Self {
+            date: expires,
+            days_left,
+        })
+    }
+
+    /// The expiry date.
+    pub fn date(&self) -> Date {
+        self.date
+    }
+
+    /// Days from today to the expiry date: 0 on the date itself, negative
+    /// once it has passed.
+    pub fn days_left(&self) -> i64 {
+        self.days_left
+    }
+
+    /// Whether the date has passed.
+    pub fn is_expired(&self) -> bool {
+        self.days_left < 0
     }
 }
 
@@ -184,6 +293,19 @@ impl Entry {
     /// When the token expires, if the manifest says.
     pub fn expires(&self) -> Option<Date> {
         self.expires
+    }
+
+    /// The expiry date there is still something to say about: an active
+    /// token's. A retired token's date has nothing left to warn about.
+    pub fn expiry_due(&self) -> Option<Date> {
+        self.expires.filter(|_| self.state == State::Active)
+    }
+
+    /// Whether this token is worth an expiry warning on `today`, with a
+    /// warning window of `within_days` days. `None` for a token without an
+    /// expiry date, a retired token, and a date further ahead than the window.
+    pub fn expiry(&self, today: Date, within_days: u32) -> Option<Expiry> {
+        Expiry::of(self.expiry_due()?, today, within_days)
     }
 
     /// The token itself, or `None` if the registry came from a hashed
@@ -563,6 +685,17 @@ impl Registry {
         tenants.sort_unstable();
         tenants.dedup();
         tenants
+    }
+
+    /// The tokens worth an expiry warning on `today`, in manifest order:
+    /// active tokens whose expiry date has passed or comes within
+    /// `within_days` days. The registry does not read the clock; the host
+    /// says what day it is. Every one of them is still matched.
+    pub fn expiring(&self, today: Date, within_days: u32) -> Vec<(&Entry, Expiry)> {
+        self.entries
+            .iter()
+            .filter_map(|entry| Some((entry, entry.expiry(today, within_days)?)))
+            .collect()
     }
 
     /// How many tokens the registry holds. Never zero.
@@ -1224,6 +1357,168 @@ mod tests {
         assert!(Date::parse("2026-4-01").is_none());
         assert!(Date::parse("+026-04-01").is_none());
         assert!(Date::parse("2026-12-07").unwrap() < Date::parse("2027-01-01").unwrap());
+    }
+
+    fn date(text: &str) -> Date {
+        Date::parse(text).unwrap()
+    }
+
+    #[test]
+    fn day_numbers_and_dates_are_each_other_s_inverse() {
+        assert_eq!(date("1970-01-01").days_from_epoch(), 0);
+        assert_eq!(date("1969-12-31").days_from_epoch(), -1);
+        assert_eq!(date("2000-02-29").days_from_epoch(), 11_016);
+        assert_eq!(date("2000-03-01").days_from_epoch(), 11_017);
+        assert_eq!(date("2024-02-29").days_from_epoch(), 19_782);
+        assert_eq!(Date::from_days(0), Some(date("1970-01-01")));
+        assert_eq!(Date::from_days(58), Some(date("1970-02-28")));
+        assert_eq!(Date::from_days(59), Some(date("1970-03-01")));
+        assert_eq!(Date::from_days(19_782), Some(date("2024-02-29")));
+        // Every day of eight centuries, across both kinds of century year.
+        // Each is a real date, and later than the one before.
+        let mut before = date("1599-12-31");
+        for days in date("1600-01-01").days_from_epoch()..=date("2400-12-31").days_from_epoch() {
+            let day = Date::from_days(days).unwrap();
+            assert_eq!(day.days_from_epoch(), days, "{day}");
+            assert_eq!(Date::parse(&day.to_string()), Some(day), "{day}");
+            assert!(day > before, "{day}");
+            before = day;
+        }
+        assert_eq!(before, date("2400-12-31"));
+        // What cannot be written as YYYY-MM-DD is no date.
+        assert_eq!(
+            Date::from_days(date("0000-01-01").days_from_epoch() - 1),
+            None
+        );
+        assert_eq!(
+            Date::from_days(date("9999-12-31").days_from_epoch() + 1),
+            None
+        );
+        assert_eq!(Date::from_days(i64::MAX), None);
+        assert_eq!(Date::from_days(i64::MIN), None);
+    }
+
+    #[test]
+    fn days_between_dates_count_leap_days() {
+        assert_eq!(date("2026-12-07").days_until(date("2026-12-07")), 0);
+        assert_eq!(date("2026-12-07").days_until(date("2026-12-08")), 1);
+        assert_eq!(date("2026-12-08").days_until(date("2026-12-07")), -1);
+        assert_eq!(date("2026-12-31").days_until(date("2027-01-01")), 1);
+        // 2028 is a leap year, 2027 is not, and neither is 2100.
+        assert_eq!(date("2028-02-28").days_until(date("2028-03-01")), 2);
+        assert_eq!(date("2027-02-28").days_until(date("2027-03-01")), 1);
+        assert_eq!(date("2100-02-28").days_until(date("2100-03-01")), 1);
+        assert_eq!(date("2028-01-01").days_until(date("2029-01-01")), 366);
+        assert_eq!(date("2027-01-01").days_until(date("2028-01-01")), 365);
+        let leap_day = date("2028-02-29");
+        assert_eq!(leap_day.plus_days(366), Some(date("2029-03-01")));
+        assert_eq!(leap_day.plus_days(-29), Some(date("2028-01-31")));
+        assert_eq!(date("9999-12-31").plus_days(1), None);
+        assert_eq!(leap_day.plus_days(i64::MAX), None);
+    }
+
+    #[test]
+    fn the_clock_s_seconds_give_the_date_in_utc() {
+        assert_eq!(Date::from_unix_seconds(0), Some(date("1970-01-01")));
+        assert_eq!(Date::from_unix_seconds(86_399), Some(date("1970-01-01")));
+        assert_eq!(Date::from_unix_seconds(86_400), Some(date("1970-01-02")));
+        // 2026-12-07T23:59:59Z and the second after it.
+        assert_eq!(
+            Date::from_unix_seconds(1_796_687_999),
+            Some(date("2026-12-07"))
+        );
+        assert_eq!(
+            Date::from_unix_seconds(1_796_688_000),
+            Some(date("2026-12-08"))
+        );
+        assert_eq!(Date::from_unix_seconds(u64::MAX), None);
+    }
+
+    #[test]
+    fn an_expiry_is_worth_a_warning_inside_the_window_and_once_passed() {
+        let today = date("2026-12-07");
+        let left = |expires: &str, within| {
+            Expiry::of(date(expires), today, within).map(|expiry| expiry.days_left())
+        };
+        // Today: 0 days left, and not yet expired.
+        assert_eq!(left("2026-12-07", 30), Some(0));
+        assert!(!Expiry::of(today, today, 30).unwrap().is_expired());
+        assert_eq!(left("2026-12-07", 0), Some(0));
+        assert_eq!(left("2026-12-08", 30), Some(1));
+        assert_eq!(left("2026-12-08", 0), None);
+        // Exactly the window, and the day after it.
+        assert_eq!(left("2027-01-06", 30), Some(30));
+        assert_eq!(left("2027-01-07", 30), None);
+        assert_eq!(left("2027-01-07", 31), Some(31));
+        // Past: expired however narrow the window.
+        assert_eq!(left("2026-12-06", 30), Some(-1));
+        assert_eq!(left("2026-12-06", 0), Some(-1));
+        assert_eq!(left("2020-02-29", 0), Some(-2473));
+        let expired = Expiry::of(date("2026-12-06"), today, 30).unwrap();
+        assert!(expired.is_expired());
+        assert_eq!(expired.date(), date("2026-12-06"));
+        // A window across a leap day.
+        let before = date("2028-02-01");
+        assert!(Expiry::of(date("2028-03-01"), before, 29).is_some());
+        assert!(Expiry::of(date("2028-03-01"), before, 28).is_none());
+        // The widest window takes every date.
+        assert_eq!(left("9999-12-31", u32::MAX), Some(2_912_102));
+    }
+
+    #[test]
+    fn a_registry_lists_its_active_tokens_that_expire() {
+        let manifest = format!(
+            r#"{{"version": 1, "tokens": [
+                {{"id": "past", "tenant": "acme", "expires": "2026-12-01", "token": "{TOKEN_A}"}},
+                {{"id": "soon", "expires": "2027-01-06", "token": "{TOKEN_B}"}},
+                {{"id": "later", "expires": "2027-01-07", "token": "later-token-0123456789abcdef"}},
+                {{"id": "undated", "token": "undated-token-0123456789abcdef"}},
+                {{"id": "retired", "state": "retired", "expires": "2026-12-01",
+                  "token": "retired-token-0123456789abcdef"}}
+            ]}}"#
+        );
+        let registry = Registry::from_manifest(manifest.as_bytes()).unwrap();
+        let today = date("2026-12-07");
+        let listed = |registry: &Registry, within| -> Vec<(String, i64, bool)> {
+            registry
+                .expiring(today, within)
+                .into_iter()
+                .map(|(entry, expiry)| {
+                    (
+                        entry.id().to_string(),
+                        expiry.days_left(),
+                        expiry.is_expired(),
+                    )
+                })
+                .collect()
+        };
+        let expected = vec![
+            ("past".to_string(), -6, true),
+            ("soon".to_string(), 30, false),
+        ];
+        assert_eq!(listed(&registry, 30), expected);
+        assert_eq!(listed(&registry, 29), expected[..1]);
+        assert_eq!(listed(&registry, 31).len(), 3);
+        // No date, and a retired token's date, are nothing to warn about.
+        assert_eq!(
+            registry.get("undated").unwrap().expiry(today, u32::MAX),
+            None
+        );
+        assert_eq!(
+            registry.get("retired").unwrap().expiry(today, u32::MAX),
+            None
+        );
+        assert_eq!(registry.get("retired").unwrap().expiry_due(), None);
+        assert!(registry.get("retired").unwrap().expires().is_some());
+
+        // A hashed manifest carries the same dates.
+        let hashed = registry.to_hashed_manifest(&Salt::new([7; 32])).unwrap();
+        let hashed = Registry::from_manifest(hashed.as_bytes()).unwrap();
+        assert!(hashed.is_hashed());
+        assert_eq!(listed(&hashed, 30), expected);
+        // A token list has no dates.
+        let list = Registry::from_token_list(TOKEN_A).unwrap();
+        assert!(list.expiring(today, u32::MAX).is_empty());
     }
 
     // Found in review.

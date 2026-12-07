@@ -7,7 +7,8 @@
 // the search moved into the honeyhook-core crate; added JSON manifest input,
 // optional decoding passes with a decode budget, a fail-open or fail-closed
 // choice for an exceeded budget, dry-run mode, reloading the tokens file
-// without a restart, alerts, and signed and hashed manifests. What this server
+// without a restart, alerts, signed and hashed manifests, and warnings in the
+// log about token expiry dates. What this server
 // shares with honeyhook's other enforcement points lives in the
 // honeyhook-enforce crate and is used from there: reading the tokens file
 // (`TokenSource`, `registry_from`, `compile`), the `Reloader`, the options
@@ -52,6 +53,8 @@ use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
 use honeyhook_enforce::BudgetPolicy;
 use honeyhook_enforce::DENY_UNSCREENED;
+use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
+use honeyhook_enforce::ExpiryWatch;
 use honeyhook_enforce::Flag;
 use honeyhook_enforce::LoadError;
 use honeyhook_enforce::Options;
@@ -60,6 +63,7 @@ use honeyhook_enforce::Reloader;
 use honeyhook_enforce::compile;
 use honeyhook_enforce::deny_reply;
 use honeyhook_enforce::signature_path;
+use honeyhook_enforce::today_utc;
 use sha2::Sha256;
 
 // For what only the tests call; see the `Screener` methods at the end of this file.
@@ -116,7 +120,12 @@ options:
   --reload-secs <n>          look at the tokens file every n seconds and load it when it has
                              changed, without a restart. A file that does not load leaves the
                              tokens already in force. Replace the file by renaming a new one
-                             over it, so a half-written file is never read.";
+                             over it, so a half-written file is never read.
+  --expiry-warning-days <n>  warn in the log about every active token whose expiry date is n
+                             days away or less, or has passed: at start, after a reload and
+                             once a day
+                             (default 30; 0 turns the warnings off). An expired token is still
+                             matched, as a retired token is: the warning changes nothing else.";
 
 /// The command line, parsed.
 #[derive(Debug, PartialEq, Eq)]
@@ -396,6 +405,9 @@ fn main() {
     });
     let screener = Screener::build(&registry, &secrets)
         .map_err(|e| if signed { format!("{path}: {e}") } else { e });
+    // The dates are kept for the expiry warnings; the tokens are not.
+    let mut expiry = ExpiryWatch::new(common.expiry_warning_days);
+    expiry.load(&registry);
     drop(registry);
     let reloader = common
         .reload
@@ -467,10 +479,43 @@ fn main() {
             every.as_secs()
         );
     }
+    if expiry.is_on() {
+        eprintln!(
+            "honeyhook-server: expiry warnings start {} days ahead of a token's expiry date; an expired token is still matched",
+            common.expiry_warning_days
+        );
+        for line in expiry.lines_now() {
+            log_line(&line);
+        }
+    }
+    // The warnings come again each day: from the reloader when there is one.
+    let reloader = match reloader {
+        Some((reloader, every)) => Some((reloader.with_expiry(expiry), every)),
+        None => {
+            warn_of_expiry_daily(expiry);
+            None
+        }
+    };
     match reloader {
         None => serve(listener, &screener, threads),
         reloader => serve_reloading(listener, &screener, threads, reloader),
     }
+}
+
+/// Without a reloader to do it, looks at the date every hour, so that the
+/// expiry warnings come again each day. Starts nothing when they are off.
+fn warn_of_expiry_daily(mut expiry: ExpiryWatch) {
+    if !expiry.is_on() {
+        return;
+    }
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(EXPIRY_CHECK_INTERVAL);
+            for line in expiry.lines_now() {
+                log_line(&line);
+            }
+        }
+    });
 }
 
 fn fail(msg: &str) -> ! {
@@ -496,7 +541,7 @@ fn serve_reloading(
             scope.spawn(move || {
                 loop {
                     std::thread::sleep(every);
-                    if let Some(line) = reloader.check(screener) {
+                    for line in reloader.tick(screener, today_utc()) {
                         log_line(&line);
                     }
                 }

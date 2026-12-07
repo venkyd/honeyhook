@@ -42,7 +42,7 @@ pub mod verdict;
 
 pub use generate::{GenerateError, generate};
 pub use matcher::{Limits, Matcher, MatcherError, Passes};
-pub use registry::{Date, Entry, ManifestError, Registry, State, Warning};
+pub use registry::{Date, Entry, Expiry, ManifestError, Registry, State, Warning};
 pub use stream::StreamScanner;
 pub use token::{Token, TokenError};
 pub use verdict::{Hit, Pass, Verdict};

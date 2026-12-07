@@ -61,11 +61,16 @@ and after:
 The options shared with the hook server mean the same here: `--manifest`,
 `--dry-run`, `--passes`, `--on-budget-exceeded allow|deny` (required when
 `--passes` turns on decoding), `--decode-limit-mib`, `--decode-time-ms`,
-`--decode-depth`, `--alerts <target>`. Run the proxy with no arguments for the
-full list. Two differences:
+`--decode-depth`, `--alerts <target>`, `--expiry-warning-days <n>`. Run the
+proxy with no arguments for the full list. Three differences:
 
 - `--alerts stdout` is refused. Standard output carries the MCP messages.
 - The tokens file is read once, at start. There is no `--reload-secs`.
+- The expiry warnings are written once, when the proxy starts: one log line
+  for every active token whose expiry date is `n` days away or less (default
+  30; 0 turns them off), or has passed. A proxy lasts as long as its server,
+  so there is no daily repeat. An expired token is still matched, as a
+  retired token is.
 
 Logs go to stderr, with the server's own stderr, which passes through
 untouched. No log line, alert, error or quarantine record holds a token or

@@ -3,9 +3,11 @@
 
 //! Loading a changed tokens file into a running program.
 
+use honeyhook_core::Date;
 use honeyhook_core::Registry;
 
 use crate::Digest;
+use crate::ExpiryWatch;
 use crate::TokenSource;
 
 /// A running program's token set, as a [`Reloader`] sees it. Each program
@@ -46,6 +48,8 @@ pub struct Reloader {
     pending: Option<Digest>,
     /// Digest of contents that failed to load, so the failure is logged once.
     failed: Option<Digest>,
+    /// The expiry dates of the tokens in force, if expiry warnings are given.
+    expiry: Option<ExpiryWatch>,
 }
 
 impl Reloader {
@@ -57,7 +61,37 @@ impl Reloader {
             loaded,
             pending: None,
             failed: None,
+            expiry: None,
         }
+    }
+
+    /// Has this reloader give the expiry warnings too, through
+    /// [`Reloader::tick`]. `expiry`: the watch that holds the dates of the
+    /// tokens the program started with. Every reload hands it the new dates.
+    pub fn with_expiry(mut self, expiry: ExpiryWatch) -> Reloader {
+        self.expiry = Some(expiry);
+        self
+    }
+
+    /// What the program does at every interval: [`Reloader::check`], and then
+    /// the expiry warnings that are due. Returns the lines for the log.
+    ///
+    /// The warnings are due after a reload, for a token and date not yet
+    /// warned about today, and on the first tick of each new day, for every
+    /// token that has expired or will soon; so a program that ticks more often
+    /// than daily warns once a day. `today`: the date in UTC, as
+    /// [`today_utc`](crate::today_utc) gives it; with `None` the file is
+    /// still checked and no warning is given.
+    pub fn tick(
+        &mut self,
+        running: &(impl Reloadable + ?Sized),
+        today: Option<Date>,
+    ) -> Vec<String> {
+        let mut lines: Vec<String> = self.check(running).into_iter().collect();
+        if let (Some(expiry), Some(today)) = (&mut self.expiry, today) {
+            lines.extend(expiry.lines(today));
+        }
+        lines
     }
 
     /// Looks at the file once, and at its signature if one is required.
@@ -84,7 +118,14 @@ impl Reloader {
         let outcome = read
             .and_then(|contents| self.source.parse(&contents))
             .map_err(|error| error.to_string())
-            .and_then(|registry| running.install(&registry));
+            .and_then(|registry| {
+                let counts = running.install(&registry)?;
+                // The dates follow the tokens: only those now in force.
+                if let Some(expiry) = &mut self.expiry {
+                    expiry.load(&registry);
+                }
+                Ok(counts)
+            });
         let path = self.source.path();
         match outcome {
             Ok((old, new)) => {

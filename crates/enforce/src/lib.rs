@@ -12,15 +12,19 @@
 //!   [`compile`], which turns that into a [`Matcher`].
 //! - [`Reloader`]: loads a changed tokens file into a running program,
 //!   through the program's implementation of [`Reloadable`].
+//! - [`ExpiryWatch`]: the log lines that warn ahead of a token's expiry date
+//!   and after it. An expired token is still matched.
 //! - [`Options`] and [`Flag`]: the command-line options the programs share.
 //! - [`deny_reply`], [`refusal_reply`] and the wording that goes with them.
 //!
-//! Nothing here logs, opens a socket or starts a thread. No error or log line
-//! built here holds token text.
+//! Nothing here logs, opens a socket or starts a thread; [`today_utc`] is the
+//! one place that reads the clock. No error or log line built here holds
+//! token text.
 //!
 //! [`Registry`]: honeyhook_core::Registry
 //! [`Matcher`]: honeyhook_core::Matcher
 
+mod expiry;
 mod options;
 mod reload;
 mod reply;
@@ -28,6 +32,10 @@ mod source;
 #[cfg(test)]
 mod tests;
 
+pub use expiry::EXPIRY_CHECK_INTERVAL;
+pub use expiry::EXPIRY_WARNING_DAYS;
+pub use expiry::ExpiryWatch;
+pub use expiry::today_utc;
 pub use options::DECODE_TIME;
 pub use options::Flag;
 pub use options::Options;
