@@ -974,6 +974,30 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - After a deny the scanner keeps answering deny; it does not look for further tokens.
 
+## v0.3 implementation plan
+
+Started after v0.2 reached its second release candidate. As before, the public steps (final tags, publishing to crates.io and PyPI, making the repositories public) wait for the owner and v0.3 work does not depend on them.
+
+**Milestones, in build order**
+
+| \#  | Milestone | Done when |
+|-----|-----------|-----------|
+| 1   | Lifecycle | The CLI plants tokens (files, Kubernetes Secrets, a user-supplied command), rotates, retires and revokes them, warns ahead of expiry, logs each action, and exports a scanner allowlist |
+| 2   | Coverage | The CLI replays recorded agent runs, in a trace format defined in the open spec, against the placement file and reports hits, explainable misses and what it could not evaluate; a report on a sample trace set is committed |
+| 3   | Benchmark tiers 3 and 4 | Nested and semantic transforms are in the corpus and on the scoreboard, per tier and per transform |
+| 4   | Open spec 1.0 and conformance suite | The manifest, verdict, alert and trace documents are versioned 1.0; a suite of cases any implementation can run passes against honeyhook |
+| 5   | Release | Docs updated; tagged release candidate |
+
+Milestones 1 to 3 do not depend on each other and are built in parallel. Milestone 4 follows them, since it fixes the formats they add.
+
+**Working defaults taken, v0.3 planning**
+
+- Secret-manager planters are not written per cloud. One `command` planter runs a command the user supplies, with the token on its standard input; it covers cloud secret managers, databases and wikis. Kubernetes is planted through `kubectl`. This keeps cloud SDKs out of the dependency tree.
+
+- The coverage report's trace set: no third-party trace set is vendored, because none has been checked for licence and format. The first report runs on a small synthetic set made for this project and labelled as such. The open question of which public set to use stays open.
+
+- Tier 4 paraphrases are written once by a model and committed, as the benchmark section says.
+
 ## Risks and open questions
 
 **Risks**
