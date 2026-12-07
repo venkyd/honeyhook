@@ -77,7 +77,8 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | `crates/core`   | Generator, registry, matcher, verdict            |
 | `crates/alert`  | Alert delivery: stdout, file, webhook            |
 | `crates/server` | Hook server                                      |
-| `crates/cli`    | The `honeyhook` binary: generate, verify         |
+| `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
+| `crates/gateway`| Tower middleware for a model gateway             |
 | `bench`         | Evasion benchmark and speed measurements         |
 | `demo`          | One-command Docker demo                          |
 | `fuzz`          | Fuzz target for the matcher                      |
@@ -109,6 +110,25 @@ With `--reload-secs`, a change is loaded once two checks in a row have seen the 
 Alerts are [OCSF](https://schema.ocsf.io) Detection Finding events (class 2004, schema 1.3.0), so a SIEM that reads OCSF needs no custom parser. Each names the token by its id, the pass that found it, the request's `webhook-id` and what was done; it never holds the token. Alerts are written on their own thread and never delay a verdict: if 1,024 are waiting, further ones are dropped and the log says so. An `http://` target gets one POST per alert, tried twice, and signed the Standard Webhooks way if `HONEYHOOK_ALERT_SECRET` is set. There is no TLS client, so `https://` targets are refused: send to a collector on the same host, or write a file and ship that. To see a sample event: `cargo run -p honeyhook-core --example alert`.
 
 A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
+
+## Gateway middleware
+
+`honeyhook-gateway` is a Tower layer for a gateway that sits in front of any model vendor. It screens each request body as it streams in, and refuses the request before the inner service is called.
+
+```rust
+let set = MatcherSet::from_registry(&registry, Passes::ALL, Limits::default())?;
+let layer = ScreenLayer::new(MatcherHandle::new(set), BudgetPolicy::Deny);
+let app = axum::Router::new().route("/v1/messages", post(forward)).layer(layer);
+```
+
+- A token gives 403 with the hook server's deny JSON. A body over the size limit (64 MiB by default) gives 413 when the policy is `Deny`, and is forwarded with only its first 64 MiB screened when it is `Allow`.
+- The budget policy has no default: you choose `Allow` or `Deny` when you build the layer.
+- A tenant header can select a per-tenant token set. Whoever sets that header chooses the token set, so a trusted front end must set or overwrite it.
+- `MatcherHandle::replace` swaps the token set while requests are in flight.
+- Not built: screening of response bodies, and a time budget across a whole stream.
+- Tested with scripted bodies and one axum example over HTTP/1; not yet in front of a real vendor.
+
+See `crates/gateway/examples/axum_gateway.rs`.
 
 ## CLI
 

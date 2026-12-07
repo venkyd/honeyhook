@@ -808,6 +808,26 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 5 (Tower middleware)**
+
+- Crate `honeyhook-gateway`. The layer takes the budget policy as a required argument, so there is no default to get wrong.
+
+- Replies use the hook server's deny JSON. Status: 403 for a token or an exceeded decode budget under `Deny`; 413 for a body over the limit under `Deny`; 400 for a body that cannot be read.
+
+- Body limit 64 MiB by default, which is also the most one request can hold in memory. Under `Allow`, the first 64 MiB is still screened and the rest is forwarded unscreened.
+
+- The scan runs inline in pieces of 64 KiB, yielding to the executor between pieces, with no dependency on an async runtime. An encoded token across a piece boundary is found under the stream scanner's window rule.
+
+- Tenant comes from a header only; an unknown or missing tenant falls back to the all-tenants token set.
+
+- The request reference in an alert is taken from a header (default `x-request-id`), and dropped if it contains a token.
+
+- Dry-run forwards and reports; a fail-open result is reported as allowed, as in the hook server.
+
+- Not built: response-body screening, route-based tenants, a whole-stream time budget, a benchmark of the middleware.
+
+- Follow-ups noted for core: a stream scanner that owns its matcher, a finding for an oversized body (the alert now words it as a decode-budget finding), and one shared home for the deny wording.
+
 **Working defaults taken, milestone 4**
 
 - Signature scheme: Ed25519, detached. The signature is in a second file, `<manifest>.sig`, over the manifest's exact bytes with a fixed context prefix, so the manifest stays plain JSON and needs no canonical form. The enforcement point holds only the public key (`--manifest-key`); the secret key stays with whoever runs `honeyhook sign`. Signing is opt-in.

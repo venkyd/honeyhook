@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/alert", "crates/server", "crates/cli"]
+members = ["crates/core", "crates/alert", "crates/server", "crates/cli", "crates/gateway"]
 # The fuzz targets need a nightly toolchain and are their own workspace.
 exclude = ["fuzz"]
 
