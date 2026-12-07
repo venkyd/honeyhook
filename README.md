@@ -245,6 +245,10 @@ CI also fuzzes the matcher and the streaming scanner for 60 seconds each. To run
 cargo +nightly fuzz run scan -- -max_total_time=60
 ```
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md). Report security problems privately: [SECURITY.md](SECURITY.md).
+
 ## Licence
 
 Apache-2.0. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

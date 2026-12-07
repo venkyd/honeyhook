@@ -30,8 +30,10 @@ jobs:
           - os: macos-latest
             target: aarch64-apple-darwin
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "stable"
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p honeyhook-server -p honeyhook-cli -p honeyhook-envoy-filter -p honeyhook-mcp-proxy
       - name: Package
@@ -44,11 +46,11 @@ jobs:
       # from this commit. Check it with `gh attestation verify`. GitHub offers
       # attestations to public repositories, so the step is skipped while the
       # repository is private.
-      - uses: actions/attest-build-provenance@v2
+      - uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
         if: ${{ !github.event.repository.private }}
         with:
           subject-path: honeyhook-*.tar.gz
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.target }}
           path: honeyhook-*.tar.gz
@@ -60,8 +62,8 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           merge-multiple: true
       - run: sha256sum honeyhook-*.tar.gz > SHA256SUMS

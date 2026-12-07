@@ -1,0 +1,17 @@
+# Secret scanning: `gitleaks git .`
+#
+# This project is about decoy secrets, so its tests and demos are full of
+# strings shaped like credentials. Every one listed here is made up.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Made-up tokens and demo-only signing secrets used in tests, examples and the demo"
+regexes = [
+    '''hh9f2c61d07ab34e5c8a1f6b3d''',
+    '''hh51c0ffee7de4db33f00d42aa''',
+    '''sk_live_aB3dE6gH9jK2mN5pQ8sT1vW4''',
+    '''whsec_ZGVtby1vbmx5LW5vdC1hLXJlYWwtc2VjcmV0''',
+    '''s3cr3t-decoy-valu''',
+    '''bXktc2VjcmV0LWtleQ==''',
+]
