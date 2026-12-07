@@ -67,7 +67,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: fuzz
-      - run: cargo fuzz run scan -- -max_total_time=60
+      # The prebuilt cargo-fuzz is a musl binary and would default to a musl
+      # target, which the sanitizer cannot use. Name the runner's own target.
+      - run: cargo fuzz run scan --target x86_64-unknown-linux-gnu -- -max_total_time=60
         env:
           # cargo-fuzz sets its own flags; warnings in generated code are not ours to deny.
           RUSTFLAGS: ""
