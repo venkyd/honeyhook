@@ -30,11 +30,22 @@ class Registry:
     """The tokens an enforcement point checks against, grouped by tenant."""
 
     @staticmethod
-    def load(path: str | PathLike[str]) -> Registry:
+    def load(path: str | PathLike[str], *, public_key: str | None = None) -> Registry:
         """Reads a version 1 JSON manifest from a file.
 
-        Raises OSError if the file cannot be read and ManifestError if it is
-        not a valid manifest.
+        With `public_key` (the text of a `hhpk_...` key) the manifest must be
+        signed: the signature is read from `<path>.sig` and checked before the
+        manifest is parsed.
+
+        Raises OSError if a file cannot be read and ManifestError if the
+        manifest is not valid or its signature does not check out.
+        """
+
+    @staticmethod
+    def from_signed_manifest(data: BytesLike, signature: BytesLike, public_key: str) -> Registry:
+        """Builds a registry from a manifest that must carry a good signature.
+
+        `signature` is the contents of the manifest's `.sig` file.
         """
 
     @staticmethod

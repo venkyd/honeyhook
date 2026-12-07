@@ -50,6 +50,15 @@ if verdict.denied:
 
 `len(registry)`, `registry.tenants`, `registry.token_ids` and `registry.warnings` describe it. Warnings are text and name tokens by id.
 
+A manifest can be required to carry a signature (made with `honeyhook sign`):
+
+```python
+key = open("signing.pub").read()
+registry = honeyhook.Registry.load("manifest.json", public_key=key)   # reads manifest.json.sig
+```
+
+A manifest whose signature does not check out raises `ManifestError`; a missing `.sig` file raises `FileNotFoundError`.
+
 ### Matcher
 
 ```python

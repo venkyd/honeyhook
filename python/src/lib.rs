@@ -72,7 +72,18 @@ impl<'a> Body<'a> {
         if data.is_instance_of::<PyString>() {
             return Err(wrong_type());
         }
-        let buffer = PyBuffer::<u8>::get(data).map_err(|_| wrong_type())?;
+        let buffer = PyBuffer::<u8>::get(data).map_err(|error| {
+            // An object that cannot give a buffer at all is the wrong type;
+            // one that can but failed (a released memoryview, say) keeps
+            // its own error.
+            if error.is_instance_of::<PyTypeError>(data.py())
+                || error.is_instance_of::<pyo3::exceptions::PyBufferError>(data.py())
+            {
+                wrong_type()
+            } else {
+                error
+            }
+        })?;
         Ok(Self::Copied(buffer.to_vec(data.py())?))
     }
 
@@ -229,26 +240,49 @@ fn manifest_error(error: honeyhook_core::ManifestError) -> PyErr {
     ManifestError::new_err(error.to_string())
 }
 
+/// Reads a file. With an errno, Python picks the right OSError subclass
+/// (FileNotFoundError and so on) and shows the file name.
+fn read_file(path: &std::path::Path) -> PyResult<Vec<u8>> {
+    std::fs::read(path).map_err(|error| match error.raw_os_error() {
+        Some(errno) => {
+            let text = error.to_string();
+            let reason = text.split(" (os error").next().unwrap_or(&text).to_string();
+            let name = path.to_string_lossy().into_owned();
+            PyOSError::new_err((errno, reason, name))
+        }
+        None => error.into(),
+    })
+}
+
+/// Checks a manifest's signature, then loads it.
+fn signed(manifest: &[u8], signature: &[u8], key: &str) -> PyResult<honeyhook_core::Registry> {
+    // The error never shows the key text.
+    let key = honeyhook_core::signature::PublicKey::parse(key)
+        .map_err(|error| ManifestError::new_err(format!("public key: {error}")))?;
+    honeyhook_core::Registry::from_signed_manifest(manifest, signature, &key)
+        .map_err(manifest_error)
+}
+
 #[pymethods]
 impl Registry {
     /// Reads a version 1 JSON manifest from a file.
+    ///
+    /// With `public_key` (the text of a `hhpk_...` key), the manifest must be
+    /// signed: the signature is read from `<path>.sig` and checked before the
+    /// manifest is parsed.
     #[staticmethod]
-    fn load(path: PathBuf) -> PyResult<Self> {
-        let bytes = match std::fs::read(&path) {
-            Ok(bytes) => bytes,
-            // With an errno, Python picks the right OSError subclass
-            // (FileNotFoundError and so on) and shows the file name.
-            Err(error) => match error.raw_os_error() {
-                Some(errno) => {
-                    let text = error.to_string();
-                    let reason = text.split(" (os error").next().unwrap_or(&text).to_string();
-                    let name = path.to_string_lossy().into_owned();
-                    return Err(PyOSError::new_err((errno, reason, name)));
-                }
-                None => return Err(error.into()),
-            },
+    #[pyo3(signature = (path, *, public_key=None))]
+    fn load(path: PathBuf, public_key: Option<&str>) -> PyResult<Self> {
+        let bytes = read_file(&path)?;
+        let inner = match public_key {
+            Some(key) => {
+                let mut signature_path = path.into_os_string();
+                signature_path.push(".sig");
+                let signature = read_file(&PathBuf::from(signature_path))?;
+                signed(&bytes, &signature, key)?
+            }
+            None => honeyhook_core::Registry::from_manifest(&bytes).map_err(manifest_error)?,
         };
-        let inner = honeyhook_core::Registry::from_manifest(&bytes).map_err(manifest_error)?;
         Ok(Self { inner })
     }
 
@@ -258,6 +292,20 @@ impl Registry {
         let body = Body::extract(data)?;
         let inner =
             honeyhook_core::Registry::from_manifest(body.as_slice()).map_err(manifest_error)?;
+        Ok(Self { inner })
+    }
+
+    /// Builds a registry from a manifest that must carry a good signature.
+    /// `signature` is the contents of the manifest's `.sig` file and
+    /// `public_key` the text of the `hhpk_...` key it must be signed with.
+    #[staticmethod]
+    fn from_signed_manifest(
+        data: &Bound<'_, PyAny>,
+        signature: &Bound<'_, PyAny>,
+        public_key: &str,
+    ) -> PyResult<Self> {
+        let (body, signature) = (Body::extract(data)?, Body::extract(signature)?);
+        let inner = signed(body.as_slice(), signature.as_slice(), public_key)?;
         Ok(Self { inner })
     }
 
@@ -382,7 +430,10 @@ impl Matcher {
         let mut limits = Limits::default();
         if let Some(depth) = max_depth {
             // The core treats anything above 8 as 8.
-            limits.max_depth = u8::try_from(not_negative("max_depth", depth)?).unwrap_or(u8::MAX);
+            // The core honours at most 8 layers; show the caller what is in force.
+            limits.max_depth = u8::try_from(not_negative("max_depth", depth)?)
+                .unwrap_or(u8::MAX)
+                .min(8);
         }
         if let Some(bytes) = max_decoded_bytes {
             limits.max_decoded_bytes =
