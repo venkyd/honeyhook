@@ -1,6 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/server", "crates/cli"]
+# The fuzz targets need a nightly toolchain and are their own workspace.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.0.0"

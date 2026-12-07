@@ -5,8 +5,7 @@ use crate::token::Token;
 
 /// The result of scanning one body.
 ///
-/// More outcomes will be added (an exceeded decode budget arrives with the
-/// decoding passes), so a `match` on this needs a wildcard arm.
+/// More outcomes may be added, so a `match` on this needs a wildcard arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Verdict<'m> {
@@ -14,6 +13,11 @@ pub enum Verdict<'m> {
     Allow,
     /// A token was found.
     Deny(Hit<'m>),
+    /// The decoding passes reached a limit before they finished, so the body
+    /// was not fully checked. No token was found in the part that was. The
+    /// enforcement point decides, by its fail-open or fail-closed setting,
+    /// whether the request goes ahead, and raises an alert either way.
+    BudgetExceeded,
 }
 
 impl<'m> Verdict<'m> {
@@ -31,12 +35,21 @@ impl<'m> Verdict<'m> {
     }
 }
 
-/// Which matching pass found a token.
+/// Which pass found a token: the last decoding step applied before the token
+/// appeared byte for byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Pass {
-    /// The token appeared byte for byte in the body.
+    /// The token appeared byte for byte in the body. No decoding was needed.
     Exact,
+    /// The token appeared after JSON string escapes were undone.
+    Json,
+    /// The token appeared after percent-encoding was undone.
+    Percent,
+    /// The token appeared inside decoded base64.
+    Base64,
+    /// The token appeared inside decoded hex.
+    Hex,
 }
 
 /// A token found in a body. Borrows from the matcher that found it.
@@ -44,7 +57,7 @@ pub enum Pass {
 pub struct Hit<'m> {
     pub(crate) entry: &'m Entry,
     pub(crate) pass: Pass,
-    pub(crate) offset: usize,
+    pub(crate) offset: Option<usize>,
 }
 
 impl<'m> Hit<'m> {
@@ -68,8 +81,9 @@ impl<'m> Hit<'m> {
         self.pass
     }
 
-    /// Byte offset in the body where the token starts.
-    pub fn offset(&self) -> usize {
+    /// Byte offset in the body where the token starts. Known only for
+    /// [`Pass::Exact`]: after decoding, positions no longer map onto the body.
+    pub fn offset(&self) -> Option<usize> {
         self.offset
     }
 }

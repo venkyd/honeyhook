@@ -160,13 +160,17 @@ The core has no network code, no async runtime and no file watching, so it embed
 
   - Base64, standard and URL-safe (Kubernetes Secrets, attachments, JWT segments).
 
-  - Hex, including `xxd` and `od` dump layouts.
+  - Hex: contiguous, space-separated, colon-separated and line-wrapped digits (`xxd -p`, byte lists, fingerprints). Dump layouts that add an offset column and an ASCII column (plain `xxd`, `hexdump -C`) are not decoded in v0.1.
 
   - Percent-encoding (query strings, form bodies).
 
   - Reversal, separator stripping and case folding: lower priority, off by default.
 
-- Nested decoding up to a configured depth, with a hard budget per request on bytes decoded and on time spent, so a crafted body cannot stall the matcher or overrun the caller's timeout.
+- Nested decoding up to a configured depth, with a hard budget per request on bytes decoded and on time spent, so a crafted body cannot stall the matcher or overrun the caller's timeout. As built: two layers and 256 MiB by default, and no time limit unless the host sets one, because the core has no clock on every target.
+
+- Base64 and hex runs are decoded at every alignment (four for base64, two for hex), so a token is found when the run's true start is ambiguous, for example when a path or an identifier runs straight into the encoded data.
+
+- The exact pass over the raw body always runs to completion first. A token present byte for byte is denied whatever the budget.
 
 - Budget exhaustion is a third outcome, not a silent allow. Otherwise junk padding placed ahead of a token would be an evasion. The enforcement point applies its fail-open or fail-closed setting, and an alert is emitted either way.
 
@@ -176,7 +180,7 @@ The core has no network code, no async runtime and no file watching, so it embed
 
 **Verdict**
 
-- Returns allow, deny with the token id, the pass that matched, and the byte offset, or budget-exceeded.
+- Returns allow, deny with the token id and the pass that matched, or budget-exceeded. A deny from the exact pass also carries the byte offset; after decoding, positions no longer map onto the body.
 
 - Echoing the token text in the deny reason is on by default at the hook server, as upstream does, so a blocked subagent's error also blocks its parent. It can be turned off. This is the one place token text leaves the matcher: alerts, logs and metrics carry token ids only.
 
@@ -184,12 +188,13 @@ The core has no network code, no async runtime and no file watching, so it embed
 
 ``` rust
 // The host reads the file; the core only parses bytes.
-let registry = Registry::from_manifest(&manifest_bytes, &verify_key)?;
+let registry = Registry::from_manifest(&manifest_bytes)?;
 // The matcher owns a compiled snapshot, so the host can swap in a new one on reload.
-let matcher = Matcher::compile(&registry, Passes::EXACT | Passes::JSON | Passes::BASE64 | Passes::HEX);
+let matcher = Matcher::for_registry(&registry)?
+    .with_passes(Passes::JSON | Passes::BASE64 | Passes::HEX);
 match matcher.scan(body) {
     Verdict::Allow => forward(body),
-    Verdict::Deny(hit) => block(hit.token_id, hit.pass),
+    Verdict::Deny(hit) => block(hit.token_id(), hit.pass()),
     Verdict::BudgetExceeded => apply_fail_policy(),
 }
 ```
@@ -758,7 +763,7 @@ Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python
 
 - How the hash key is generated and delivered to servers (needed by v0.2, but it shapes the manifest format).
 
-- Which decoding passes are on by default.
+- Which decoding passes are on by default. In the core crate the answer is none: a matcher runs the exact pass only until the host enables others, which keeps the upstream-equivalent path the default. The hook server's default is still to decide, at milestone 6.
 
 - Fail-open or fail-closed as the default, including for an exceeded decode budget.
 

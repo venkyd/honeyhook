@@ -1,0 +1,26 @@
+# Fuzz targets, run with cargo-fuzz on a nightly toolchain:
+#
+#     cargo +nightly fuzz run scan -- -max_total_time=60
+#
+# This is its own workspace so the main one stays buildable on stable.
+[package]
+name = "honeyhook-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+honeyhook-core = { path = "../crates/core" }
+
+[[bin]]
+name = "scan"
+path = "fuzz_targets/scan.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

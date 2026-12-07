@@ -53,6 +53,7 @@ name = "honeyhook-core"
 version = "0.0.0"
 dependencies = [
  "aho-corasick",
+ "memchr",
  "proptest",
  "serde_json",
 ]

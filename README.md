@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. The core crate validates tokens, loads a registry from a JSON manifest or from upstream's plain token list, and finds tokens that appear byte for byte in a body (v0.1 milestones 1 to 3). Encoded tokens are not detected yet, and the server and CLI are stubs.
+**Status:** pre-release. The core crate validates tokens, loads a registry, and finds tokens in a body: byte for byte, or behind JSON escapes, percent-encoding, base64 and hex, nested up to a set depth and within a decode budget (v0.1 milestones 1 to 4). The server and CLI are still stubs, and nothing has been benchmarked.
 
 The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
@@ -30,6 +30,12 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo deny check
 cargo audit
+```
+
+CI also fuzzes the matcher for 60 seconds. To run that locally you need a nightly toolchain and `cargo-fuzz`:
+
+```sh
+cargo +nightly fuzz run scan -- -max_total_time=60
 ```
 
 ## Licence

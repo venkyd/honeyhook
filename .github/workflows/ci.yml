@@ -54,3 +54,20 @@ jobs:
         with:
           tool: cargo-audit
       - run: cargo audit
+
+  fuzz:
+    name: Fuzz the matcher (60 s)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: fuzz
+      - run: cargo fuzz run scan -- -max_total_time=60
+        env:
+          # cargo-fuzz sets its own flags; warnings in generated code are not ours to deny.
+          RUSTFLAGS: ""
