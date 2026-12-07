@@ -260,7 +260,7 @@ impl HashedSearch {
             group.tags[(token.tag >> 6) as usize] |= 1 << (token.tag & 63);
             group.entries.insert(token.hash, index);
         }
-        groups.sort_by(|a, b| b.len.cmp(&a.len));
+        groups.sort_by_key(|group| std::cmp::Reverse(group.len));
         Some(Self {
             salt: salt.clone(),
             base,
