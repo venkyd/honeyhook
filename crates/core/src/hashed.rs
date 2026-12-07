@@ -31,6 +31,16 @@
 //! The salt is not a secret key. It makes hashes from one manifest useless
 //! against another; the protection comes from the tokens' own randomness.
 //!
+//! # Text built to be expensive
+//!
+//! The salt and tags are in the manifest, so someone who has it can build
+//! text whose windows pass the tag check every few bytes, each costing an
+//! HMAC. The search therefore counts the windows that pass the tag check and
+//! fail the hash, and stops when there are far more than chance explains.
+//! The scan then ends as [`Verdict::BudgetExceeded`](crate::Verdict), which
+//! the enforcement point answers by its policy for requests not fully
+//! screened. This applies even with no decoding pass enabled.
+//!
 //! # What changes for the enforcement point
 //!
 //! A deny cannot echo the token, because the matcher does not have it.
@@ -77,7 +87,7 @@ impl Salt {
         &self.0
     }
 
-    fn mac(&self) -> Hmac<Sha256> {
+    pub(crate) fn mac(&self) -> Hmac<Sha256> {
         // HMAC accepts a key of any length, so this cannot fail.
         Hmac::<Sha256>::new_from_slice(&self.0).expect("HMAC takes any key length")
     }
@@ -217,6 +227,9 @@ struct Group {
     leaving: u64,
     /// One bit per possible tag, set if some token of this length has it.
     tags: Vec<u64>,
+    /// How many distinct tags are set: of all windows of ordinary text, this
+    /// many in 2^TAG_BITS pass the tag check by chance.
+    distinct_tags: u64,
     /// Keyed hash to the index of its entry.
     entries: HashMap<[u8; 32], usize>,
 }
@@ -225,7 +238,8 @@ struct Group {
 /// automaton the plaintext matcher uses.
 #[derive(Clone)]
 pub(crate) struct HashedSearch {
-    salt: Salt,
+    /// HMAC-SHA256 keyed with the salt, ready to be cloned for each window.
+    mac: Hmac<Sha256>,
     base: u64,
     /// Longest first, so that when two tokens end at the same byte the longer
     /// one is reported.
@@ -251,27 +265,53 @@ impl HashedSearch {
                         len: token.len,
                         leaving: (0..token.len).fold(1u64, |power, _| power.wrapping_mul(base)),
                         tags: vec![0; 1 << (TAG_BITS - 6)],
+                        distinct_tags: 0,
                         entries: HashMap::new(),
                     });
                     groups.len() - 1
                 }
             };
             let group = &mut groups[position];
-            group.tags[(token.tag >> 6) as usize] |= 1 << (token.tag & 63);
-            group.entries.insert(token.hash, index);
+            let (word, bit) = ((token.tag >> 6) as usize, 1u64 << (token.tag & 63));
+            if group.tags[word] & bit == 0 {
+                group.tags[word] |= bit;
+                group.distinct_tags += 1;
+            }
+            // The registry refuses a repeated hash, so nothing is overwritten.
+            group.entries.entry(token.hash).or_insert(index);
         }
         groups.sort_by_key(|group| std::cmp::Reverse(group.len));
         Some(Self {
-            salt: salt.clone(),
+            mac: salt.mac(),
             base,
             groups: std::sync::Arc::new(groups),
         })
     }
 
+    /// How many windows of a text this long may pass the tag check and then
+    /// fail the keyed hash before the search gives up.
+    ///
+    /// Ordinary text passes the tag check by chance at a known rate, set by
+    /// how many tags the manifest lists. Text built by someone who has the
+    /// manifest (the salt and tags are in it) can pass it at every few bytes,
+    /// each time costing an HMAC over a whole window. The allowance is four
+    /// times the chance rate, plus a floor for short texts.
+    fn allowance(&self, len: usize) -> u64 {
+        let len = len as u64;
+        let by_chance: u64 = self
+            .groups
+            .iter()
+            .map(|group| (len.saturating_mul(group.distinct_tags)) >> TAG_BITS)
+            .sum();
+        64 + len / 1024 + by_chance.saturating_mul(4)
+    }
+
     /// The first token to end in `text`: the index of its entry and where it
-    /// starts.
-    pub(crate) fn find(&self, text: &[u8]) -> Option<(usize, usize)> {
+    /// starts. `Err` if the text made the search do far more keyed hashes
+    /// than ordinary text does; the text was then not searched to its end.
+    pub(crate) fn search(&self, text: &[u8]) -> Result<Option<(usize, usize)>, TooCostly> {
         let mut rolls = [0u64; MAX_LENGTHS];
+        let mut left_over = self.allowance(text.len());
         for (end, &byte) in text.iter().enumerate() {
             for (group, roll) in self.groups.iter().zip(&mut rolls) {
                 *roll = roll.wrapping_mul(self.base).wrapping_add(u64::from(byte));
@@ -287,15 +327,30 @@ impl HashedSearch {
                     continue;
                 }
                 let start = end + 1 - group.len;
-                let hash = self.salt.hash(&text[start..=end]);
+                let mut mac = self.mac.clone();
+                mac.update(&text[start..=end]);
+                let hash: [u8; 32] = mac.finalize().into_bytes().into();
                 if let Some(&index) = group.entries.get(&hash) {
-                    return Some((index, start));
+                    return Ok(Some((index, start)));
                 }
+                left_over = left_over.checked_sub(1).ok_or(TooCostly)?;
             }
         }
-        None
+        Ok(None)
+    }
+
+    /// `search`, for tests on ordinary text.
+    #[cfg(test)]
+    pub(crate) fn find(&self, text: &[u8]) -> Option<(usize, usize)> {
+        self.search(text)
+            .expect("ordinary text stays within the allowance")
     }
 }
+
+/// The text passed the tag check far more often than chance allows, so the
+/// search stopped before its end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooCostly;
 
 #[cfg(test)]
 mod tests {
@@ -459,5 +514,37 @@ mod tests {
         let token = hashed(TOKEN_A, &salt);
         let shown = format!("{salt:?} {token:?}");
         assert_eq!(shown, "Salt(..) HashedToken(26 bytes)");
+    }
+
+    #[test]
+    fn text_built_to_pass_the_tag_check_is_cut_off_not_ground_through() {
+        let salt = Salt::new([11; 32]);
+        let token = HashedToken::of(&Token::new(TOKEN_A).unwrap(), &salt).unwrap();
+        let search = HashedSearch::new(&salt, [(0, &token)].into_iter()).unwrap();
+        // Find a short repeating pattern whose windows carry the token's tag,
+        // as someone holding the manifest could.
+        let base = salt.base();
+        let len = TOKEN_A.len();
+        let pattern = (0u32..2_000_000)
+            .map(|n| {
+                let unit = [
+                    b'a' + (n % 26) as u8,
+                    b'a' + (n / 26 % 26) as u8,
+                    b'a' + (n / 676 % 26) as u8,
+                    b'a' + (n / 17_576 % 26) as u8,
+                ];
+                unit.iter().copied().cycle().take(len).collect::<Vec<u8>>()
+            })
+            .find(|window| {
+                let roll = window.iter().fold(0u64, |hash, &byte| {
+                    hash.wrapping_mul(base).wrapping_add(u64::from(byte))
+                });
+                tag_of(roll) == token.tag
+            });
+        let window = pattern.expect("some pattern of period 4 has the tag, for this salt");
+        let text: Vec<u8> = window.iter().copied().cycle().take(1 << 20).collect();
+        assert_eq!(search.search(&text), Err(TooCostly));
+        // The token itself is still found in ordinary text.
+        assert_eq!(search.find(format!("x={TOKEN_A}").as_bytes()), Some((0, 2)));
     }
 }

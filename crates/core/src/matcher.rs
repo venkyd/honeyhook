@@ -322,7 +322,9 @@ impl<'m> Scan<'m> {
             Search::Plain(automaton) => automaton
                 .find(text)
                 .map(|found| (found.pattern().as_usize(), found.start())),
-            Search::Hashed(search) => search.find(text),
+            // Text built to make the hashed search expensive was not searched
+            // to its end: that is a scan that did not finish.
+            Search::Hashed(search) => search.search(text).map_err(|_| Stop::Budget)?,
         };
         match found {
             Some((index, start)) => Err(Stop::Hit(Hit {

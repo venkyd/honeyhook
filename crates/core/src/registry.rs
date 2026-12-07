@@ -344,7 +344,9 @@ impl Registry {
 
         let mut entries: Vec<Entry> = Vec::with_capacity(tokens.len());
         let mut ids: HashMap<String, usize> = HashMap::new();
-        let mut secrets: HashMap<Secret, usize> = HashMap::new();
+        // Keyed on the token, or on its keyed hash alone: two hashed entries
+        // with the same hash are the same token whatever their tags say.
+        let mut secrets: HashMap<Vec<u8>, usize> = HashMap::new();
         for (index, value) in tokens.iter().enumerate() {
             let at = format!("tokens[{index}]");
             let entry = parse_entry(&at, value, salt.is_some())?;
@@ -354,7 +356,11 @@ impl Registry {
                     format!("id `{}` is already used by tokens[{first}]", entry.id),
                 ));
             }
-            if let Some(first) = secrets.insert(entry.secret.clone(), index) {
+            let key = match &entry.secret {
+                Secret::Plain(token) => token.as_bytes().to_vec(),
+                Secret::Hashed(hashed) => hashed.hash().to_vec(),
+            };
+            if let Some(first) = secrets.insert(key, index) {
                 return Err(invalid(
                     at,
                     format!("holds the same token as tokens[{first}]"),
@@ -385,6 +391,20 @@ impl Registry {
     /// Fails if a token is too short for hashed mode, or if the registry is
     /// already hashed.
     pub fn to_hashed_manifest(&self, salt: &Salt) -> Result<String, ManifestError> {
+        // Checked here so that the manifest written is one that will load.
+        let mut lengths: Vec<usize> = self.entries.iter().map(Entry::token_len).collect();
+        lengths.sort_unstable();
+        lengths.dedup();
+        if lengths.len() > crate::hashed::MAX_LENGTHS {
+            return Err(invalid(
+                "tokens",
+                format!(
+                    "a hashed manifest may hold tokens of at most {} different lengths; these have {}",
+                    crate::hashed::MAX_LENGTHS,
+                    lengths.len()
+                ),
+            ));
+        }
         let mut tokens = Vec::with_capacity(self.entries.len());
         for (index, entry) in self.entries.iter().enumerate() {
             let at = format!("tokens[{index}]");
@@ -670,7 +690,7 @@ fn parse_hashed_token(at: &str, object: &Map<String, Value>) -> Result<HashedTok
         .unwrap_or_default();
     let mut hash = [0u8; 32];
     let well_formed = hex.len() == 64
-        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
         && hash
             .iter_mut()
             .zip(hex.as_bytes().chunks(2))
@@ -1012,12 +1032,22 @@ mod tests {
 
     #[test]
     fn rejects_too_many_token_lengths_in_a_hashed_manifest() {
-        let entries: Vec<String> = (0..9)
-            .map(|i| format!(r#"{{"id": "t{i}", "token": "{}"}}"#, "k".repeat(20 + i)))
-            .collect();
-        let plain = load(&entries.join(",")).unwrap();
-        let hashed = plain.to_hashed_manifest(&Salt::new([5; SALT_LEN])).unwrap();
-        let (at, problem) = problem(Registry::from_manifest(hashed.as_bytes()));
+        // `to_hashed_manifest` will not write such a manifest, so one is put
+        // together from two that it will write.
+        let hashed_tokens = |range: std::ops::Range<usize>| {
+            let entries: Vec<String> = range
+                .map(|i| format!(r#"{{"id": "t{i}", "token": "{}"}}"#, "k".repeat(20 + i)))
+                .collect();
+            let hashed = load(&entries.join(","))
+                .unwrap()
+                .to_hashed_manifest(&Salt::new([5; SALT_LEN]))
+                .unwrap();
+            serde_json::from_str::<Value>(&hashed).unwrap()
+        };
+        let mut manifest = hashed_tokens(0..8);
+        let ninth = hashed_tokens(8..9)["tokens"][0].clone();
+        manifest["tokens"].as_array_mut().unwrap().push(ninth);
+        let (at, problem) = problem(Registry::from_manifest(manifest.to_string().as_bytes()));
         assert_eq!(at, "tokens");
         assert!(problem.contains("at most 8 different lengths"), "{problem}");
     }
@@ -1194,5 +1224,48 @@ mod tests {
         assert!(Date::parse("2026-4-01").is_none());
         assert!(Date::parse("+026-04-01").is_none());
         assert!(Date::parse("2026-12-07").unwrap() < Date::parse("2027-01-01").unwrap());
+    }
+
+    // Found in review.
+
+    #[test]
+    fn hashing_refuses_more_token_lengths_than_a_hashed_manifest_may_hold() {
+        let lines: Vec<String> = (0..9).map(|extra| "t".repeat(20 + extra)).collect();
+        let lines = lines.join("\n");
+        let registry = Registry::from_token_list(&lines).unwrap();
+        let problem = registry
+            .to_hashed_manifest(&Salt::new([1; 32]))
+            .unwrap_err()
+            .to_string();
+        assert!(problem.contains("at most 8 different lengths"), "{problem}");
+    }
+
+    #[test]
+    fn the_same_hash_under_another_tag_is_a_duplicate() {
+        let plain = Registry::from_token_list("abcdefghijklmnopqrstuvwxyz\n").unwrap();
+        let manifest = plain.to_hashed_manifest(&Salt::new([1; 32])).unwrap();
+        let mut value: Value = serde_json::from_str(&manifest).unwrap();
+        let mut second = value["tokens"][0].clone();
+        second["id"] = "dup".into();
+        second["tag"] = ((second["tag"].as_u64().unwrap() + 1) % (1 << 20)).into();
+        value["tokens"].as_array_mut().unwrap().push(second);
+        let problem = Registry::from_manifest(value.to_string().as_bytes())
+            .unwrap_err()
+            .to_string();
+        assert!(
+            problem.contains("holds the same token as tokens[0]"),
+            "{problem}"
+        );
+    }
+
+    #[test]
+    fn a_hash_in_upper_case_is_refused() {
+        let plain = Registry::from_token_list("abcdefghijklmnopqrstuvwxyz\n").unwrap();
+        let manifest = plain.to_hashed_manifest(&Salt::new([1; 32])).unwrap();
+        let mut value: Value = serde_json::from_str(&manifest).unwrap();
+        let upper = value["tokens"][0]["hash"].as_str().unwrap().to_uppercase();
+        assert_ne!(upper, value["tokens"][0]["hash"]);
+        value["tokens"][0]["hash"] = upper.into();
+        assert!(Registry::from_manifest(value.to_string().as_bytes()).is_err());
     }
 }

@@ -43,7 +43,7 @@ Entry:
 
 `state`, `created` and `expires` are records for the people managing tokens. **A matcher screens for every entry, whatever its state or dates**: a retired or expired decoy that turns up in a request is still a finding.
 
-Two entries with the same token text: the reader keeps the first, skips the later one, and reports a warning that names both ids.
+Two entries with the same token text (in a hashed manifest: the same `hash`) are an error: the reader refuses the manifest and names both positions.
 
 ### Token rules
 
@@ -117,7 +117,7 @@ A manifest, plaintext or hashed, may be signed. The signature is in a second fil
 {"version":1,"algorithm":"ed25519","signature":"<base64 of 64 bytes>"}
 ```
 
-- The signature is Ed25519 (RFC 8032) over the 32 ASCII bytes `honeyhook manifest signature v1` followed by a line feed (0x0A), followed by the exact bytes of the manifest file. The manifest is not re-serialised: changing its whitespace invalidates the signature.
+- The signature is Ed25519 (RFC 8032) over a 32-byte prefix followed by the exact bytes of the manifest file. The prefix is the 31 ASCII bytes `honeyhook manifest signature v1` and then one line feed (0x0A). The manifest is not re-serialised: changing its whitespace invalidates the signature.
 - A verifier must refuse a signature file with unknown fields, another `version` or another `algorithm`, and must check the signature strictly (refusing non-canonical signatures and small-order keys).
 - A verifier configured with a key must check the signature before it parses the manifest, and must refuse an unsigned manifest.
 - On reload, a manifest that fails verification must leave the previously loaded tokens in force.
@@ -132,6 +132,10 @@ Not covered: nothing in the manifest says which of two validly signed manifests 
 | Secret | `hhsk_` followed by standard base64 of the 32-byte Ed25519 seed |
 
 Surrounding whitespace in a key file is ignored.
+
+### Cost of a hashed search
+
+Someone who has the manifest can build text whose windows pass the tag check every few bytes, each costing an HMAC over a whole window. A matcher must bound that work: honeyhook allows four times as many failed HMACs as ordinary text of that length would cause by chance, and past that reports the body as not fully screened.
 
 ## Test vectors
 
