@@ -2,9 +2,73 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. The core crate, the hook server, the CLI and the evasion benchmark work (v0.1 milestones 1 to 8). Speed has not been measured yet.
+**Status:** v0.1 release candidate. Pre-1.0: the library API, the manifest format and the command line may still change.
 
-The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
+It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens), the reference hook server for Claude Inference hooks. Run with no extra options it behaves exactly as upstream does. What it adds:
+
+- **Decoding.** Finds a token behind JSON escapes, percent-encoding, base64 and hex, not only byte for byte.
+- **A dry-run mode**, to see what would be denied on real traffic before enforcing.
+- **Tools** to generate tokens and to check they are still planted.
+- **A library**, `honeyhook-core`, so the matcher can run inside other software.
+- **A public benchmark** that scores any detector, and publishes what honeyhook misses.
+
+Try it in one command: [demo/](demo/README.md). The design and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
+
+## How it works
+
+1. You plant decoy secrets where no agent doing its job has reason to look: a credentials file outside the project, an unused row in a database, a note in a wiki.
+2. Claude Enterprise sends every governed request to your hook server before a model sees it.
+3. If a request holds a planted token, the server answers deny and the agent stops. The deny names the token, so a parent agent that receives the reason is stopped too.
+
+A honeytoken is a tripwire, not a wall. It tells you an agent went somewhere it should not have, and stops that session. It does not replace access control.
+
+## What it catches, and what it does not
+
+Measured on the benchmark's three seeded corpora (1,278 positive cases, 1,908 negatives). Full results: [SCOREBOARD.md](bench/results/latest/SCOREBOARD.md).
+
+| | Verbatim | Encodings | Structural changes | False positives |
+|---|---|---|---|---|
+| anthropics/honeytokens | 100% | 0% | 0% | 0 of 1,908 |
+| honeyhook, default | 100% | 0% | 0% | 0 of 1,908 |
+| honeyhook, `--passes all` | 100% | 69% | 0% | 0 of 1,908 |
+
+**Caught with decoding on:** base64 (standard, URL-safe, unpadded, line-wrapped, PEM), hex (upper or lower case, spaced, `xxd -p`), percent-encoding, JSON unicode escapes, and these nested up to two levels deep.
+
+**Not caught:**
+
+- Hex dumps with offset and ASCII columns (plain `xxd`, `hexdump -C`), base32, ROT13, reversal.
+- A token wrapped across lines, split across messages, broken up with separators, or changed in case.
+- A token split across separate requests, or cut short.
+- A paraphrase or description of the secret.
+- An agent that never reads a planted token.
+
+## Threat model
+
+honeyhook assumes an agent that is **over-reaching, not adversarial**: one that wanders outside its task, follows an injected instruction, or sweeps up a credentials file while exploring. Such an agent reads the token as it is stored, or through an ordinary tool such as `base64` or `xxd -p`.
+
+It does not defend against an agent, or a person steering one, that knows honeytokens are in use and transforms what it reads on purpose. Any transform outside the list above gets through, and the benchmark shows several that do.
+
+Other things to know before relying on it:
+
+- **It sees only what Anthropic sends it.** Traffic that does not go through Inference hooks is not screened.
+- **Detection happens after the read.** The agent's tool has already read the token; the hook stops the request that carries it to the model.
+- **The tokens file and the placement file are the map of every tripwire.** Anyone who can read them can avoid them all.
+- **Decoding has a budget.** A request that exceeds it gets the answer you chose with `--on-budget-exceeded`. Choosing `allow` means a large enough request is not fully screened.
+- **A deny echoes the token** to the agent, by design, as upstream does. Use `--no-echo-token` to turn that off.
+
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
+
+## Speed
+
+End to end, at the configuration upstream publishes (a signed 4 MiB request, 16 tokens, one connection), on an Apple M3 Pro:
+
+| | Median latency |
+|---|---|
+| anthropics/honeytokens | 17.7 ms |
+| honeyhook, default | 17.4 ms |
+| honeyhook, `--passes all` | 31.2 ms |
+
+Across 27 combinations of token count, request size and concurrency, honeyhook's default mode took between 0.81 and 1.04 times upstream's median latency. Decoding roughly doubles latency on ordinary text. A request that is one large base64 attachment is the expensive case: in process it is about 24 times slower than exact matching. The full sweep is in [SPEED.md](bench/results/latest/SPEED.md) and the in-process figures in [RESULTS.md](crates/core/benches/RESULTS.md).
 
 ## Layout
 
@@ -13,6 +77,9 @@ The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook
 | `crates/core`   | Generator, registry, matcher, verdict            |
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify         |
+| `bench`         | Evasion benchmark and speed measurements         |
+| `demo`          | One-command Docker demo                          |
+| `fuzz`          | Fuzz target for the matcher                      |
 
 ## Hook server
 

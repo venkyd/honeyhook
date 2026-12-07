@@ -46,10 +46,14 @@ use crate::verdict::{Hit, Pass, Verdict};
 
 /// Up to this much token text, the matcher builds a full DFA, as upstream does.
 /// A DFA is the fastest search and does not slow down on base64 or hex, but it
-/// costs up to about 0.5 KB of memory per byte of token text. Above the limit
-/// the matcher uses a compact automaton instead: same results, less memory,
-/// lower speed.
-const DFA_TOKEN_BYTES_LIMIT: usize = 64 * 1024;
+/// costs memory: measured at about 555 MiB for 100,000 tokens of 32 characters
+/// (3.2 MB of token text). Above the limit the matcher uses a compact automaton
+/// instead: same results and about half the memory. Which is faster at that
+/// scale depends on the traffic (see `crates/core/benches/RESULTS.md`). The
+/// limit keeps the matcher
+/// identical to upstream up to 100,000 such tokens, and caps the DFA at
+/// roughly 700 MiB.
+const DFA_TOKEN_BYTES_LIMIT: usize = 4 * 1024 * 1024;
 
 /// How many times the normalisers are applied in turn to one text. Each round
 /// peels one level of nesting.
@@ -662,8 +666,8 @@ mod tests {
     #[test]
     fn a_large_token_set_gives_the_same_results() {
         // Enough token text to pass the DFA limit and take the compact path.
-        let tokens: Vec<String> = (0..400)
-            .map(|i| format!("{i:04}{}", "k".repeat(200)))
+        let tokens: Vec<String> = (0..21_000)
+            .map(|i| format!("{i:05}{}", "k".repeat(200)))
             .collect();
         let refs: Vec<&str> = tokens.iter().map(String::as_str).collect();
         assert!(tokens.iter().map(String::len).sum::<usize>() > DFA_TOKEN_BYTES_LIMIT);

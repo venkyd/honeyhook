@@ -51,7 +51,7 @@ The transform list is not any detector's feature list. It includes transforms ho
 - Recall per tier, per transform and per carrier.
 - False positives on the negative set, with the count. When there are none, the scoreboard gives the 95% upper bound (about 3 divided by the number of negatives) instead of claiming zero.
 
-Speed is measured separately; see the main repository.
+Speed is measured separately; see [Speed](#speed) below.
 
 ## Adding a detector
 
@@ -81,3 +81,13 @@ python3 -m unittest discover -s bench -p 'test_*.py'
 ```
 
 They check that the corpus is reproducible, that its ground truth is right, that the dump layouts match the real `xxd` and `hexdump`, and that the harness scores a detector whose answers are known.
+
+## Speed
+
+`speed.py` measures hook servers end to end: signed HTTP requests in, verdicts out, across token counts, request sizes and concurrency. It takes about 15 minutes and its figures depend on the machine, so CI does not run it.
+
+```sh
+python3 bench/speed.py --bin honeyhook=target/release/honeyhook-server --bin upstream="$UPSTREAM"
+```
+
+Results: [results/latest/SPEED.md](results/latest/SPEED.md).

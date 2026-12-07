@@ -475,11 +475,13 @@ Tiers 0 to 3 are deterministic and need no model calls. Tier 4 needs a model onc
 
 2.  Measure two layers and never mix them: the in-process matcher with `criterion`, and end-to-end HTTP with a load tool.
 
-3.  Sweep body size (4 KB, 4 MB, 64 MB), token count (16, 1,000, 100,000) and concurrency (1, 16, 64).
+3.  Sweep body size (4 KB, 4 MB, 32 MB), token count (16, 1,000, 100,000) and concurrency (1, 16, 64). The largest body is 32 MB end to end because both servers refuse bodies over 64 MiB; the in-process benchmark goes to 64 MB.
 
 4.  Record throughput, median latency, p99 latency and peak memory.
 
 5.  Control noise: release builds, warm-up, one fixed machine, at least ten runs, median and spread reported.
+
+As built in v0.1: `bench/speed.py` is the end-to-end load tool (Python standard library, raw sockets, requests signed before the clock starts) and `crates/core/benches/scan.rs` is the `criterion` benchmark. Results are committed in `bench/results/latest/SPEED.md` and `crates/core/benches/RESULTS.md`. The matcher builds the same full DFA as upstream up to 4 MiB of token text, which covers 100,000 tokens of 32 characters, and a compact automaton above that. The recall-against-throughput chart is not built yet; the two tables stand in for it.
 
 **What to publish**
 
