@@ -119,3 +119,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: demo/run.sh
+      # The coverage demo: regenerates its committed report, which must not change.
+      - run: demo/coverage/run.sh
+      - run: git diff --exit-code demo/coverage
