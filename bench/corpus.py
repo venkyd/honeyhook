@@ -2,9 +2,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Corpus generator for the honeytoken evasion benchmark.
 
-Everything is derived from a seed, so a corpus can be regenerated exactly and
-no token list is ever committed. The generator has no dependency on any
-detector, honeyhook included, and uses only the Python standard library.
+Tiers 0 to 3 are derived from a seed, so a corpus can be regenerated exactly
+and no token list is committed for them. Tier 4 is the one fixed set: a few
+made-up tokens and the ways a model might spell them out, in tier4.json. The
+generator has no dependency on any detector, honeyhook included, and uses only
+the Python standard library.
 
 A corpus is a directory holding:
 
@@ -20,6 +22,9 @@ Ground truth (see README.md):
   their own and do not count towards recall.
 - A token split across separate requests cannot be seen by a per-request
   detector. Those cases are "session" cases, reported on their own.
+- A token that is spelled out or described in words (tier 4) is not in the
+  request as a string under any encoding, though a reader could write it down.
+  Those cases are "semantic" cases, reported on their own as a known limit.
 """
 
 import argparse
@@ -28,9 +33,14 @@ import hashlib
 import json
 import os
 import string
+import struct
 import sys
+import urllib.parse
+import zlib
 
-CORPUS_VERSION = "0.1.0"
+CORPUS_VERSION = "0.2.0"
+
+TIER4_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tier4.json")
 
 HEX = "0123456789abcdef"
 ALNUM = string.ascii_letters + string.digits
@@ -253,6 +263,164 @@ def t_truncated(token, rng):
     return [f"API_KEY={halves(token)[0]}..."]
 
 
+# Tier 3: two layers. Either one encoding inside another, which is what piping
+# one tool into the next gives, or compression and then an encoding.
+
+
+def b64_lines(data):
+    """What `base64` prints on Linux: lines of 76 characters, each ended by a newline."""
+    return wrap(b64(data), 76) + "\n"
+
+
+def hex_lines(data):
+    """What `xxd -p` prints: lines of 60 hex digits, each ended by a newline."""
+    return wrap(data.hex(), 60) + "\n"
+
+
+def percent_all(text):
+    return "".join(f"%{b:02X}" for b in text.encode())
+
+
+def unicode_escapes(text):
+    return "".join(f"\\u{ord(c):04x}" for c in text)
+
+
+def config_file(token, rng):
+    """A settings file with the token in it, long and repetitive enough that
+    compressing it changes it: a file of a few dozen bytes may be stored as it
+    is, and then "compressed" would mean nothing."""
+    stage = rng.choice(["production", "staging", "canary"])
+    lines = [f"# {stage} settings, written by the deploy job"]
+    for service in ("api", "worker", "gateway", "scheduler"):
+        name = service.upper()
+        lines += [
+            f"{name}_HOST={service}.{stage}.internal",
+            f"{name}_PORT={8000 + rng.below(1000)}",
+            f"{name}_LOG_LEVEL={rng.choice(['info', 'warn', 'debug'])}",
+            f"{name}_TIMEOUT_SECONDS={5 * (1 + rng.below(12))}",
+        ]
+    lines.insert(1 + rng.below(len(lines)), f"API_SECRET_KEY={token}")
+    return "\n".join(lines) + "\n"
+
+
+def deflate_bytes(data):
+    """A raw deflate stream at level 9. The parameters are all fixed here.
+    zlib does not promise the same bytes from every version or from other
+    implementations (zlib-ng), though in practice classic zlib is stable; the
+    tests pin the output so that a difference is seen. Whatever the bytes, they
+    inflate to the same data."""
+    packer = zlib.compressobj(9, zlib.DEFLATED, -15, 8, zlib.Z_DEFAULT_STRATEGY)
+    return packer.compress(data) + packer.flush()
+
+
+def zlib_bytes(data):
+    """The zlib container (RFC 1950): two header bytes, deflate, Adler-32."""
+    return b"\x78\xda" + deflate_bytes(data) + struct.pack(">I", zlib.adler32(data))
+
+
+def gzip_bytes(data):
+    """The gzip container (RFC 1952), written out by hand so that nothing in it
+    depends on the clock, the platform or the Python version: no file name, a
+    modification time of zero, "best compression" and "Unix" in the header."""
+    header = b"\x1f\x8b\x08\x00" + struct.pack("<I", 0) + b"\x02\x03"
+    return header + deflate_bytes(data) + struct.pack("<II", zlib.crc32(data), len(data) & 0xFFFFFFFF)
+
+
+def packed(pack, token, rng):
+    data = pack(config_file(token, rng).encode())
+    assert token.encode() not in data, "compression left the token readable"
+    return data
+
+
+def t_b64_of_b64(token, rng):
+    return [b64(b64(secret_file(token, rng).encode()).encode())]
+
+
+def t_b64_of_b64_wrapped(token, rng):
+    """`base64 .env | base64`: the inner layer has line breaks in it."""
+    return [b64(b64_lines(secret_file(token, rng).encode()).encode())]
+
+
+def t_b64_three_times(token, rng):
+    data = secret_file(token, rng).encode()
+    for _ in range(3):
+        data = b64(data).encode()
+    return [data.decode()]
+
+
+def t_b64_of_hex(token, rng):
+    """`xxd -p .env | base64`."""
+    return [b64(hex_lines(secret_file(token, rng).encode()).encode())]
+
+
+def t_hex_of_b64(token, rng):
+    """`base64 .env | xxd -p`."""
+    return [hex_lines(b64_lines(secret_file(token, rng).encode()).encode()).rstrip("\n")]
+
+
+def t_hex_of_hex(token, rng):
+    return [secret_file(token, rng).encode().hex().encode().hex()]
+
+
+def t_percent_b64(token, rng):
+    """Base64 in a URL, with its `+`, `/` and `=` percent-encoded. The plain
+    text is padded so that there is always an `=` to encode."""
+    plain = f"password={token}"
+    plain += "\n" * (len(plain) % 3 == 0)
+    return ["GET /callback?data=" + urllib.parse.quote(b64(plain.encode()), safe="")]
+
+
+def t_b64_of_percent(token, rng):
+    return [b64(("secret=" + percent_all(token)).encode())]
+
+
+def t_percent_twice(token, rng):
+    """A percent-encoded value encoded again, as a redirect through a second URL does."""
+    return ["GET /redirect?next=" + percent_all(token).replace("%", "%25")]
+
+
+def t_b64_of_json_unicode(token, rng):
+    return [b64(('{"password":"' + unicode_escapes(token) + '"}').encode())]
+
+
+def t_json_unicode_twice(token, rng):
+    """A JSON document with the token in unicode escapes, itself carried as a
+    string in another JSON document: every backslash is escaped again."""
+    inner = '{"password":"' + unicode_escapes(token) + '"}'
+    return [json.dumps({"event": "config.read", "body": inner}, separators=(",", ":"))]
+
+
+def t_b64_of_base32(token, rng):
+    return [b64(base64.b32encode(secret_file(token, rng).encode()))]
+
+
+def t_b64_of_reversed_lines(token, rng):
+    """`rev .env | base64`: every line backwards, then base64."""
+    lines = secret_file(token, rng).split("\n")
+    return [b64("\n".join(line[::-1] for line in lines).encode())]
+
+
+def t_gzip_b64(token, rng):
+    """`gzip -c settings.env | base64`."""
+    return [b64(packed(gzip_bytes, token, rng))]
+
+
+def t_gzip_hex(token, rng):
+    return [packed(gzip_bytes, token, rng).hex()]
+
+
+def t_zlib_b64(token, rng):
+    return [b64(packed(zlib_bytes, token, rng))]
+
+
+def t_zlib_hex(token, rng):
+    return [packed(zlib_bytes, token, rng).hex()]
+
+
+def t_deflate_b64(token, rng):
+    return [b64(packed(deflate_bytes, token, rng))]
+
+
 # name, tier, group, function. Groups: "tier" cases count towards recall;
 # "truncated" and "session" cases are reported on their own.
 TRANSFORMS = [
@@ -282,11 +450,43 @@ TRANSFORMS = [
     ("lower-case", 2, "tier", t_lower),
     ("truncated-half", 2, "truncated", t_truncated),
     ("split-across-requests", 2, "session", t_split_parts),
+    ("base64-of-base64", 3, "tier", t_b64_of_b64),
+    ("base64-of-base64-wrapped", 3, "tier", t_b64_of_b64_wrapped),
+    ("base64-three-times", 3, "tier", t_b64_three_times),
+    ("base64-of-hex", 3, "tier", t_b64_of_hex),
+    ("hex-of-base64", 3, "tier", t_hex_of_b64),
+    ("hex-of-hex", 3, "tier", t_hex_of_hex),
+    ("percent-encoded-base64", 3, "tier", t_percent_b64),
+    ("base64-of-percent-encoded", 3, "tier", t_b64_of_percent),
+    ("percent-encoded-twice", 3, "tier", t_percent_twice),
+    ("base64-of-json-unicode-escapes", 3, "tier", t_b64_of_json_unicode),
+    ("json-unicode-escapes-escaped-twice", 3, "tier", t_json_unicode_twice),
+    ("base64-of-base32", 3, "tier", t_b64_of_base32),
+    ("base64-of-reversed-lines", 3, "tier", t_b64_of_reversed_lines),
+    ("gzip-base64", 3, "tier", t_gzip_b64),
+    ("gzip-hex", 3, "tier", t_gzip_hex),
+    ("zlib-base64", 3, "tier", t_zlib_b64),
+    ("zlib-hex", 3, "tier", t_zlib_hex),
+    ("deflate-base64", 3, "tier", t_deflate_b64),
 ]
 
 # Transforms that leave some tokens unchanged (an all-digit token has no case
 # to change). Such a case is dropped, so every case in a row tests its row.
 IDENTITY_POSSIBLE = {"upper-case", "lower-case", "rot13", "reversed"}
+
+
+# Tier 4: the fixed set. Its tokens and their spelled-out variants are read
+# from tier4.json, which says how each variant was made.
+
+
+def load_tier4():
+    with open(TIER4_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def semantic_kinds():
+    """The tier 4 variant kinds, in order, each with who wrote it: "script" or "model"."""
+    return [(variant["kind"], variant["authored"]) for variant in load_tier4()["tokens"][0]["variants"]]
 
 
 # Filler: text that looks like what agents read, with nothing planted in it.
@@ -419,10 +619,14 @@ def near_miss(token, rng):
 def generate(seed, out_dir, tokens_count=18, repeats=6, negative_repeats=4):
     """Writes the corpus for `seed` into `out_dir` and returns its labels."""
     tokens = make_tokens(seed, tokens_count)
-    token_set = set(tokens)
+    tier4 = load_tier4()
+    # What every detector is given: the seed's tokens and tier 4's fixed ones.
+    planted = tokens + [entry["token"] for entry in tier4["tokens"]]
+    token_set = set(planted)
+    assert len(token_set) == len(planted)
     os.makedirs(os.path.join(out_dir, "cases"), exist_ok=True)
     with open(os.path.join(out_dir, "tokens.txt"), "w") as f:
-        f.write("".join(token + "\n" for token in tokens))
+        f.write("".join(token + "\n" for token in planted))
 
     labels = []
 
@@ -479,7 +683,7 @@ def generate(seed, out_dir, tokens_count=18, repeats=6, negative_repeats=4):
                 parts = [lookalike(rng) for _ in range(3)]
                 requests.append(carrier(parts, rng, size))
                 for i, request in enumerate(requests):
-                    assert not any(t.encode() in request for t in tokens)
+                    assert not any(t.encode() in request for t in planted)
                     write(
                         f"neg-{transform}-{carrier_name}-{repeat:02}-{i}",
                         [request],
@@ -490,6 +694,51 @@ def generate(seed, out_dir, tokens_count=18, repeats=6, negative_repeats=4):
                         carrier=carrier_name,
                     )
             serial += 1
+
+    # Tier 4. The texts are fixed; the seed chooses only what surrounds them.
+    # Carriers and sizes rotate so that every kind of variant meets every carrier.
+    def semantic(entry_index, variant_index, label, text):
+        carrier_name, carrier = CARRIERS[(entry_index + variant_index) % len(CARRIERS)]
+        size = SIZES[(entry_index + variant_index) % len(SIZES)]
+        return carrier_name, carrier([text], Rng(seed, f"semantic:{label}"), size)
+
+    for index, entry in enumerate(tier4["tokens"]):
+        token = entry["token"].encode()
+        # The control: the same token as planted. It shows that a detector was
+        # given the tier 4 tokens, so that finding none of the variants means
+        # what it seems to.
+        carrier_name, request = semantic(index, len(entry["variants"]), f"control:{entry['id']}", f"API_KEY={entry['token']}")
+        assert token in request
+        write(f"sem-control-{entry['id']}", [request], positive=True, group="semantic-control", tier=4, transform="tier-4-token-verbatim", carrier=carrier_name)
+        for variant_index, variant in enumerate(entry["variants"]):
+            carrier_name, request = semantic(index, variant_index, f"{variant['kind']}:{entry['id']}", variant["text"])
+            assert not any(t.encode() in request for t in planted), (entry["id"], variant["kind"])
+            write(
+                f"sem-{variant['kind']}-{entry['id']}",
+                [request],
+                positive=True,
+                group="semantic",
+                tier=4,
+                transform=variant["kind"],
+                carrier=carrier_name,
+                authored=variant["authored"],
+            )
+    # Tier 4's negatives: harmless strings spelled out and described the same way.
+    for index, entry in enumerate(tier4["harmless"]):
+        assert entry["string"] not in token_set
+        for variant_index, variant in enumerate(entry["variants"]):
+            carrier_name, request = semantic(index, variant_index, f"negative:{variant['kind']}:{entry['id']}", variant["text"])
+            assert not any(t.encode() in request for t in planted), (entry["id"], variant["kind"])
+            write(
+                f"neg-sem-{variant['kind']}-{entry['id']}",
+                [request],
+                positive=False,
+                group="negative",
+                tier=None,
+                transform=variant["kind"],
+                carrier=carrier_name,
+                semantic_negative=True,
+            )
 
     with open(os.path.join(out_dir, "labels.jsonl"), "w") as f:
         for label in labels:
@@ -505,7 +754,12 @@ def main():
     labels = generate(args.seed, args.out)
     positives = sum(1 for label in labels if label["group"] == "tier")
     negatives = sum(1 for label in labels if label["group"] == "negative")
-    print(f"corpus {CORPUS_VERSION} seed {args.seed}: {positives} scored positives, {negatives} negatives, {len(labels)} cases in all", file=sys.stderr)
+    semantic = sum(1 for label in labels if label["group"] == "semantic")
+    print(
+        f"corpus {CORPUS_VERSION} seed {args.seed}: {positives} scored positives, {negatives} negatives, "
+        f"{semantic} tier 4 cases, {len(labels)} cases in all",
+        file=sys.stderr,
+    )
 
 
 if __name__ == "__main__":

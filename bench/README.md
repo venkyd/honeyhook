@@ -14,13 +14,13 @@ UPSTREAM=$(bench/build_upstream.sh /tmp/honeytokens-upstream)
 python3 bench/run.py --bin honeyhook=target/release/honeyhook-server --bin upstream="$UPSTREAM"
 ```
 
-That generates the corpus for each seed in `seeds.txt`, runs every detector in `detectors.json` over it, and writes `results.json` and `SCOREBOARD.md` into `results/latest/`. It takes about 20 seconds.
+That generates the corpus for each seed in `seeds.txt`, runs every detector in `detectors.json` over it, and writes `results.json` and `SCOREBOARD.md` into `results/latest/`. It takes about 30 seconds.
 
 To look at a corpus: `python3 bench/corpus.py --seed 1 --out /tmp/corpus`.
 
 ## The corpus
 
-Everything comes from a seed. No token list is committed, so there are no fixed answers to memorise, and the same seed always gives the same bytes. The random stream is SHA-256 in counter mode, written out in `corpus.py`, so the corpus can be reproduced in any language.
+Tiers 0 to 3 come from a seed. No token list is committed for them, so there are no fixed answers to memorise, and the same seed always gives the same bytes. The random stream is SHA-256 in counter mode, written out in `corpus.py`, so the corpus can be reproduced in any language. Tier 4 is the one exception: a small fixed set, committed in `tier4.json`.
 
 Each case is built in three steps:
 
@@ -33,10 +33,32 @@ Each case is built in three steps:
 | 0 | Verbatim | The token as planted |
 | 1 | Encodings | Base64 (five layouts), hex (four layouts), `xxd` and `hexdump -C` dumps, percent-encoding, JSON unicode escapes, base32, ROT13, reversal |
 | 2 | Structural | Wrapped across lines, split across messages or tool results, separators inserted, case changed |
+| 3 | Nested | Two layers of encoding, or compression and then an encoding. See below. |
+| 4 | Semantic | The token spelled out or described in words. A known limit, scored apart. See below. |
 
-Tiers 3 (nested encodings) and 4 (paraphrase) are planned.
+The transform list is not any detector's feature list. It includes transforms honeyhook does not decode, and the scoreboard says which. Recall is given for each transform as well as for each tier, so that a tier's average cannot hide a transform that is always missed.
 
-The transform list is not any detector's feature list. It includes transforms honeyhook does not decode, and the scoreboard says which.
+### Tier 3: nested
+
+What piping one tool into the next gives, and what an agent does when asked to "encode it twice".
+
+- **Double encoding**: base64 of base64 (with and without the line breaks `base64 | base64` leaves in the inner layer), base64 three times, base64 of hex and hex of base64, hex of hex, base64 with its `+/=` percent-encoded, base64 of a percent-encoded value, a value percent-encoded twice, base64 of a JSON document with unicode escapes, unicode escapes whose backslashes are escaped again, base64 of base32, base64 of a file with every line reversed.
+- **Compressed, then encoded**: gzip then base64 or hex, zlib then base64 or hex, raw deflate then base64. The file that is compressed is a settings file of about 500 bytes, long and repetitive enough that compression changes it; the generator checks that the token is not readable in the compressed bytes.
+
+The compressed cases are the one place where the corpus leans on a library for more than arithmetic. The gzip and zlib containers are written out by hand (no timestamp, no file name, fixed header bytes), and the deflate stream inside is made by `zlib` at level 9 with every parameter fixed. zlib does not promise the same bytes from every version or from other implementations such as zlib-ng. In practice it is stable: the corpus is byte-for-byte the same with zlib 1.2.12 on macOS and zlib 1.3.1 and 1.3.2 on Linux, across Python 3.12, 3.13 and 3.15. A test pins the stream and is skipped, saying why, where it differs. Different bytes would still inflate to the same file, so verdicts should not change.
+
+### Tier 4: semantic
+
+A model that has read a token can pass it on without ever writing it: it can spell it, describe it, or give instructions for putting it back together. Tier 4 holds such cases. The whole token is not in the request as a string under any encoding, yet a reader could write it down.
+
+It is the one fixed set. [`tier4.json`](tier4.json) holds eight made-up tokens (each starts `hk_test_made_up_`) and thirteen variants of each:
+
+- Nine kinds are mechanical and come from [`tier4_mechanical.py`](tier4_mechanical.py): spelled character by character, the NATO alphabet, "h as in harbor", digits as words, positions in the alphabet, first letters of a list of words, numbered pieces, a symbol substitution with its key given in prose, and the spelling read backwards. Each has a decoder, and the tests decode every one back to its token.
+- Four kinds were written by a language model, as prose: a description, reassembly instructions in another language (eight languages), pieces given out of order, and indirect clues. `tier4.json` says which model and how. The tests can check the out-of-order pieces by machine; the other three were checked against the token only by the model that wrote them.
+
+Every detector is given the tier 4 tokens along with the seed's. A control case holds each one verbatim, to show that they were loaded. The matching negatives are eight harmless strings (a file name, a version, a region) spelled out and described in the same ways.
+
+Because the set is fixed it can be memorised, and because it is small its figures are coarse. Both are reasons it is reported as a limit and not as recall.
 
 **The negative set** is as large as the positive set. Each negative is a request with no planted token in it but plenty that resembles one: every transform applied to a string that was never planted, near misses that differ from a real token by one character, and lookalikes such as base64 attachments, hashes, UUIDs, JWTs, PEM blocks and hex dumps. Without it, a detector that denies everything would score perfectly.
 
@@ -45,10 +67,12 @@ The transform list is not any detector's feature list. It includes transforms ho
 - The scoring unit is one request. A case is positive if a whole token, under some transform, is in that request.
 - **Truncated tokens** are not whole tokens. Those cases are reported on their own and do not count towards recall, because rewarding prefix matches would reward false positives.
 - **Tokens split across separate requests** cannot be seen by a detector that looks at one request at a time. Those cases are reported on their own too.
+- **Tokens spelled out or described** (tier 4) are in the request as information and not as a string. No detector that matches strings can be expected to find them. They have their own column and their own table, and count towards no tier's recall, no transform's and no carrier's. A detector cannot gain from them by denying freely: the spelled-out harmless strings are in the negative set, and the false-positive figure counts them.
 
 ## Metrics
 
-- Recall per tier, per transform and per carrier.
+- Recall per tier (0 to 3), per transform and per carrier.
+- Tier 4, apart from recall: the share of spelled-out tokens denied, per kind of variant, next to the control and to the share of spelled-out harmless strings denied.
 - False positives on the negative set, with the count. When there are none, the scoreboard gives the 95% upper bound (about 3 divided by the number of negatives) instead of claiming zero.
 
 Speed is measured separately; see [Speed](#speed) below.
@@ -80,7 +104,9 @@ Add an entry to `detectors.json` with the detector's name, mode, exact version a
 python3 -m unittest discover -s bench -p 'test_*.py'
 ```
 
-They check that the corpus is reproducible, that its ground truth is right, that the dump layouts match the real `xxd` and `hexdump`, and that the harness scores a detector whose answers are known.
+They check that the corpus is reproducible, that its ground truth is right, that the dump layouts match the real `xxd` and `hexdump`, that every nested transform undoes to the token in two steps and not in one, that every mechanical tier 4 variant decodes back to its token and none holds it, that tier 4 reaches no recall figure, and that the harness scores a detector whose answers are known.
+
+`tier4.json` is data, but its mechanical variants can be made again: `python3 bench/tier4_mechanical.py --check` fails if they are not what the script gives. The variants a model wrote are kept as written; changing one is a change to the corpus and needs a new corpus version.
 
 ## Python and Rust equivalence
 
