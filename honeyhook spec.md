@@ -36,7 +36,7 @@ Findings from a web search on 7 Dec 2026. Absence from this list means not found
 | HoneyMCP                               | Python     | Decoy tools inside an MCP server                                 | Tool-call trap only                                                                               |
 | Canarytokens, ggcanary, Tracebit       | Various    | Classic decoy credentials with callback alerts                   | Not agent-aware; needs the token to be used                                                       |
 
-To verify before this spec is published: the upstream claims in the first row (line count, maintenance status) and the speed figure quoted under Evals and speed.
+The upstream row was checked on 7 Dec 2026 against commit `0d5f487` (version 0.2.0). Its README says "Reference implementation. Not maintained and not accepting contributions"; the server is one file of 427 lines plus tests; and the speed figure quoted under Evals and speed comes from that README.
 
 **Benchmarks found**
 
@@ -200,7 +200,7 @@ match matcher.scan(body) {
 
 - A fork of the upstream server with the same wire contract: Standard Webhooks signature check on every request, `{"action":"allow"}` or a deny with a reason.
 
-- Accepts upstream's token configuration unchanged, so an existing deployment can switch binaries without rewriting config.
+- Accepts upstream's token configuration unchanged, so an existing deployment can switch binaries without rewriting config. That configuration is a plain tokens file (one token per line, `#` comments), the `HONEYTOKENS_SECRET` and `HONEYTOKENS_THREADS` environment variables, the `--no-echo-token` flag and an optional listen address. Tokens loaded this way get the ids `canary-1`, `canary-2` and so on, which is what upstream returns as `reference_id`.
 
 - Adds dry-run mode, hot reload, the hashed registry, decoding passes, OCSF alert output and a metrics endpoint.
 
@@ -750,7 +750,9 @@ Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python
 
 **Decisions needed before milestone 2**
 
-- Manifest file format (TOML or JSON) and whether v0.1 manifests are signed.
+- Manifest file format: JSON, with a `version` field. Taken as the working default when milestone 2 was built, because the verdict protocol and alerts are JSON too and one parser serves all three. Still open to change before v0.1 ships.
+
+- Whether v0.1 manifests are signed: no. Milestone 2 loads unsigned manifests; signing arrives with the hashed registry in v0.2. Also a working default.
 
 - Signature scheme and where the verification key lives.
 
@@ -779,8 +781,6 @@ Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python
 - Does honeyhook pass the availability checks on crates.io, PyPI and GitHub?
 
 - Primary audience for v0.1: internal enterprise control, or open-source accelerator? To be closed before milestone 1.
-
-- Does upstream's token configuration format map cleanly onto the registry manifest?
 
 - Default registry mode: hashed with fixed-length tokens, or plaintext?
 

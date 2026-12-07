@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. Only the workspace and CI exist (v0.1 milestone 1). Nothing detects anything yet.
+**Status:** pre-release. The core crate validates tokens and loads a registry from a JSON manifest or from upstream's plain token list (v0.1 milestones 1 and 2). There is no matcher yet, so nothing is detected.
 
 The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
