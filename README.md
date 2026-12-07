@@ -79,6 +79,7 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
 | `crates/gateway`| Tower middleware for a model gateway             |
+| `crates/mcp-proxy` | Proxy for MCP servers, with session quarantine |
 | `python`        | The Python package: the same core as an extension module |
 | `bench`         | Evasion benchmark and speed measurements         |
 | `demo`          | One-command Docker demo                          |
@@ -130,6 +131,22 @@ let app = axum::Router::new().route("/v1/messages", post(forward)).layer(layer);
 - Tested with scripted bodies and one axum example over HTTP/1; not yet in front of a real vendor.
 
 See `crates/gateway/examples/axum_gateway.rs`.
+
+## MCP proxy
+
+`honeyhook-mcp-proxy` sits between an agent and an MCP server that speaks over stdio, and screens what the server sends back. This is the one enforcement point that sees a tool result before the model does.
+
+```sh
+honeyhook-mcp-proxy --manifest-key signing.pub --state-dir /var/lib/honeyhook hashed.json -- npx -y @modelcontextprotocol/server-filesystem /srv/data
+```
+
+- A server message holding a token is withheld and replaced by an error that names the tool and the token id. The session is then **quarantined**: further tool calls are refused until a person runs `honeyhook-mcp-proxy release`.
+- Quarantine is a file in the state directory, so it outlasts a restart and is shared by every proxy of the same session.
+- **The agent can release itself** if its tools can reach the state directory or the MCP configuration, because the proxy runs as the agent's user. Keep both out of the agent's reach (a sandbox or a separate OS user) and send alerts off the host. The proxy slows a compromised agent down; it does not contain one on its own.
+- Not built: the HTTP transport, and token reload. A token split across two messages is not found.
+- Tested against a fake MCP server only, not yet with a real client or server.
+
+See [crates/mcp-proxy/README.md](crates/mcp-proxy/README.md).
 
 ## Python
 

@@ -808,6 +808,26 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 6 (MCP proxy)**
+
+- Binary `honeyhook-mcp-proxy`, stdio transport only, built against MCP revision 2026-07-28 with the older message shapes still handled. No async runtime and no new dependencies.
+
+- Every line the server writes is scanned, not only tool results, twice where it matters: as wire bytes, and as the agent would read it (JSON strings unescaped, neighbouring text items joined).
+
+- On a hit the message is replaced by a JSON-RPC error (`-31001`), an alert is raised and the session is quarantined. Quarantined calls get `-31002`; a message withheld for an exceeded budget gets `-31003` and does not quarantine.
+
+- Quarantine is a record at `<state-dir>/<session>.json`, read at every request, so a release needs no restart. An unreadable record counts as quarantined. `initialize`, `server/discover`, `ping` and `tools/list` still work under quarantine.
+
+- Release is a separate command that records who and when, and asks for the session name at a terminal unless `--yes` is given. It is a speed bump: with stdio the proxy runs as the agent's user. The README says what the operator must do about it.
+
+- Dry-run relays everything, alerts, and never quarantines.
+
+- Accepts signed and hashed manifests (`--manifest-key`).
+
+- Not built: Streamable HTTP, token reload, a release alert, Windows.
+
+- Follow-ups noted for core: an alert field for the tool name (the proxy now adds it under `unmapped` itself), and alert wording that fits a tool result.
+
 **Working defaults taken, milestone 7 (Python package)**
 
 - PyO3 with maturin; one abi3 wheel per platform for CPython 3.11 and later. 3.11 is the first stable ABI with the buffer protocol. Free-threaded CPython and PyPy are not supported.

@@ -1,0 +1,749 @@
+// Copyright 2026 The honeyhook authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! The decisions: what happens to each line that passes through the proxy.
+//!
+//! This module reads and writes nothing but the quarantine record. It is
+//! handed one line at a time and answers what to do with it, so it can be
+//! tested without a child process.
+//!
+//! # What is scanned
+//!
+//! Every line the server writes: responses of every method, notifications,
+//! and (from servers of older protocol revisions) requests to the client.
+//! Any of them can carry planted data to the agent. Lines from the client are
+//! not scanned: they travel away from the model.
+//!
+//! Each server line is scanned up to twice:
+//!
+//! 1. as the bytes on the wire;
+//! 2. as the text an agent would read: every JSON string with its escapes
+//!    undone, and the `text` members of each array (a tool result's content
+//!    items, a resource's contents, a prompt's messages) joined end to end,
+//!    so a token that a server split across two items is still found. This
+//!    second scan is skipped when it could not differ from the first.
+//!
+//! The decode budget applies to each scan.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
+
+use honeyhook_core::Matcher;
+use honeyhook_core::Verdict;
+use honeyhook_core::alert::Alert;
+use honeyhook_core::alert::Finding;
+use honeyhook_core::alert::Outcome;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::state::Gate;
+use crate::state::Reason;
+use crate::state::now_ms;
+
+/// The JSON-RPC error code when a message was withheld because it held a
+/// token. The MCP specification (2026-07-28) asks for codes of one's own to
+/// lie outside JSON-RPC's reserved range, -32768 to -32000.
+pub const CODE_TOKEN: i64 = -31001;
+/// The error code when a request was refused because the session is quarantined.
+pub const CODE_QUARANTINED: i64 = -31002;
+/// The error code when a message was withheld because it could not be fully screened.
+pub const CODE_UNSCREENED: i64 = -31003;
+
+/// The requests a quarantined session may still make: the ones a client needs
+/// to stay connected and to show the user which tools exist. None of them
+/// returns the contents of a file or a resource. Their answers are still scanned.
+const WHILE_QUARANTINED: [&str; 4] = ["initialize", "server/discover", "ping", "tools/list"];
+
+/// How many requests the proxy remembers while it waits for their answers.
+/// The memory is only for naming the tool in alerts and for holding back
+/// answers that arrive after a quarantine, so past this many the proxy stops
+/// remembering new ones; it does not stop scanning.
+const MAX_PENDING: usize = 65_536;
+
+/// The longest tool name, method name or request id shown in a log line, an
+/// alert or an error.
+const MAX_LABEL: usize = 128;
+
+const HOW_TO_RELEASE: &str = "A person, not the agent, releases it by running `honeyhook-mcp-proxy release` in a terminal outside this agent session.";
+
+/// What to answer when the decoding passes could not finish.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BudgetPolicy {
+    /// Fail open: let the message through, and raise an alert.
+    Allow,
+    /// Fail closed: withhold the message.
+    Deny,
+}
+
+/// What to do with a line from the client.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ClientAction {
+    /// Send it to the server unchanged.
+    Forward,
+    /// Do not send it; answer the client with this line.
+    Refuse(Vec<u8>),
+    /// Do not send it. Nothing can be answered.
+    Drop,
+}
+
+/// What to do with a line from the server.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ServerAction {
+    /// Send it to the client unchanged.
+    Relay,
+    /// Send the client this line in its place.
+    Replace(Vec<u8>),
+    /// Do not send it. Nothing can be answered.
+    Drop,
+    /// Do not send it; it was a request from the server, which gets this line
+    /// as its answer.
+    Answer(Vec<u8>),
+}
+
+/// A request the client sent and the server has not answered yet.
+struct Pending {
+    /// The method, safe to show.
+    method: String,
+    /// The tool, for `tools/call`, safe to show.
+    tool: Option<String>,
+    /// Whether the answer may pass while the session is quarantined.
+    while_quarantined: bool,
+}
+
+/// What kind of JSON-RPC message a line is.
+enum Message {
+    Response(Value),
+    Request(Value, String),
+    Notification(String),
+    /// The ids of the responses in a batch (protocol revision 2025-03-26 only).
+    Batch(Vec<Value>),
+    /// JSON, but not a JSON-RPC message.
+    Other,
+    NotJson,
+}
+
+impl Message {
+    fn of(parsed: Option<&Value>) -> Message {
+        match parsed {
+            None => Message::NotJson,
+            Some(Value::Array(items)) => Message::Batch(
+                items
+                    .iter()
+                    .filter(|item| item.get("method").is_none())
+                    .filter_map(|item| item.get("id").cloned())
+                    .collect(),
+            ),
+            Some(value) => {
+                let id = value.get("id").filter(|id| !id.is_null());
+                match (value.get("method").and_then(Value::as_str), id) {
+                    (Some(method), Some(id)) => Message::Request(id.clone(), method.to_string()),
+                    (Some(method), None) => Message::Notification(method.to_string()),
+                    (None, _) if value.get("result").is_some() || value.get("error").is_some() => {
+                        Message::Response(value.get("id").cloned().unwrap_or(Value::Null))
+                    }
+                    _ => Message::Other,
+                }
+            }
+        }
+    }
+
+    fn kind(&self) -> &'static str {
+        match self {
+            Message::Response(_) => "response",
+            Message::Request(..) => "request",
+            Message::Notification(_) => "notification",
+            Message::Batch(_) => "batch",
+            Message::Other | Message::NotJson => "not-json-rpc",
+        }
+    }
+}
+
+/// Where a server message came from, in words safe to show.
+struct Origin {
+    kind: &'static str,
+    method: String,
+    tool: Option<String>,
+    /// The JSON-RPC id, if the message has one.
+    reference: Option<String>,
+    /// Whether it may pass while the session is quarantined.
+    while_quarantined: bool,
+}
+
+impl Origin {
+    /// "the result of tool `x`", for a message to a person or an agent.
+    fn what(&self) -> String {
+        match (&self.tool, self.kind) {
+            (Some(tool), _) => format!("the result of tool `{tool}`"),
+            (None, "response") => format!("the result of `{}`", self.method),
+            (None, kind) => format!("a {kind} from the server (`{}`)", self.method),
+        }
+    }
+
+    /// The same, with the request id, for the log.
+    fn logged(&self) -> String {
+        match &self.reference {
+            Some(id) => format!("{} (id {id})", self.what()),
+            None => self.what(),
+        }
+    }
+}
+
+/// Why a message is being withheld.
+enum Withheld<'a> {
+    Token(&'a str),
+    Unscreened,
+    Quarantined,
+}
+
+/// Decides what happens to every line. Shared by the thread that reads the
+/// client and the thread that reads the server.
+pub struct Relay {
+    matcher: Matcher,
+    dry_run: bool,
+    on_budget: BudgetPolicy,
+    /// The quarantine. `None` in dry-run, where nothing is ever refused.
+    gate: Option<Gate>,
+    /// The session's name, for alerts and messages.
+    session: String,
+    /// The server program's name and the proxy's directory, for the quarantine record.
+    server: String,
+    directory: String,
+    pending: Mutex<HashMap<String, Pending>>,
+    pending_full: AtomicBool,
+    state_unreadable: AtomicBool,
+    alert_count: AtomicU64,
+    /// Takes one alert, a line of JSON. Returns `false` if it was dropped.
+    emit: Box<dyn Fn(String) -> bool + Send + Sync>,
+    /// Takes one line for the log. The line never holds a token or message content.
+    log: Box<dyn Fn(&str) + Send + Sync>,
+}
+
+impl Relay {
+    /// A relay that screens with `matcher`. `gate` is the session's
+    /// quarantine; without one (dry-run) nothing is withheld or refused.
+    pub fn new(matcher: Matcher, on_budget: BudgetPolicy, gate: Option<Gate>) -> Relay {
+        Relay {
+            matcher,
+            dry_run: gate.is_none(),
+            on_budget,
+            session: gate
+                .as_ref()
+                .map(|gate| gate.session().to_string())
+                .unwrap_or_default(),
+            gate,
+            server: String::new(),
+            directory: String::new(),
+            pending: Mutex::new(HashMap::new()),
+            pending_full: AtomicBool::new(false),
+            state_unreadable: AtomicBool::new(false),
+            alert_count: AtomicU64::new(0),
+            emit: Box::new(|_| true),
+            log: Box::new(|_| ()),
+        }
+    }
+
+    /// Names the session in alerts. Needed only in dry-run, where there is no
+    /// quarantine to take the name from.
+    pub fn session(mut self, session: &str) -> Relay {
+        self.session = session.to_string();
+        self
+    }
+
+    /// Says what the quarantine record should name as the server program and
+    /// the proxy's directory.
+    pub fn described(mut self, server: &str, directory: &str) -> Relay {
+        self.server = server.to_string();
+        self.directory = directory.to_string();
+        self
+    }
+
+    /// Where alerts go. Without this they go nowhere.
+    pub fn alerts(mut self, emit: impl Fn(String) -> bool + Send + Sync + 'static) -> Relay {
+        self.emit = Box::new(emit);
+        self
+    }
+
+    /// Where log lines go. Without this they go nowhere.
+    pub fn logs(mut self, log: impl Fn(&str) + Send + Sync + 'static) -> Relay {
+        self.log = Box::new(log);
+        self
+    }
+
+    /// Decides what happens to one line from the client.
+    pub fn on_client_line(&self, line: &[u8]) -> ClientAction {
+        let body = trim_line_end(line);
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return ClientAction::Forward;
+        }
+        let Ok(value) = serde_json::from_slice::<Value>(body) else {
+            // Not JSON: the server will say so. A quarantined session sends
+            // the server nothing the proxy cannot read.
+            if self.quarantined() {
+                (self.log)(
+                    "dropped a line from the client that is not JSON: the session is quarantined",
+                );
+                return ClientAction::Drop;
+            }
+            return ClientAction::Forward;
+        };
+        let items = match &value {
+            Value::Array(items) => items.iter().collect(),
+            single => vec![single],
+        };
+        let requests: Vec<(&Value, &Value, &str)> = items
+            .iter()
+            .filter_map(|item| {
+                let id = item.get("id").filter(|id| !id.is_null())?;
+                Some((*item, id, item.get("method")?.as_str()?))
+            })
+            .collect();
+        let refused = requests
+            .iter()
+            .any(|(_, _, method)| !WHILE_QUARANTINED.contains(method));
+        if refused && self.quarantined() {
+            let what = match requests.as_slice() {
+                [(_, _, method)] if !value.is_array() => {
+                    format!("a `{}` request", self.label(method))
+                }
+                _ => "a batch of requests".to_string(),
+            };
+            (self.log)(&format!(
+                "refused {what}: session `{}` is quarantined",
+                self.session
+            ));
+            // In a batch every request is refused, also those that would have
+            // passed alone: the batch is not sent in part.
+            let errors: Vec<Value> = requests
+                .iter()
+                .map(|(_, id, _)| self.error(id, &Withheld::Quarantined, None))
+                .collect();
+            return ClientAction::Refuse(line_of(errors, value.is_array()));
+        }
+        for (item, id, method) in requests {
+            let tool = (method == "tools/call")
+                .then(|| value_at(item, &["params", "name"]))
+                .flatten()
+                .map(|name| self.label(name));
+            self.remember(
+                id,
+                Pending {
+                    method: self.label(method),
+                    tool,
+                    while_quarantined: WHILE_QUARANTINED.contains(&method),
+                },
+            );
+        }
+        ClientAction::Forward
+    }
+
+    /// Decides what happens to one line from the server.
+    pub fn on_server_line(&self, line: &[u8]) -> ServerAction {
+        let body = trim_line_end(line);
+        if body.iter().all(u8::is_ascii_whitespace) {
+            return ServerAction::Relay;
+        }
+        let raw = self.matcher.scan(body);
+        let parsed = serde_json::from_slice::<Value>(body).ok();
+        let verdict = match &parsed {
+            Some(value) if !raw.is_deny() => match self.scan_as_read(body, value) {
+                Verdict::Allow => raw,
+                found => found,
+            },
+            _ => raw,
+        };
+        let message = Message::of(parsed.as_ref());
+        drop(parsed);
+        let origin = self.origin(&message);
+        let quarantined = self.quarantined();
+
+        let Some(finding) = Finding::from_verdict(&verdict) else {
+            return self.clean(message, &origin, quarantined);
+        };
+        match verdict {
+            Verdict::Deny(hit) => {
+                let found = format!("token {}, pass {}", hit.token_id(), hit.pass().name());
+                if self.dry_run {
+                    self.alert(finding, Outcome::DryRun, &origin, false);
+                    (self.log)(&format!(
+                        "dry-run, would have withheld {}: {found}",
+                        origin.logged()
+                    ));
+                    return ServerAction::Relay;
+                }
+                self.trip(&Reason {
+                    token_id: hit.token_id().to_string(),
+                    pass: hit.pass().name().to_string(),
+                    method: origin.method.clone(),
+                    tool: origin.tool.clone(),
+                    server: self.server.clone(),
+                    directory: self.directory.clone(),
+                });
+                self.alert(finding, Outcome::Denied, &origin, true);
+                let state = if quarantined {
+                    "was already quarantined"
+                } else {
+                    "is now quarantined"
+                };
+                (self.log)(&format!(
+                    "withheld {}: {found}; session `{}` {state}",
+                    origin.logged(),
+                    self.session
+                ));
+                // A session that was already quarantined is told only that:
+                // which of its requests reach a decoy is not for it to learn.
+                let why = if quarantined {
+                    Withheld::Quarantined
+                } else {
+                    Withheld::Token(hit.token_id())
+                };
+                self.withhold(message, &why, &origin)
+            }
+            // The decode budget ran out, or a verdict this build does not
+            // know: either way the message was not fully screened.
+            _ => match self.on_budget {
+                BudgetPolicy::Allow => {
+                    self.alert(finding, Outcome::Allowed, &origin, false);
+                    (self.log)(&format!(
+                        "decode budget exceeded, {} was not fully screened and was let through",
+                        origin.logged()
+                    ));
+                    self.clean(message, &origin, quarantined)
+                }
+                BudgetPolicy::Deny if self.dry_run => {
+                    self.alert(finding, Outcome::DryRun, &origin, false);
+                    (self.log)(&format!(
+                        "dry-run, would have withheld {}: decode budget exceeded, not fully screened",
+                        origin.logged()
+                    ));
+                    ServerAction::Relay
+                }
+                BudgetPolicy::Deny => {
+                    self.alert(finding, Outcome::Denied, &origin, false);
+                    (self.log)(&format!(
+                        "withheld {}: decode budget exceeded, not fully screened; the session is not quarantined for this",
+                        origin.logged()
+                    ));
+                    let why = if quarantined {
+                        Withheld::Quarantined
+                    } else {
+                        Withheld::Unscreened
+                    };
+                    self.withhold(message, &why, &origin)
+                }
+            },
+        }
+    }
+
+    /// A message in which nothing was found: it passes, unless the session is
+    /// quarantined and the message is not an answer to one of the few
+    /// requests a quarantined session may make.
+    fn clean(&self, message: Message, origin: &Origin, quarantined: bool) -> ServerAction {
+        if !quarantined || origin.while_quarantined {
+            return ServerAction::Relay;
+        }
+        (self.log)(&format!(
+            "withheld {}: session `{}` is quarantined",
+            origin.logged(),
+            self.session
+        ));
+        self.withhold(message, &Withheld::Quarantined, origin)
+    }
+
+    /// Scans the message as an agent would read it. See the module text.
+    fn scan_as_read(&self, body: &[u8], value: &Value) -> Verdict<'_> {
+        let mut text = Vec::new();
+        // Without a backslash no string differs from its bytes on the wire,
+        // which the first scan has covered.
+        collect(value, body.contains(&b'\\'), &mut text);
+        if text.is_empty() {
+            Verdict::Allow
+        } else {
+            self.matcher.scan(&text)
+        }
+    }
+
+    /// Looks up what a server message answers, and forgets the request.
+    fn origin(&self, message: &Message) -> Origin {
+        let mut origin = Origin {
+            kind: message.kind(),
+            method: "unknown".to_string(),
+            tool: None,
+            reference: None,
+            while_quarantined: false,
+        };
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        match message {
+            Message::Response(id) => {
+                origin.reference = self.reference(id);
+                if let Some(request) = pending.remove(&id.to_string()) {
+                    origin.method = request.method;
+                    origin.tool = request.tool;
+                    origin.while_quarantined = request.while_quarantined;
+                }
+            }
+            Message::Request(id, method) => {
+                origin.reference = self.reference(id);
+                origin.method = self.label(method);
+            }
+            Message::Notification(method) => origin.method = self.label(method),
+            Message::Batch(ids) => {
+                origin.method = "batch".to_string();
+                for id in ids {
+                    pending.remove(&id.to_string());
+                }
+            }
+            Message::Other | Message::NotJson => {}
+        }
+        origin
+    }
+
+    fn remember(&self, id: &Value, request: Pending) {
+        let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if pending.len() >= MAX_PENDING {
+            if !self.pending_full.swap(true, Ordering::Relaxed) {
+                (self.log)(&format!(
+                    "{MAX_PENDING} requests are waiting for an answer; alerts for the answers to further ones will not name the tool"
+                ));
+            }
+            return;
+        }
+        pending.insert(id.to_string(), request);
+    }
+
+    /// What takes the place of a withheld server message.
+    fn withhold(&self, message: Message, why: &Withheld<'_>, origin: &Origin) -> ServerAction {
+        match message {
+            Message::Response(id) => {
+                ServerAction::Replace(line_of(vec![self.error(&id, why, Some(origin))], false))
+            }
+            // Only servers of protocol revisions before 2026-07-28 send
+            // requests. The server is told its request went nowhere, so it
+            // does not wait for an answer.
+            Message::Request(id, _) => ServerAction::Answer(line_of(
+                vec![json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": {
+                        "code": match why {
+                            Withheld::Token(_) => CODE_TOKEN,
+                            Withheld::Unscreened => CODE_UNSCREENED,
+                            Withheld::Quarantined => CODE_QUARANTINED,
+                        },
+                        "message": "honeyhook did not pass this request on to the client.",
+                    },
+                })],
+                false,
+            )),
+            Message::Batch(ids) if !ids.is_empty() => ServerAction::Replace(line_of(
+                ids.iter()
+                    .map(|id| self.error(id, why, Some(origin)))
+                    .collect(),
+                true,
+            )),
+            _ => ServerAction::Drop,
+        }
+    }
+
+    /// The JSON-RPC error a client gets in place of a result. It never holds
+    /// the token or anything from the withheld message.
+    fn error(&self, id: &Value, why: &Withheld<'_>, origin: Option<&Origin>) -> Value {
+        let what = origin.map_or("the result".to_string(), Origin::what);
+        let session = &self.session;
+        let (code, reason, message) = match why {
+            Withheld::Token(token_id) => (
+                CODE_TOKEN,
+                "token",
+                format!(
+                    "honeyhook withheld {what}: it holds a string your organization has blocked (token id {token_id}). Session `{session}` is now quarantined: every further tool call through this proxy is refused. {HOW_TO_RELEASE}"
+                ),
+            ),
+            Withheld::Unscreened => (
+                CODE_UNSCREENED,
+                "not-fully-screened",
+                format!(
+                    "honeyhook withheld {what}: it could not be fully screened for strings your organization has blocked."
+                ),
+            ),
+            Withheld::Quarantined => (
+                CODE_QUARANTINED,
+                "quarantined",
+                format!(
+                    "honeyhook has quarantined session `{session}` because an earlier result held a string your organization has blocked. This request is refused, and so is every further tool call through this proxy. {HOW_TO_RELEASE}"
+                ),
+            ),
+        };
+        let mut data = json!({ "reason": reason, "session": session });
+        if let Withheld::Token(token_id) = why {
+            data["token_id"] = json!(token_id);
+        }
+        json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message, "data": { "honeyhook": data } },
+        })
+    }
+
+    /// Whether the session is quarantined. Never in dry-run.
+    fn quarantined(&self) -> bool {
+        let Some(gate) = &self.gate else {
+            return false;
+        };
+        match gate.quarantined() {
+            Ok(quarantined) => {
+                self.state_unreadable.store(false, Ordering::Relaxed);
+                quarantined
+            }
+            Err(error) => {
+                if !self.state_unreadable.swap(true, Ordering::Relaxed) {
+                    (self.log)(&format!(
+                        "the quarantine record cannot be read, so the session is treated as quarantined: {error}"
+                    ));
+                }
+                true
+            }
+        }
+    }
+
+    fn trip(&self, reason: &Reason) {
+        let Some(gate) = &self.gate else {
+            return;
+        };
+        if let Err(error) = gate.trip(reason) {
+            (self.log)(&format!(
+                "the quarantine could not be recorded and will not outlast this process: {error}"
+            ));
+        }
+    }
+
+    /// Queues an alert. The event is the core's, with the proxy's own fields
+    /// added under `unmapped`: the tool, the method, the kind of message, the
+    /// session, and whether this event quarantined it.
+    fn alert(&self, finding: Finding<'_>, outcome: Outcome, origin: &Origin, quarantines: bool) {
+        let time_ms = now_ms();
+        let count = self.alert_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let event = Alert {
+            time_ms,
+            uid: &format!("mcp-proxy-{time_ms}-{count}"),
+            enforcement_point: "mcp-proxy",
+            request_reference: origin.reference.as_deref(),
+            finding,
+            outcome,
+        }
+        .to_ocsf();
+        let event = match serde_json::from_str::<Value>(&event) {
+            Ok(mut value) => {
+                let unmapped = &mut value["unmapped"];
+                unmapped["mcp_method"] = json!(origin.method);
+                unmapped["mcp_message"] = json!(origin.kind);
+                unmapped["session"] = json!(self.session);
+                unmapped["quarantined"] = json!(quarantines);
+                if let Some(tool) = &origin.tool {
+                    unmapped["tool_name"] = json!(tool);
+                }
+                value.to_string()
+            }
+            Err(_) => event,
+        };
+        if !(self.emit)(event) {
+            (self.log)("alert dropped: the alert queue is full or the alert writer has stopped");
+        }
+    }
+
+    /// A JSON-RPC id as text, if it is safe to show.
+    fn reference(&self, id: &Value) -> Option<String> {
+        let text = match id {
+            Value::String(text) => text.clone(),
+            Value::Number(number) => number.to_string(),
+            _ => return None,
+        };
+        Some(self.label(&text))
+    }
+
+    /// A name that came off the wire (a tool, a method, a request id), made
+    /// safe to show in a log line, an alert or an error: nothing long, no
+    /// control characters, and nothing in which the matcher finds a token.
+    fn label(&self, name: &str) -> String {
+        if name.len() > MAX_LABEL || self.matcher.scan(name.as_bytes()) != Verdict::Allow {
+            return "(withheld)".to_string();
+        }
+        name.chars()
+            .map(|c| if c.is_control() || c == '`' { '?' } else { c })
+            .collect()
+    }
+}
+
+/// Gathers the text an agent would read from a message: with `strings`, every
+/// string in it; and always, for each array with two or more items that have
+/// text, that text joined end to end. Pieces are separated by a newline.
+fn collect(value: &Value, strings: bool, text: &mut Vec<u8>) {
+    match value {
+        Value::String(string) if strings => {
+            text.extend_from_slice(string.as_bytes());
+            text.push(b'\n');
+        }
+        Value::Array(items) => {
+            let pieces: Vec<&str> = items.iter().filter_map(text_of).collect();
+            if pieces.len() >= 2 {
+                for piece in pieces {
+                    text.extend_from_slice(piece.as_bytes());
+                }
+                text.push(b'\n');
+            }
+            for item in items {
+                collect(item, strings, text);
+            }
+        }
+        Value::Object(members) => {
+            for (name, member) in members {
+                if strings {
+                    text.extend_from_slice(name.as_bytes());
+                    text.push(b'\n');
+                }
+                collect(member, strings, text);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The text of one item in a list: a text content item (`text`), an embedded
+/// resource (`resource.text`), or a prompt message (`content.text`).
+fn text_of(item: &Value) -> Option<&str> {
+    [
+        item.get("text"),
+        value_at_raw(item, &["resource", "text"]),
+        value_at_raw(item, &["content", "text"]),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(Value::as_str)
+}
+
+fn value_at_raw<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |value, name| value.get(name))
+}
+
+fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
+    value_at_raw(value, path)?.as_str()
+}
+
+/// One line of JSON: the single value, or all of them as a batch.
+fn line_of(mut values: Vec<Value>, batch: bool) -> Vec<u8> {
+    let value = if batch || values.len() != 1 {
+        Value::Array(values)
+    } else {
+        values.remove(0)
+    };
+    let mut line = value.to_string().into_bytes();
+    line.push(b'\n');
+    line
+}
+
+/// The line without its line ending.
+fn trim_line_end(line: &[u8]) -> &[u8] {
+    let line = line.strip_suffix(b"\n").unwrap_or(line);
+    line.strip_suffix(b"\r").unwrap_or(line)
+}

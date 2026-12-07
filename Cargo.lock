@@ -463,6 +463,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "honeyhook-mcp-proxy"
+version = "0.1.0"
+dependencies = [
+ "honeyhook-alert",
+ "honeyhook-core",
+ "serde_json",
+]
+
+[[package]]
 name = "honeyhook-server"
 version = "0.1.0"
 dependencies = [

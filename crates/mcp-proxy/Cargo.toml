@@ -1,0 +1,22 @@
+[package]
+name = "honeyhook-mcp-proxy"
+description = "MCP proxy that withholds tool results holding a honeytoken and quarantines the session."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "honeyhook-mcp-proxy"
+path = "src/main.rs"
+
+[dependencies]
+honeyhook-core.workspace = true
+honeyhook-alert.workspace = true
+# To read JSON-RPC messages and to write the quarantine record. Already used by the core.
+serde_json = "1"
+
+[lints]
+workspace = true
