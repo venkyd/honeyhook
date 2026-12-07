@@ -207,6 +207,10 @@ honeyhook-server --manifest-key signing.pub hashed.json       # reads hashed.jso
 - `verify` exits 1 if anything has drifted: a token edited out, a file deleted, a retired token still planted, an active token with no placement.
 - Planting is manual in this version: copy each token from the manifest to its location.
 
+## Open spec (draft)
+
+[docs/spec](docs/spec/README.md) describes the manifest format (plaintext, hashed, signed) and the verdict protocol (what each enforcement point answers, and the alert it raises), with test vectors, so that other tools can interoperate. It is a first draft and may change before 1.0.
+
 ## Benchmark
 
 [`bench/`](bench/README.md) holds a public evasion benchmark: a corpus generated from a seed, and a harness that scores any detector on it. The current results, for upstream and for honeyhook in both modes, are in [`bench/results/latest/SCOREBOARD.md`](bench/results/latest/SCOREBOARD.md). It reports what honeyhook misses as well as what it catches.

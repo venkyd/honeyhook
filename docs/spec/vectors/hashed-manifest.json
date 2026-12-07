@@ -1,0 +1,28 @@
+{
+  "hashed": {
+    "algorithm": "hmac-sha256",
+    "salt": "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "tag_bits": 20
+  },
+  "tokens": [
+    {
+      "created": "2026-12-07",
+      "expires": "2027-12-07",
+      "hash": "7b70ef9a9fec2fb7a02690321f67c67e6debcdc643928899df8e402f5cf15eea",
+      "id": "vector-1",
+      "length": 43,
+      "state": "active",
+      "tag": 291059,
+      "tenant": "payments"
+    },
+    {
+      "hash": "1be3df433bef5a533c5cc0a94a920869e610b624a1d18e4faf861a75d47e4b34",
+      "id": "vector-2",
+      "length": 30,
+      "state": "active",
+      "tag": 23886,
+      "tenant": "default"
+    }
+  ],
+  "version": 1
+}

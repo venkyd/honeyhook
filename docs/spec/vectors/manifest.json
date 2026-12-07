@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "tokens": [
+    {
+      "id": "vector-1",
+      "tenant": "payments",
+      "state": "active",
+      "created": "2026-12-07",
+      "expires": "2027-12-07",
+      "token": "hk_spec_vector_token_0001_not_a_real_secret"
+    },
+    {
+      "id": "vector-2",
+      "token": "sk_live_spec_vector_token_0002"
+    }
+  ]
+}

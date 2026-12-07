@@ -808,6 +808,18 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 9 (draft open spec)**
+
+- Two documents in `docs/spec`: the manifest format (plaintext, hashed, signature file, keys) and the verdict protocol (verdicts, replies on each transport, reserved reference ids, MCP error codes, the OCSF alert). Marked draft 1, not stable.
+
+- They describe what 0.2 does; nothing was changed in the code to suit them.
+
+- Test vectors are in `docs/spec/vectors`, and a core test fails if the code stops producing them. The hashed vector was also recomputed from the document's text in Python.
+
+- Left out for now: the placement file, token generation, and a textual definition of the decoding passes (the benchmark stands in).
+
+- Open: no outside implementer has read the draft.
+
 **Working defaults taken, milestone 8 (equivalence and demo)**
 
 - Equivalence is checked request by request, not only by comparing totals: `bench/equivalence.py` sends the whole corpus to the Python package and to the Rust server, in exact mode and with all passes, and fails on any differing answer. The result is committed as `bench/results/latest/EQUIVALENCE.md` and CI checks it is current.
