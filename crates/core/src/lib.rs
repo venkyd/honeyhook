@@ -29,11 +29,13 @@
 //! ```
 
 mod decode;
+pub mod generate;
 pub mod matcher;
 pub mod registry;
 pub mod token;
 pub mod verdict;
 
+pub use generate::{GenerateError, generate};
 pub use matcher::{Limits, Matcher, MatcherError, Passes};
 pub use registry::{Date, Entry, ManifestError, Registry, State, Warning};
 pub use token::{Token, TokenError};

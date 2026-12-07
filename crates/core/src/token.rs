@@ -54,6 +54,13 @@ impl Token {
         self.0.as_bytes()
     }
 
+    /// Whether the token appears byte for byte in `content`. For checking one
+    /// token against one file; to search a body for many tokens at once, use
+    /// a [`Matcher`](crate::Matcher).
+    pub fn occurs_in(&self, content: &[u8]) -> bool {
+        memchr::memmem::find(content, self.as_bytes()).is_some()
+    }
+
     /// Whether the token is shorter than [`RECOMMENDED_MIN_LEN`].
     pub fn is_short(&self) -> bool {
         self.0.len() < RECOMMENDED_MIN_LEN
@@ -183,6 +190,14 @@ mod tests {
         let error = Token::new("s3cr3t decoy").unwrap_err();
         let shown = format!("{error} {error:?}");
         assert!(!shown.contains("s3cr3t"));
+    }
+
+    #[test]
+    fn finds_itself_in_content() {
+        let token = Token::new("s3cr3t-decoy-value").unwrap();
+        assert!(token.occurs_in(b"KEY=s3cr3t-decoy-value\n"));
+        assert!(!token.occurs_in(b"KEY=s3cr3t-decoy-valu"));
+        assert!(!token.occurs_in(b""));
     }
 
     #[test]

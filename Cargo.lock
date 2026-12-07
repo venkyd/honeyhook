@@ -109,7 +109,9 @@ dependencies = [
 name = "honeyhook-cli"
 version = "0.0.0"
 dependencies = [
+ "getrandom",
  "honeyhook-core",
+ "serde_json",
 ]
 
 [[package]]

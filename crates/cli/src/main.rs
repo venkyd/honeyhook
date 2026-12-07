@@ -1,8 +1,492 @@
-//! honeyhook command-line tool. `generate` and `verify` arrive in milestone 7 of the v0.1 plan.
+// Copyright 2026 The honeyhook authors
+// SPDX-License-Identifier: Apache-2.0
 
+//! The honeyhook command-line tool: `generate` makes tokens, `verify` checks
+//! they are still where they were planted.
+//!
+//! Two files are involved. The registry manifest holds the tokens and is what
+//! an enforcement point loads. The placement file says where each token was
+//! planted; it is a map of every tripwire, so keep it somewhere agents cannot
+//! read, and never give it to a server.
+//!
+//! Nothing here prints a token. Output names tokens by id only, so the tool is
+//! safe to run inside an agent session that is itself being screened.
+
+use std::collections::HashSet;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use honeyhook_core::{Date, Registry, State, generate};
+use serde_json::{Map, Value, json};
+
+const USAGE: &str = "usage:
+  honeyhook generate --manifest <file> [options]
+  honeyhook verify   --manifest <file> --placements <file>
+
+generate: make new tokens and add them to the manifest (created if absent).
+  --manifest <file>       the registry manifest to create or add to
+  --placements <file>     the placement file to create or add to; needed with --place
+  --place <path>          where a token will be planted; repeat for more. One token is
+                          made per --place. A relative path is relative to the
+                          placement file.
+  --count <n>             how many tokens to make when no --place is given (default 1)
+  --tenant <name>         tenant the tokens belong to (default: default)
+  --id-prefix <text>      ids are <text>-001, <text>-002, ... (default: decoy)
+  --token-prefix <text>   start each token with this, to look like a real key
+  --length <n>            random characters per token, 16 or more (default 32)
+  --expires <YYYY-MM-DD>  expiry date to record
+
+verify: check that each placed token is still in its file.
+  Exits 0 when everything matches, 1 when something has drifted.
+
+Neither command ever prints a token. generate writes them to the manifest only;
+plant each one at its location yourself, then run verify.";
+
+const DEFAULT_LENGTH: usize = 32;
+/// The one placement surface verified in this version.
+const SURFACE_FILE: &str = "file";
 
 fn main() -> ExitCode {
-    eprintln!("honeyhook: not implemented yet (v0.1 milestone 7)");
-    ExitCode::FAILURE
+    let mut out = String::new();
+    let result = run(std::env::args().skip(1).collect(), &mut out);
+    print!("{out}");
+    match result {
+        Ok(code) => ExitCode::from(code),
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::from(2)
+        }
+    }
 }
+
+/// Runs one command, writing its report to `out`. Returns the exit code, or a
+/// message for a usage or input error.
+fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
+    let mut args = args.into_iter();
+    match args.next().as_deref() {
+        Some("generate") => generate_command(Options::parse(args)?, out).map(|()| 0),
+        Some("verify") => verify_command(Options::parse(args)?, out).map(u8::from),
+        _ => Err(USAGE.to_string()),
+    }
+}
+
+/// The options of either command.
+#[derive(Default)]
+struct Options {
+    manifest: Option<PathBuf>,
+    placements: Option<PathBuf>,
+    places: Vec<String>,
+    count: Option<usize>,
+    tenant: Option<String>,
+    id_prefix: Option<String>,
+    token_prefix: Option<String>,
+    length: Option<usize>,
+    expires: Option<String>,
+}
+
+impl Options {
+    fn parse(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
+        let mut options = Options::default();
+        while let Some(arg) = args.next() {
+            let (name, inline) = match arg.split_once('=') {
+                Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
+                _ => (arg.as_str(), None),
+            };
+            let mut value = || {
+                inline
+                    .clone()
+                    .or_else(|| args.next())
+                    .ok_or(format!("{name} needs a value"))
+            };
+            let number = |text: String| {
+                text.parse::<usize>()
+                    .map_err(|_| format!("{name} needs a whole number"))
+            };
+            match name {
+                "--manifest" => options.manifest = Some(value()?.into()),
+                "--placements" => options.placements = Some(value()?.into()),
+                "--place" => options.places.push(value()?),
+                "--count" => options.count = Some(number(value()?)?),
+                "--tenant" => options.tenant = Some(value()?),
+                "--id-prefix" => options.id_prefix = Some(value()?),
+                "--token-prefix" => options.token_prefix = Some(value()?),
+                "--length" => options.length = Some(number(value()?)?),
+                "--expires" => options.expires = Some(value()?),
+                _ => return Err(USAGE.to_string()),
+            }
+        }
+        Ok(options)
+    }
+}
+
+// generate
+
+fn generate_command(options: Options, out: &mut String) -> Result<(), String> {
+    let manifest_path = options.manifest.ok_or("generate needs --manifest <file>")?;
+    let count = match (options.places.len(), options.count) {
+        (0, count) => count.unwrap_or(1),
+        (places, None) => places,
+        (places, Some(count)) if places == count => count,
+        _ => {
+            return Err(
+                "--count and the number of --place options disagree; give one or the other".into(),
+            );
+        }
+    };
+    if count == 0 {
+        return Err("--count must be 1 or more".into());
+    }
+    if !options.places.is_empty() && options.placements.is_none() {
+        return Err("--place needs --placements <file> to record the locations in".into());
+    }
+    let tenant = options.tenant.as_deref().unwrap_or("default");
+    let id_prefix = options.id_prefix.as_deref().unwrap_or("decoy");
+    let token_prefix = options.token_prefix.as_deref().unwrap_or("");
+    let length = options.length.unwrap_or(DEFAULT_LENGTH);
+    let created = today();
+    if let Some(expires) = &options.expires {
+        let expires = Date::parse(expires).ok_or("--expires must be a date written YYYY-MM-DD")?;
+        if Some(expires) < Date::parse(&created) {
+            return Err("--expires is in the past".into());
+        }
+    }
+
+    // The manifest as it stands, checked by the same code a server loads it with.
+    let (mut manifest, mut ids) = match read_optional(&manifest_path)? {
+        Some(bytes) => {
+            let registry = Registry::from_manifest(&bytes)
+                .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            let ids: HashSet<String> = registry
+                .entries()
+                .iter()
+                .map(|e| e.id().to_string())
+                .collect();
+            let value = serde_json::from_slice(&bytes).map_err(|_| "manifest is not JSON")?;
+            (value, ids)
+        }
+        None => (json!({"version": 1, "tokens": []}), HashSet::new()),
+    };
+
+    let mut failed = None;
+    let mut fill = |buffer: &mut [u8]| {
+        if let Err(error) = getrandom::fill(buffer) {
+            failed = Some(error);
+        }
+    };
+    let mut new_ids = Vec::new();
+    let mut number = 0;
+    for _ in 0..count {
+        let id = loop {
+            number += 1;
+            let id = format!("{id_prefix}-{number:03}");
+            if ids.insert(id.clone()) {
+                break id;
+            }
+        };
+        let token = generate(token_prefix, length, &mut fill).map_err(|e| e.to_string())?;
+        let mut entry = Map::new();
+        entry.insert("id".into(), json!(id));
+        entry.insert("tenant".into(), json!(tenant));
+        entry.insert("state".into(), json!("active"));
+        entry.insert("created".into(), json!(created));
+        if let Some(expires) = &options.expires {
+            entry.insert("expires".into(), json!(expires));
+        }
+        entry.insert("token".into(), json!(token.as_str()));
+        manifest["tokens"]
+            .as_array_mut()
+            .ok_or("manifest has no tokens array")?
+            .push(Value::Object(entry));
+        new_ids.push(id);
+    }
+    if let Some(error) = failed {
+        return Err(format!(
+            "the operating system's random source failed: {error}"
+        ));
+    }
+
+    // Nothing is written unless the result loads.
+    let bytes = pretty(&manifest);
+    Registry::from_manifest(bytes.as_bytes())
+        .map_err(|e| format!("the new manifest would not load: {e}"))?;
+
+    let mut placements = None;
+    if let Some(path) = &options.placements {
+        let mut file = match read_optional(path)? {
+            Some(bytes) => {
+                parse_placements(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+                serde_json::from_slice(&bytes).map_err(|_| "placement file is not JSON")?
+            }
+            None => json!({"version": 1, "placements": []}),
+        };
+        for (id, location) in new_ids.iter().zip(&options.places) {
+            file["placements"]
+                .as_array_mut()
+                .ok_or("placement file has no placements array")?
+                .push(json!({"id": id, "surface": SURFACE_FILE, "location": location}));
+        }
+        placements = Some((path, pretty(&file)));
+    }
+
+    write_private(&manifest_path, bytes.as_bytes())?;
+    if let Some((path, bytes)) = &placements {
+        write_private(path, bytes.as_bytes())?;
+    }
+
+    for (index, id) in new_ids.iter().enumerate() {
+        match options.places.get(index) {
+            Some(location) => writeln!(out, "created  {id}  to plant at {location}"),
+            None => writeln!(out, "created  {id}"),
+        }
+        .ok();
+    }
+    writeln!(
+        out,
+        "{count} token{} added to {} (tenant {tenant}).",
+        if count == 1 { "" } else { "s" },
+        manifest_path.display()
+    )
+    .ok();
+    writeln!(
+        out,
+        "The tokens are in that file and nowhere else; this command does not print them."
+    )
+    .ok();
+    if let Some((path, _)) = placements {
+        writeln!(
+            out,
+            "Plant each token at its location, then run: honeyhook verify --manifest {} --placements {}",
+            manifest_path.display(),
+            path.display()
+        )
+        .ok();
+    }
+    Ok(())
+}
+
+// verify
+
+/// One line of the placement file.
+struct Placement {
+    id: String,
+    surface: String,
+    location: String,
+}
+
+/// Reads a version 1 placement file. Like the manifest reader, it refuses
+/// unknown fields and never echoes input.
+fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
+    let value: Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("not valid JSON at line {}, column {}", e.line(), e.column()))?;
+    let top = value.as_object().ok_or("must be a JSON object")?;
+    if top
+        .keys()
+        .any(|key| key != "version" && key != "placements")
+    {
+        return Err("has an unknown field; the fields are: version, placements".into());
+    }
+    if top.get("version").and_then(Value::as_u64) != Some(1) {
+        return Err("version must be 1".into());
+    }
+    let list = top
+        .get("placements")
+        .and_then(Value::as_array)
+        .ok_or("placements must be an array")?;
+    let mut placements = Vec::new();
+    for (index, item) in list.iter().enumerate() {
+        let at = format!("placements[{index}]");
+        let object = item
+            .as_object()
+            .ok_or(format!("{at}: must be a JSON object"))?;
+        if object
+            .keys()
+            .any(|key| !["id", "surface", "location"].contains(&key.as_str()))
+        {
+            return Err(format!(
+                "{at}: has an unknown field; the fields are: id, surface, location"
+            ));
+        }
+        let field = |name: &str| {
+            object
+                .get(name)
+                .and_then(Value::as_str)
+                .filter(|text| !text.is_empty())
+                .map(str::to_string)
+                .ok_or(format!(
+                    "{at}: `{name}` is required and must be a non-empty string"
+                ))
+        };
+        placements.push(Placement {
+            id: field("id")?,
+            surface: field("surface")?,
+            location: field("location")?,
+        });
+    }
+    Ok(placements)
+}
+
+/// Returns whether anything has drifted.
+fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
+    let manifest_path = options.manifest.ok_or("verify needs --manifest <file>")?;
+    let placements_path = options
+        .placements
+        .ok_or("verify needs --placements <file>")?;
+    let read = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
+    let registry = Registry::from_manifest(&read(&manifest_path)?)
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let placements = parse_placements(&read(&placements_path)?)
+        .map_err(|e| format!("{}: {e}", placements_path.display()))?;
+    let base = placements_path.parent().unwrap_or(Path::new("."));
+
+    let (mut ok, mut drifted, mut skipped) = (0, 0, 0);
+    let mut placed: HashSet<&str> = HashSet::new();
+    let mut line = |status: &str, id: &str, location: &str, note: &str| {
+        let note = if note.is_empty() {
+            String::new()
+        } else {
+            format!("  ({note})")
+        };
+        writeln!(out, "{status:<9} {id}  {location}{note}").ok();
+    };
+    for placement in &placements {
+        let (id, location) = (placement.id.as_str(), placement.location.as_str());
+        let Some(entry) = registry.get(id) else {
+            drifted += 1;
+            line(
+                "UNKNOWN",
+                id,
+                location,
+                "the manifest has no token with this id",
+            );
+            continue;
+        };
+        placed.insert(entry.id());
+        if placement.surface != SURFACE_FILE {
+            skipped += 1;
+            line(
+                "SKIPPED",
+                id,
+                location,
+                "only the `file` surface is checked in this version",
+            );
+            continue;
+        }
+        let present = match std::fs::read(base.join(location)) {
+            Ok(content) => Ok(entry.token().occurs_in(&content)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                Err("the file does not exist")
+            }
+            Err(_) => {
+                drifted += 1;
+                line("UNREADABLE", id, location, "the file could not be read");
+                continue;
+            }
+        };
+        let (status, note) = match (entry.state(), present) {
+            (State::Active, Ok(true)) => ("ok", ""),
+            (State::Active, Ok(false)) => {
+                ("ABSENT", "the file is there but the token is not in it")
+            }
+            (State::Active, Err(why)) => ("MISSING", why),
+            (State::Retired, Ok(true)) => ("RETIRED", "a retired token is still planted here"),
+            (State::Retired, _) => ("ok", "retired and removed"),
+        };
+        if status == "ok" {
+            ok += 1;
+        } else {
+            drifted += 1;
+        }
+        line(status, id, location, note);
+    }
+    for entry in registry.entries() {
+        if entry.state() == State::Active && !placed.contains(entry.id()) {
+            drifted += 1;
+            line(
+                "UNPLACED",
+                entry.id(),
+                "-",
+                "an active token with no placement recorded",
+            );
+        }
+    }
+    writeln!(out, "{ok} ok, {drifted} drifted, {skipped} skipped.").ok();
+    Ok(drifted > 0)
+}
+
+// Files and dates.
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("{}: {error}", path.display())),
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    let mut text = serde_json::to_string_pretty(value).expect("JSON values always serialise");
+    text.push('\n');
+    text
+}
+
+/// Writes a file readable by its owner only, replacing it in one step so a
+/// half-written manifest is never left behind.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let error = |e: std::io::Error| format!("{}: {e}", path.display());
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&temporary).map_err(error)?;
+    #[cfg(unix)]
+    {
+        // `mode` only applies when the file is created; a leftover temporary
+        // file would keep whatever permissions it had.
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))
+            .map_err(error)?;
+    }
+    std::io::Write::write_all(&mut file, bytes).map_err(error)?;
+    file.sync_all().map_err(error)?;
+    drop(file);
+    std::fs::rename(&temporary, path).map_err(error)
+}
+
+/// Today's date in UTC, written YYYY-MM-DD.
+fn today() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    civil_date((seconds / 86_400) as i64)
+}
+
+/// The calendar date `days` after 1 January 1970.
+fn civil_date(days: i64) -> String {
+    // Days-to-civil conversion over 400-year eras that start on 1 March.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let day_of_era = z.rem_euclid(146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_index = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
+    let month = if month_index < 10 {
+        month_index + 3
+    } else {
+        month_index - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[cfg(test)]
+mod tests;

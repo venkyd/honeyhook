@@ -138,6 +138,10 @@ The core has no network code, no async runtime and no file watching, so it embed
 
 - Supports a fixed-length mode. Fixed length is what makes a hashed registry possible.
 
+- As built: the random part is letters and digits only, drawn without bias, 32 characters by default. An optional prefix makes a token look like the key that belongs where it is planted; the prefix does not count towards the entropy floor. The JWT-like and hostname-safe shapes are not built yet.
+
+- The core has no randomness of its own. The caller passes in a random source, and the CLI passes the operating system's.
+
 - Entropy floor: generated tokens carry at least 16 random characters (about 95 bits). Upstream's 8-character minimum is accepted on import for compatibility, with a warning. At 100,000 tokens and a 64 MB body, 8-character tokens give roughly one false hit per 1,000 requests on random printable data, and more with case folding or base64-heavy bodies.
 
 **Registry**
@@ -314,6 +318,8 @@ Two files, joined by token id, because a list of placements is a map of every tr
 - Registry manifest: what enforcement points load. Each entry holds a token id, a tenant, a state, created and expiry dates, and either the token or its keyed hash. No placements. In hashed mode it is safe to keep in git.
 
 - Placement file: what the CLI and planters use. Each entry holds a token id and its placement (surface and location). It is kept in a restricted store, never in a repository agents can read, and never shipped to a server.
+
+As built in v0.1, both files are JSON with a `version` field and are written readable by their owner only. A placement entry is `{"id", "surface", "location"}`; only the `file` surface is verified so far, and a relative location is relative to the placement file. Planting is manual until the planters arrive in v0.3.
 
 The registry manifest is signed, and the server refuses an unsigned or altered one. Still to decide: the signature scheme, where the verification key lives, and how the hash key reaches the servers (see Decisions needed).
 

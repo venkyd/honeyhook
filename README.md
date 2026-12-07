@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. The core crate and the hook server work (v0.1 milestones 1 to 6). The CLI is still a stub, and nothing has been benchmarked.
+**Status:** pre-release. The core crate, the hook server and the CLI work (v0.1 milestones 1 to 7). Nothing has been benchmarked yet.
 
 The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
@@ -34,6 +34,23 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 | `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
 
 A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
+
+## CLI
+
+`honeyhook generate` makes tokens and `honeyhook verify` checks they are still where they were planted.
+
+```sh
+honeyhook generate --manifest manifest.json --placements placements.json \
+    --place app/.env --place deploy/secrets.yml --token-prefix sk_live_
+# plant each token at its location, then:
+honeyhook verify --manifest manifest.json --placements placements.json
+```
+
+- The **manifest** holds the tokens. It is what the server loads with `--manifest`.
+- The **placement file** says where each token is planted. It is a map of every tripwire: keep it where agents cannot read it, and never give it to a server.
+- Neither command prints a token, so both are safe to run inside an agent session that is itself being screened. Both files are written readable by their owner only.
+- `verify` exits 1 if anything has drifted: a token edited out, a file deleted, a retired token still planted, an active token with no placement.
+- Planting is manual in this version: copy each token from the manifest to its location.
 
 ## Build
 
