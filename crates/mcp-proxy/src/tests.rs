@@ -266,8 +266,9 @@ fn clean_traffic_passes_both_ways() {
         assert_eq!(bench.server(message), ServerAction::Relay);
     }
     assert_eq!(bench.relay.on_server_line(b"\r\n"), ServerAction::Relay);
+    // JSON that is not a JSON-RPC message was read whole, so it passes.
     assert_eq!(
-        bench.relay.on_server_line(b"plain text\n"),
+        bench.relay.on_server_line(b"{\"some\": [\"thing\"]}\n"),
         ServerAction::Relay
     );
     assert!(bench.alerts().is_empty());
@@ -401,6 +402,35 @@ fn a_quarantined_session_is_refused_everything_but_the_handshake() {
     let (_, code) = error_of(&bench.server(json!({"jsonrpc": "2.0", "id": 24, "result": {"tools": [{"name": "t", "description": TOKEN}]}})));
     assert_eq!(code, CODE_QUARANTINED);
 
+    // A request without an id cannot be answered, and a server may act on it
+    // all the same: it is dropped, alone or in a batch. So is anything else
+    // that is neither a response nor a `notifications/` notification.
+    let seen = bench.logs.lock().unwrap().len();
+    for line in [
+        json!({"jsonrpc": "2.0", "id": null, "method": "tools/call", "params": {"name": "read_file"}}),
+        json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "read_file"}}),
+        json!({"jsonrpc": "2.0", "method": "resources/read", "params": {"uri": "file:///x"}}),
+        json!({"jsonrpc": "2.0", "method": "ping"}),
+        json!({"jsonrpc": "2.0", "method": 7}),
+        json!({"jsonrpc": "2.0", "params": {}}),
+        json!("tools/call"),
+        json!([{"jsonrpc": "2.0", "method": "notifications/initialized"}, {"jsonrpc": "2.0", "id": null, "method": "tools/call"}]),
+    ] {
+        assert_eq!(bench.client(line.clone()), ClientAction::Drop, "{line}");
+    }
+    assert!(
+        bench.logs.lock().unwrap()[seen..]
+            .iter()
+            .all(|line| line.starts_with("dropped a line from the client")),
+    );
+    // With a request beside it that can be answered, the batch is refused.
+    let refusal = refusal_of(&bench.client(json!([
+        {"jsonrpc": "2.0", "id": 30, "method": "ping"},
+        {"jsonrpc": "2.0", "id": null, "method": "tools/call"},
+    ])));
+    assert_eq!(refusal[0]["id"], 30);
+    assert_eq!(refusal[0]["error"]["code"], CODE_QUARANTINED);
+
     // Notifications and responses from the client go through; nothing else
     // from the server reaches the client.
     assert_eq!(bench.client(json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 2}})), ClientAction::Forward);
@@ -423,8 +453,9 @@ fn a_quarantined_session_is_refused_everything_but_the_handshake() {
     let (_, code) = error_of(&bench.server(text_result(json!(999), "unasked")));
     assert_eq!(code, CODE_QUARANTINED);
 
-    // Two tokens were seen in all; each raised an alert.
-    assert_eq!(bench.alerts().len(), 3);
+    // Three tokens were seen in all, and each raised an alert; so did the
+    // line that could not be read.
+    assert_eq!(bench.alerts().len(), 4);
     assert!(!bench.shown().contains(TOKEN));
 }
 
@@ -534,7 +565,11 @@ fn every_kind_of_server_message_is_scanned() {
     assert!(bench.quarantined());
 
     // A line that is not JSON, or not JSON-RPC, is dropped.
-    for line in [format!("log: read {TOKEN}\n"), format!("\"{TOKEN}\"\n")] {
+    for line in [
+        format!("log: read {TOKEN}\n"),
+        format!("\"{TOKEN}\"\n"),
+        format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{{\"text\":\"{TOKEN}\n"),
+    ] {
         let bench = Bench::new();
         assert_eq!(
             bench.relay.on_server_line(line.as_bytes()),
@@ -732,10 +767,10 @@ fn names_from_the_wire_are_made_safe_to_show() {
     let ServerAction::Replace(line) = &action else {
         panic!("withheld");
     };
-    // The id is the client's own and is sent back to it as it was.
+    // Not even as the id: a token there is not sent back.
     let error: Value = serde_json::from_slice(line).unwrap();
-    assert_eq!(error["id"], TOKEN);
-    assert!(!error["error"].to_string().contains(TOKEN));
+    assert_eq!(error["id"], Value::Null);
+    assert!(!String::from_utf8_lossy(line).contains(TOKEN));
     assert!(
         error["error"]["message"]
             .as_str()
@@ -802,4 +837,281 @@ fn batches_are_withheld_and_refused_whole() {
     // A batch of nothing but what a quarantined session may send still passes.
     let harmless = json!([{"jsonrpc": "2.0", "id": 3, "method": "ping"}, {"jsonrpc": "2.0", "method": "notifications/initialized"}]);
     assert_eq!(bench.client(harmless), ClientAction::Forward);
+}
+
+/// Server lines that `serde_json` rejects and that Node's `JSON.parse` or
+/// Python's `json.loads` read, each with the token behind a `\u` escape so
+/// that it is not on the wire byte for byte.
+fn unreadable_lines(id: &str) -> Vec<(&'static str, Vec<u8>)> {
+    let escaped = format!("\\u0068{}", &TOKEN[1..]);
+    let line = |text: &str, extra: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{text}"}}]{extra}}}}}"#
+        )
+        .into_bytes()
+    };
+    let mut bad_utf8 = line(&format!("\u{1} {escaped}"), "");
+    let at = bad_utf8.iter().position(|&b| b == 1).unwrap();
+    bad_utf8[at] = 0xff;
+    let deep = format!(r#","deep":{}{}"#, "[".repeat(200), "]".repeat(200));
+    vec![
+        ("a lone surrogate", line(&format!("\\ud800 {escaped}"), "")),
+        ("a number out of range", line(&escaped, r#","n":1e999"#)),
+        ("a byte that is not UTF-8", bad_utf8),
+        ("nesting deeper than 128", line(&escaped, &deep)),
+    ]
+}
+
+#[test]
+fn a_line_the_parser_rejects_is_withheld_whatever_the_policy() {
+    for policy in [BudgetPolicy::Deny, BudgetPolicy::Allow] {
+        for (name, mut line) in unreadable_lines("1") {
+            assert!(
+                serde_json::from_slice::<Value>(&line).is_err(),
+                "{name}: the parser rejects it"
+            );
+            assert!(!String::from_utf8_lossy(&line).contains(TOKEN), "{name}");
+            line.push(b'\n');
+
+            let bench = Bench::with(Passes::EXACT, Limits::default(), policy, false);
+            bench.call(1, "read_file");
+            let (error, code) = error_of(&bench.relay.on_server_line(&line));
+            assert_eq!(code, CODE_UNSCREENED, "{name}");
+            // The client's call is answered, so it does not wait for ever.
+            assert_eq!(error["id"], 1, "{name}");
+            let message = error["error"]["message"].as_str().unwrap();
+            assert!(message.contains("tool `read_file`"), "{message}");
+            assert!(message.contains("could not be fully screened"), "{message}");
+            // Not shown to hold a token: no quarantine.
+            assert!(!bench.quarantined(), "{name}");
+            let alerts = bench.alerts();
+            assert_eq!(alerts.len(), 1, "{name}");
+            assert_eq!(alerts[0]["action"], "Denied");
+            assert_eq!(alerts[0]["unmapped"]["quarantined"], false);
+            assert_eq!(alerts[0]["unmapped"]["mcp_message"], "not-json-rpc");
+            assert_eq!(alerts[0]["unmapped"]["tool_name"], "read_file");
+            assert_eq!(alerts[0]["metadata"]["correlation_uid"], "1");
+            assert!(alerts[0]["unmapped"].get("token_id").is_none());
+            assert!(
+                bench.shown().contains("not valid JSON"),
+                "{}",
+                bench.shown()
+            );
+            bench.call(2, "read_file");
+            assert_eq!(
+                bench.server(text_result(json!(2), "fine")),
+                ServerAction::Relay
+            );
+        }
+    }
+
+    // Without the outline of a response there is nobody to answer.
+    let bench = Bench::new();
+    for line in [
+        "plain text\n",
+        "{\"truncated\":\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"content\":[{\"text\":\"cut off\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sampling/createMessage\",\"params\":1e999}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":\"\\ud800\"}\n",
+        "[{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":1e999}]\n",
+    ] {
+        assert_eq!(
+            bench.relay.on_server_line(line.as_bytes()),
+            ServerAction::Drop,
+            "{line}"
+        );
+    }
+    assert_eq!(bench.alerts().len(), 6);
+    assert!(!bench.quarantined());
+
+    // A token that is there byte for byte still quarantines, and the call is
+    // still answered.
+    let bench = Bench::new();
+    bench.call(1, "read_file");
+    let line = format!("{{\"jsonrpc\":\"2.0\",\"id\":1,\"result\":\"{TOKEN} \\ud800\"}}\n");
+    let (error, code) = error_of(&bench.relay.on_server_line(line.as_bytes()));
+    assert_eq!(code, CODE_TOKEN);
+    assert_eq!(error["id"], 1);
+    assert!(bench.quarantined());
+    assert_eq!(bench.alerts()[0]["unmapped"]["quarantined"], true);
+    // Once quarantined, an unreadable line says no more than any other.
+    let line = unreadable_lines("2").remove(0).1;
+    let (error, code) = error_of(&bench.relay.on_server_line(&line));
+    assert_eq!((code, &error["id"]), (CODE_QUARANTINED, &json!(2)));
+    assert!(!bench.shown().contains(TOKEN));
+}
+
+#[test]
+fn dry_run_relays_a_line_the_parser_rejects_and_says_so() {
+    let bench = Bench::with(Passes::EXACT, Limits::default(), BudgetPolicy::Deny, true);
+    for (name, line) in unreadable_lines("1") {
+        assert_eq!(
+            bench.relay.on_server_line(&line),
+            ServerAction::Relay,
+            "{name}"
+        );
+    }
+    let alerts = bench.alerts();
+    assert_eq!(alerts.len(), 4);
+    for alert in &alerts {
+        assert_eq!(alert["action"], "Allowed");
+        assert_eq!(alert["disposition"], "Logged");
+        assert_eq!(alert["unmapped"]["dry_run"], true);
+    }
+    assert!(bench.logs.lock().unwrap().iter().all(|line| {
+        line.starts_with("dry-run, would have withheld") && line.contains("not valid JSON")
+    }));
+}
+
+/// The `id` member of a line the proxy wrote, as it is on the wire.
+fn id_text(line: &[u8]) -> String {
+    let line = String::from_utf8(line.to_vec()).unwrap();
+    let rest = line
+        .strip_prefix(r#"{"jsonrpc":"2.0","id":"#)
+        .unwrap_or_else(|| panic!("an error starts with its id: {line}"));
+    rest[..rest.find(r#","error":"#).unwrap()].to_string()
+}
+
+#[test]
+fn an_error_carries_the_id_only_if_it_is_safe_to_send_back() {
+    let split = TOKEN.split_at(9);
+    let long = format!("\"{}\"", "i".repeat(200));
+    // What the server writes as the id of a response that holds a token, and
+    // what the client is sent as the id of the error.
+    for (written, sent) in [
+        ("7", "7"),
+        ("\"call-7\"", "\"call-7\""),
+        ("-1.50e0", "-1.50e0"),
+        ("\"caf\\u00e9 \\\"x\\\"\"", "\"caf\\u00e9 \\\"x\\\"\""),
+        // Not a string or a number.
+        ("null", "null"),
+        ("true", "null"),
+        ("[1,2]", "null"),
+        ("{\"decoy\":\"file contents\"}", "null"),
+        // Too long to be a name for anything.
+        (long.as_str(), "null"),
+        (&"9".repeat(129), "null"),
+        // A token, as it is and behind an escape.
+        (&format!("\"{TOKEN}\""), "null"),
+        (&format!("\"\\u0068{}\"", &TOKEN[1..]), "null"),
+        (&format!("{{\"{}\":\"{}\"}}", split.0, split.1), "null"),
+    ] {
+        let bench = Bench::new();
+        let line = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{written},\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{TOKEN}\"}}]}}}}\n"
+        );
+        let action = bench.relay.on_server_line(line.as_bytes());
+        let (_, code) = error_of(&action);
+        assert_eq!(code, CODE_TOKEN, "{written}");
+        let ServerAction::Replace(reply) = &action else {
+            unreachable!()
+        };
+        assert_eq!(id_text(reply), sent, "{written}");
+        assert!(!String::from_utf8_lossy(reply).contains(TOKEN), "{written}");
+        assert!(!bench.shown().contains(TOKEN), "{written}");
+    }
+
+    // The same for a refusal, a batch, and the answer a server gets.
+    let bench = Bench::new();
+    error_of(&bench.server(text_result(json!(1), TOKEN)));
+    let ClientAction::Refuse(reply) = bench.client(
+        json!({"jsonrpc": "2.0", "id": {"text": TOKEN}, "method": "tools/call", "params": {}}),
+    ) else {
+        panic!("refused");
+    };
+    assert_eq!(id_text(&reply), "null");
+    let ClientAction::Refuse(reply) = bench.client(json!([
+        {"jsonrpc": "2.0", "id": TOKEN, "method": "tools/call"},
+        {"jsonrpc": "2.0", "id": "b", "method": "tools/call"},
+    ])) else {
+        panic!("refused");
+    };
+    let reply: Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(
+        (&reply[0]["id"], &reply[1]["id"]),
+        (&Value::Null, &json!("b"))
+    );
+    assert!(!reply.to_string().contains(TOKEN));
+    let ServerAction::Answer(reply) = bench.server(
+        json!({"jsonrpc": "2.0", "id": [TOKEN], "method": "sampling/createMessage", "params": {}}),
+    ) else {
+        panic!("answered");
+    };
+    assert_eq!(id_text(&reply), "null");
+}
+
+#[test]
+fn the_id_the_client_wrote_is_the_id_it_gets_back() {
+    // Larger than any 64-bit integer: a JSON parser would make it a float.
+    let huge = "123456789012345678901234567890";
+    let precise = "1.000000000000000000000000001";
+    for id in [
+        huge,
+        precise,
+        "18446744073709551616",
+        "-9223372036854775809",
+    ] {
+        let bench = Bench::new();
+        let request = format!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"read_file\"}}}}\n"
+        );
+        assert_eq!(
+            bench.relay.on_client_line(request.as_bytes()),
+            ClientAction::Forward
+        );
+        let answer = format!(
+            "{{\"jsonrpc\":\"2.0\",\"result\":{{\"content\":[{{\"type\":\"text\",\"text\":\"{TOKEN}\"}}]}},\"id\": {id} }}\n"
+        );
+        let action = bench.relay.on_server_line(answer.as_bytes());
+        let ServerAction::Replace(reply) = &action else {
+            panic!("withheld");
+        };
+        assert_eq!(id_text(reply), id);
+        // The answer was matched to the request: the error names the tool.
+        let (error, _) = error_of(&action);
+        let message = error["error"]["message"].as_str().unwrap();
+        assert!(message.contains("tool `read_file`"), "{message}");
+        assert_eq!(bench.alerts()[0]["metadata"]["correlation_uid"], id);
+
+        // The refusal that follows carries it as well.
+        let ClientAction::Refuse(reply) = bench.relay.on_client_line(request.as_bytes()) else {
+            panic!("refused");
+        };
+        assert_eq!(id_text(&reply), id);
+    }
+
+    // A string id is matched by what it says, and sent back as the client
+    // wrote it, not as the server did.
+    let bench = Bench::new();
+    let request = "{\"jsonrpc\":\"2.0\",\"id\":\"caf\\u00e9\",\"method\":\"tools/call\",\"params\":{\"name\":\"read_file\"}}\n";
+    assert_eq!(
+        bench.relay.on_client_line(request.as_bytes()),
+        ClientAction::Forward
+    );
+    let action = bench.server(text_result(json!("caf\u{e9}"), TOKEN));
+    let ServerAction::Replace(reply) = &action else {
+        panic!("withheld");
+    };
+    assert_eq!(id_text(reply), "\"caf\\u00e9\"");
+    assert!(
+        String::from_utf8_lossy(reply).contains("tool `read_file`"),
+        "matched to its request"
+    );
+
+    // In a batch too.
+    let bench = Bench::new();
+    let batch = format!("[{{\"jsonrpc\":\"2.0\",\"id\":{huge},\"method\":\"tools/call\"}}]\n");
+    assert_eq!(
+        bench.relay.on_client_line(batch.as_bytes()),
+        ClientAction::Forward
+    );
+    let answers = format!("[{{\"jsonrpc\":\"2.0\",\"id\":{huge},\"result\":\"{TOKEN}\"}}]\n");
+    let ServerAction::Replace(reply) = bench.relay.on_server_line(answers.as_bytes()) else {
+        panic!("withheld");
+    };
+    assert!(
+        String::from_utf8_lossy(&reply)
+            .starts_with(&format!("[{{\"jsonrpc\":\"2.0\",\"id\":{huge},")),
+        "the batch keeps the id"
+    );
 }

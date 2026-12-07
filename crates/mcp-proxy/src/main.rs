@@ -16,6 +16,7 @@
 //! `--alerts`) are parsed by code copied from `crates/server/src/main.rs`,
 //! which is a binary crate and cannot be imported.
 
+mod envelope;
 mod relay;
 mod state;
 #[cfg(test)]
@@ -88,6 +89,7 @@ options:
                              what to do with a message when the decoding passes hit a limit before
                              they finish: pass it on, or withhold it. Required when --passes
                              enables any decoding. Such a message does not quarantine the session.
+                             A line from the server that is not JSON is withheld either way.
   --decode-limit-mib <n>     most bytes the decoding passes may produce per scan (default 256)
   --decode-time-ms <n>       most time the decoding passes may take per scan (default 5000)
   --decode-depth <n>         layers of base64 or hex decoded (default 2)
@@ -104,6 +106,7 @@ options:
                              directory and session name are quarantined and released together.
                              Default: derived from the directory the proxy is started in.
   --by <who>                 (release) who is releasing, for the record (default: $SUDO_USER or $USER)
+                             Run release as the user the proxy runs as, not as root.
   --yes                      (release) do not ask for confirmation at the terminal";
 
 /// The command line of the proxy itself, parsed.
@@ -431,6 +434,9 @@ fn release(admin: Admin) -> Result<i32, String> {
         }
         Err(error) => println!("session `{name}`: the record cannot be read ({error})"),
     }
+    // Before the person is asked anything: a release by another user (root,
+    // under sudo) would leave a record the proxy cannot read.
+    store.check_owner()?;
     if !admin.yes {
         confirm(&name)?;
     }
@@ -537,6 +543,9 @@ fn proxy(config: Config) -> Result<i32, String> {
     } else {
         let store = Store::new(&dir.clone()?, &session)?;
         store.prepare()?;
+        for warning in store.warnings() {
+            log_line(&format!("warning: {warning}"));
+        }
         Some(Gate::new(store))
     };
     let already = gate.as_ref().map(Gate::quarantined);
@@ -646,8 +655,13 @@ fn proxy(config: Config) -> Result<i32, String> {
             "from-client",
             Box::new(move || {
                 read_client(&relay, &to_server, &events);
-                let _ = to_server.send(ToServer::Close);
+                // The event first: asking for the server's input to be closed
+                // waits for room in the queue, and there is none for as long
+                // as the server is not reading. The main thread must hear that
+                // the client has gone all the same, to start the clock on the
+                // server.
                 let _ = events.send(Event::ClientClosed);
+                let _ = to_server.send(ToServer::Close);
             }),
         )?;
     }
@@ -667,13 +681,16 @@ fn proxy(config: Config) -> Result<i32, String> {
     if let Some(alerts) = alerts.lock().unwrap_or_else(|e| e.into_inner()).take() {
         alerts.close();
     }
-    let _ = std::io::stdout().flush();
+    // Standard output is not flushed here. Every line was flushed when it was
+    // written, and a client that has stopped reading holds the thread that
+    // writes to it inside the lock a flush would wait for, for ever.
     Ok(exit_code(status))
 }
 
 /// Waits until one side closes, lets the server finish, and returns its exit
-/// status. The server is killed if it does not exit in time, so it is never
-/// left behind, and it is always waited for, so it is never left a zombie.
+/// status. The server is killed if it does not exit in time, whatever the
+/// relay threads are waiting on by then, so it is never left behind, and it
+/// is always waited for, so it is never left a zombie.
 fn wait_for_end(child: &mut Child, happened: &Receiver<Event>) -> Option<ExitStatus> {
     let deadline = match happened.recv() {
         // The server's input has been closed, which asks it to exit. What it

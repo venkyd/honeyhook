@@ -19,7 +19,9 @@
 //!
 //! Environment: `FAKE_SERVER_LOG` names a file to which the method of every
 //! message received is appended; `FAKE_SERVER_EXIT` is the exit status when
-//! stdin closes (default 0).
+//! stdin closes (default 0); `FAKE_SERVER_STUCK=<n>` makes it a server that
+//! has stopped listening: it writes `n` MiB of notifications, then sleeps
+//! without ever reading stdin or exiting.
 
 use std::io::BufRead;
 use std::io::Write;
@@ -45,6 +47,23 @@ fn main() {
         out.write_all(b"\n").expect("stdout is open");
         out.flush().expect("stdout is open");
     };
+    if let Some(mib) = std::env::var("FAKE_SERVER_STUCK")
+        .ok()
+        .and_then(|mib| mib.parse::<usize>().ok())
+    {
+        let line = json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/message",
+            "params": { "level": "info", "data": "x".repeat(4000) },
+        })
+        .to_string();
+        for _ in 0..mib * 256 {
+            send(&line);
+        }
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        }
+    }
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("stdin is text");
         let Ok(message) = serde_json::from_str::<Value>(&line) else {

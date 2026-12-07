@@ -24,6 +24,10 @@
 //!    second scan is skipped when it could not differ from the first.
 //!
 //! The decode budget applies to each scan.
+//!
+//! A server line that the JSON parser rejects cannot be scanned the second
+//! way, and a client's parser may read what this one does not. Such a line is
+//! never relayed: see [`Relay::on_server_line`].
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -39,6 +43,7 @@ use honeyhook_core::alert::Outcome;
 use serde_json::Value;
 use serde_json::json;
 
+use crate::envelope;
 use crate::state::Gate;
 use crate::state::Reason;
 use crate::state::now_ms;
@@ -103,8 +108,82 @@ pub enum ServerAction {
     Answer(Vec<u8>),
 }
 
+/// A JSON-RPC id, kept as the text it was written in: a number too large
+/// for 64 bits would not survive the JSON parser. It can hold anything the
+/// other side wrote, a token included, so it has no `Debug` and is shown only
+/// through [`Relay::echo`] and [`Relay::reference`].
+#[derive(Clone)]
+struct Id {
+    /// What tells one id from another: for a string its contents, however
+    /// they were escaped; for anything else the text as written.
+    key: String,
+    /// The id as JSON, if it is a string or a number.
+    json: Option<String>,
+    /// The string's contents or the number's digits; empty for anything else.
+    text: String,
+}
+
+impl Id {
+    /// The id written as `written`. `None` for `null`, which is no id.
+    fn of(written: &[u8]) -> Option<Id> {
+        if written == b"null" {
+            return None;
+        }
+        if written.first() == Some(&b'"') {
+            if let Ok(text) = serde_json::from_slice::<String>(written) {
+                return Some(Id {
+                    key: Value::String(text.clone()).to_string(),
+                    json: std::str::from_utf8(written).ok().map(str::to_string),
+                    text,
+                });
+            }
+        }
+        let text = String::from_utf8_lossy(written).into_owned();
+        if envelope::is_number(written) {
+            return Some(Id {
+                key: text.clone(),
+                json: Some(text.clone()),
+                text,
+            });
+        }
+        Some(Id {
+            key: text,
+            json: None,
+            text: String::new(),
+        })
+    }
+}
+
+/// The id of each message on a line: one for a single message, one for each
+/// item of a batch.
+fn ids_of(body: &[u8], value: &Value) -> Vec<Option<Id>> {
+    let items: Vec<&Value> = match value {
+        Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    match envelope::read(body) {
+        Some(envelope)
+            if envelope.batch == value.is_array() && envelope.items.len() == items.len() =>
+        {
+            envelope
+                .items
+                .iter()
+                .map(|item| item.id.and_then(Id::of))
+                .collect()
+        }
+        // Not expected of a line the JSON parser accepted. The ids as the
+        // parser read them are the next best thing.
+        _ => items
+            .iter()
+            .map(|item| Id::of(item.get("id")?.to_string().as_bytes()))
+            .collect(),
+    }
+}
+
 /// A request the client sent and the server has not answered yet.
 struct Pending {
+    /// The id as the client wrote it.
+    id: Id,
     /// The method, safe to show.
     method: String,
     /// The tool, for `tools/call`, safe to show.
@@ -115,38 +194,49 @@ struct Pending {
 
 /// What kind of JSON-RPC message a line is.
 enum Message {
-    Response(Value),
-    Request(Value, String),
+    Response(Option<Id>),
+    Request(Id, String),
     Notification(String),
     /// The ids of the responses in a batch (protocol revision 2025-03-26 only).
-    Batch(Vec<Value>),
+    Batch(Vec<Id>),
     /// JSON, but not a JSON-RPC message.
     Other,
-    NotJson,
+    /// Not JSON as this proxy's parser reads it. If the line still has the
+    /// outline of a response, this is the id it answers.
+    Unreadable(Option<Id>),
 }
 
 impl Message {
-    fn of(parsed: Option<&Value>) -> Message {
-        match parsed {
-            None => Message::NotJson,
-            Some(Value::Array(items)) => Message::Batch(
+    fn of(parsed: Option<&Value>, body: &[u8]) -> Message {
+        let Some(value) = parsed else {
+            let id = envelope::read(body)
+                .filter(|envelope| !envelope.batch)
+                .and_then(|envelope| {
+                    let item = envelope.items.first()?;
+                    (!item.has_method).then_some(item.id).flatten()
+                })
+                .and_then(Id::of);
+            return Message::Unreadable(id);
+        };
+        let mut ids = ids_of(body, value);
+        if let Value::Array(items) = value {
+            return Message::Batch(
                 items
                     .iter()
-                    .filter(|item| item.get("method").is_none())
-                    .filter_map(|item| item.get("id").cloned())
+                    .zip(ids)
+                    .filter(|(item, _)| item.get("method").is_none())
+                    .filter_map(|(_, id)| id)
                     .collect(),
-            ),
-            Some(value) => {
-                let id = value.get("id").filter(|id| !id.is_null());
-                match (value.get("method").and_then(Value::as_str), id) {
-                    (Some(method), Some(id)) => Message::Request(id.clone(), method.to_string()),
-                    (Some(method), None) => Message::Notification(method.to_string()),
-                    (None, _) if value.get("result").is_some() || value.get("error").is_some() => {
-                        Message::Response(value.get("id").cloned().unwrap_or(Value::Null))
-                    }
-                    _ => Message::Other,
-                }
+            );
+        }
+        let id = ids.pop().flatten();
+        match (value.get("method").and_then(Value::as_str), id) {
+            (Some(method), Some(id)) => Message::Request(id, method.to_string()),
+            (Some(method), None) => Message::Notification(method.to_string()),
+            (None, id) if value.get("result").is_some() || value.get("error").is_some() => {
+                Message::Response(id)
             }
+            _ => Message::Other,
         }
     }
 
@@ -156,7 +246,7 @@ impl Message {
             Message::Request(..) => "request",
             Message::Notification(_) => "notification",
             Message::Batch(_) => "batch",
-            Message::Other | Message::NotJson => "not-json-rpc",
+            Message::Other | Message::Unreadable(_) => "not-json-rpc",
         }
     }
 }
@@ -178,6 +268,10 @@ impl Origin {
         match (&self.tool, self.kind) {
             (Some(tool), _) => format!("the result of tool `{tool}`"),
             (None, "response") => format!("the result of `{}`", self.method),
+            (None, "not-json-rpc") if self.method == "unknown" => {
+                "a line from the server that is not a JSON-RPC message".to_string()
+            }
+            (None, "not-json-rpc") => format!("the result of `{}`", self.method),
             (None, kind) => format!("a {kind} from the server (`{}`)", self.method),
         }
     }
@@ -289,21 +383,39 @@ impl Relay {
             }
             return ClientAction::Forward;
         };
-        let items = match &value {
+        let items: Vec<&Value> = match &value {
             Value::Array(items) => items.iter().collect(),
             single => vec![single],
         };
-        let requests: Vec<(&Value, &Value, &str)> = items
-            .iter()
-            .filter_map(|item| {
-                let id = item.get("id").filter(|id| !id.is_null())?;
-                Some((*item, id, item.get("method")?.as_str()?))
-            })
-            .collect();
+        let mut requests: Vec<(&Value, Id, &str)> = Vec::new();
+        // Whether the line holds something that is neither a request with an
+        // id, nor a response, nor a `notifications/...` notification. A
+        // request without an id is one such: a server may act on it.
+        let mut stray = false;
+        for (item, id) in items.iter().zip(ids_of(body, &value)) {
+            match (item.get("method"), id) {
+                (Some(Value::String(method)), Some(id)) => requests.push((item, id, method)),
+                (Some(Value::String(method)), None) => {
+                    stray |= !method.starts_with("notifications/");
+                }
+                (Some(_), _) => stray = true,
+                (None, _) => {
+                    stray |= item.get("result").is_none() && item.get("error").is_none();
+                }
+            }
+        }
         let refused = requests
             .iter()
             .any(|(_, _, method)| !WHILE_QUARANTINED.contains(method));
-        if refused && self.quarantined() {
+        if (refused || stray) && self.quarantined() {
+            if requests.is_empty() {
+                // Nothing in it has an id, so nothing can be answered.
+                (self.log)(&format!(
+                    "dropped a line from the client that is neither a response nor a `notifications/` notification: session `{}` is quarantined",
+                    self.session
+                ));
+                return ClientAction::Drop;
+            }
             let what = match requests.as_slice() {
                 [(_, _, method)] if !value.is_array() => {
                     format!("a `{}` request", self.label(method))
@@ -316,9 +428,9 @@ impl Relay {
             ));
             // In a batch every request is refused, also those that would have
             // passed alone: the batch is not sent in part.
-            let errors: Vec<Value> = requests
+            let errors: Vec<String> = requests
                 .iter()
-                .map(|(_, id, _)| self.error(id, &Withheld::Quarantined, None))
+                .map(|(_, id, _)| self.error(Some(id), &Withheld::Quarantined, None))
                 .collect();
             return ClientAction::Refuse(line_of(errors, value.is_array()));
         }
@@ -327,19 +439,24 @@ impl Relay {
                 .then(|| value_at(item, &["params", "name"]))
                 .flatten()
                 .map(|name| self.label(name));
-            self.remember(
+            self.remember(Pending {
                 id,
-                Pending {
-                    method: self.label(method),
-                    tool,
-                    while_quarantined: WHILE_QUARANTINED.contains(&method),
-                },
-            );
+                method: self.label(method),
+                tool,
+                while_quarantined: WHILE_QUARANTINED.contains(&method),
+            });
         }
         ClientAction::Forward
     }
 
     /// Decides what happens to one line from the server.
+    ///
+    /// A line that this proxy's JSON parser rejects is never relayed, whatever
+    /// `--on-budget-exceeded` says. It could only be scanned as bytes, and a
+    /// client's parser may accept what this one does not (a lone surrogate, a
+    /// number out of range, deep nesting) and read a token out of escapes
+    /// that were never undone here. It is treated as not fully screened: an
+    /// alert, no quarantine unless the bytes themselves hold a token.
     pub fn on_server_line(&self, line: &[u8]) -> ServerAction {
         let body = trim_line_end(line);
         if body.iter().all(u8::is_ascii_whitespace) {
@@ -347,6 +464,7 @@ impl Relay {
         }
         let raw = self.matcher.scan(body);
         let parsed = serde_json::from_slice::<Value>(body).ok();
+        let unreadable = parsed.is_none();
         let verdict = match &parsed {
             Some(value) if !raw.is_deny() => match self.scan_as_read(body, value) {
                 Verdict::Allow => raw,
@@ -354,13 +472,15 @@ impl Relay {
             },
             _ => raw,
         };
-        let message = Message::of(parsed.as_ref());
+        let mut message = Message::of(parsed.as_ref(), body);
         drop(parsed);
-        let origin = self.origin(&message);
+        let origin = self.origin(&mut message);
         let quarantined = self.quarantined();
 
-        let Some(finding) = Finding::from_verdict(&verdict) else {
-            return self.clean(message, &origin, quarantined);
+        let finding = match Finding::from_verdict(&verdict) {
+            Some(finding) => finding,
+            None if unreadable => Finding::NotFullyScreened,
+            None => return self.clean(message, &origin, quarantined),
         };
         match verdict {
             Verdict::Deny(hit) => {
@@ -401,39 +521,48 @@ impl Relay {
                 };
                 self.withhold(message, &why, &origin)
             }
-            // The decode budget ran out, or a verdict this build does not
-            // know: either way the message was not fully screened.
-            _ => match self.on_budget {
-                BudgetPolicy::Allow => {
-                    self.alert(finding, Outcome::Allowed, &origin, false);
-                    (self.log)(&format!(
-                        "decode budget exceeded, {} was not fully screened and was let through",
-                        origin.logged()
-                    ));
-                    self.clean(message, &origin, quarantined)
+            // The line is not JSON, the decode budget ran out, or a verdict
+            // this build does not know: either way the message was not fully
+            // screened. For the budget the policy is the operator's; a line
+            // that is not JSON is always withheld.
+            _ => {
+                let (policy, cause) = if unreadable {
+                    (BudgetPolicy::Deny, "not valid JSON")
+                } else {
+                    (self.on_budget, "decode budget exceeded")
+                };
+                match policy {
+                    BudgetPolicy::Allow => {
+                        self.alert(finding, Outcome::Allowed, &origin, false);
+                        (self.log)(&format!(
+                            "{cause}, {} was not fully screened and was let through",
+                            origin.logged()
+                        ));
+                        self.clean(message, &origin, quarantined)
+                    }
+                    BudgetPolicy::Deny if self.dry_run => {
+                        self.alert(finding, Outcome::DryRun, &origin, false);
+                        (self.log)(&format!(
+                            "dry-run, would have withheld {}: {cause}, not fully screened",
+                            origin.logged()
+                        ));
+                        ServerAction::Relay
+                    }
+                    BudgetPolicy::Deny => {
+                        self.alert(finding, Outcome::Denied, &origin, false);
+                        (self.log)(&format!(
+                            "withheld {}: {cause}, not fully screened; the session is not quarantined for this",
+                            origin.logged()
+                        ));
+                        let why = if quarantined {
+                            Withheld::Quarantined
+                        } else {
+                            Withheld::Unscreened
+                        };
+                        self.withhold(message, &why, &origin)
+                    }
                 }
-                BudgetPolicy::Deny if self.dry_run => {
-                    self.alert(finding, Outcome::DryRun, &origin, false);
-                    (self.log)(&format!(
-                        "dry-run, would have withheld {}: decode budget exceeded, not fully screened",
-                        origin.logged()
-                    ));
-                    ServerAction::Relay
-                }
-                BudgetPolicy::Deny => {
-                    self.alert(finding, Outcome::Denied, &origin, false);
-                    (self.log)(&format!(
-                        "withheld {}: decode budget exceeded, not fully screened; the session is not quarantined for this",
-                        origin.logged()
-                    ));
-                    let why = if quarantined {
-                        Withheld::Quarantined
-                    } else {
-                        Withheld::Unscreened
-                    };
-                    self.withhold(message, &why, &origin)
-                }
-            },
+            }
         }
     }
 
@@ -465,8 +594,10 @@ impl Relay {
         }
     }
 
-    /// Looks up what a server message answers, and forgets the request.
-    fn origin(&self, message: &Message) -> Origin {
+    /// Looks up what a server message answers, and forgets the request. An
+    /// id that answers a request is replaced by that request's own, so that
+    /// what is sent back is what the client wrote.
+    fn origin(&self, message: &mut Message) -> Origin {
         let mut origin = Origin {
             kind: message.kind(),
             method: "unknown".to_string(),
@@ -476,12 +607,14 @@ impl Relay {
         };
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         match message {
-            Message::Response(id) => {
-                origin.reference = self.reference(id);
-                if let Some(request) = pending.remove(&id.to_string()) {
+            Message::Response(id) | Message::Unreadable(id) => {
+                origin.reference = id.as_ref().and_then(|id| self.reference(id));
+                let request = id.as_ref().and_then(|id| pending.remove(&id.key));
+                if let Some(request) = request {
                     origin.method = request.method;
                     origin.tool = request.tool;
                     origin.while_quarantined = request.while_quarantined;
+                    *id = Some(request.id);
                 }
             }
             Message::Request(id, method) => {
@@ -492,15 +625,17 @@ impl Relay {
             Message::Batch(ids) => {
                 origin.method = "batch".to_string();
                 for id in ids {
-                    pending.remove(&id.to_string());
+                    if let Some(request) = pending.remove(&id.key) {
+                        *id = request.id;
+                    }
                 }
             }
-            Message::Other | Message::NotJson => {}
+            Message::Other => {}
         }
         origin
     }
 
-    fn remember(&self, id: &Value, request: Pending) {
+    fn remember(&self, request: Pending) {
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if pending.len() >= MAX_PENDING {
             if !self.pending_full.swap(true, Ordering::Relaxed) {
@@ -510,36 +645,35 @@ impl Relay {
             }
             return;
         }
-        pending.insert(id.to_string(), request);
+        pending.insert(request.id.key.clone(), request);
     }
 
     /// What takes the place of a withheld server message.
     fn withhold(&self, message: Message, why: &Withheld<'_>, origin: &Origin) -> ServerAction {
         match message {
-            Message::Response(id) => {
-                ServerAction::Replace(line_of(vec![self.error(&id, why, Some(origin))], false))
-            }
+            Message::Response(id) | Message::Unreadable(id @ Some(_)) => ServerAction::Replace(
+                line_of(vec![self.error(id.as_ref(), why, Some(origin))], false),
+            ),
             // Only servers of protocol revisions before 2026-07-28 send
             // requests. The server is told its request went nowhere, so it
             // does not wait for an answer.
             Message::Request(id, _) => ServerAction::Answer(line_of(
-                vec![json!({
-                    "jsonrpc": "2.0",
-                    "id": id,
-                    "error": {
+                vec![reply(
+                    self.echo(Some(&id)),
+                    &json!({
                         "code": match why {
                             Withheld::Token(_) => CODE_TOKEN,
                             Withheld::Unscreened => CODE_UNSCREENED,
                             Withheld::Quarantined => CODE_QUARANTINED,
                         },
                         "message": "honeyhook did not pass this request on to the client.",
-                    },
-                })],
+                    }),
+                )],
                 false,
             )),
             Message::Batch(ids) if !ids.is_empty() => ServerAction::Replace(line_of(
                 ids.iter()
-                    .map(|id| self.error(id, why, Some(origin)))
+                    .map(|id| self.error(Some(id), why, Some(origin)))
                     .collect(),
                 true,
             )),
@@ -547,9 +681,11 @@ impl Relay {
         }
     }
 
-    /// The JSON-RPC error a client gets in place of a result. It never holds
-    /// the token or anything from the withheld message.
-    fn error(&self, id: &Value, why: &Withheld<'_>, origin: Option<&Origin>) -> Value {
+    /// The JSON-RPC error a client gets in place of a result, as JSON text.
+    /// It never holds the token or anything from the withheld message, with
+    /// one exception that is checked first: the request's id, which is sent
+    /// back only as [`Relay::echo`] allows and is `null` otherwise.
+    fn error(&self, id: Option<&Id>, why: &Withheld<'_>, origin: Option<&Origin>) -> String {
         let what = origin.map_or("the result".to_string(), Origin::what);
         let session = &self.session;
         let (code, reason, message) = match why {
@@ -579,11 +715,22 @@ impl Relay {
         if let Withheld::Token(token_id) = why {
             data["token_id"] = json!(token_id);
         }
-        json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": { "code": code, "message": message, "data": { "honeyhook": data } },
-        })
+        reply(
+            self.echo(id),
+            &json!({ "code": code, "message": message, "data": { "honeyhook": data } }),
+        )
+    }
+
+    /// The id to put in an error, as JSON: the id as it was written, if it is
+    /// a string or a number, is no longer than a label, and holds nothing the
+    /// matcher finds; `null` otherwise. An id comes off the wire, from the
+    /// server's side as well as the client's, so it is not sent on unchecked.
+    fn echo<'a>(&self, id: Option<&'a Id>) -> &'a str {
+        let clean = |text: &str| self.matcher.scan(text.as_bytes()) == Verdict::Allow;
+        match id.and_then(|id| Some((id.json.as_deref()?, id))) {
+            Some((json, id)) if json.len() <= MAX_LABEL && clean(json) && clean(&id.text) => json,
+            _ => "null",
+        }
     }
 
     /// Whether the session is quarantined. Never in dry-run.
@@ -652,14 +799,10 @@ impl Relay {
         }
     }
 
-    /// A JSON-RPC id as text, if it is safe to show.
-    fn reference(&self, id: &Value) -> Option<String> {
-        let text = match id {
-            Value::String(text) => text.clone(),
-            Value::Number(number) => number.to_string(),
-            _ => return None,
-        };
-        Some(self.label(&text))
+    /// A JSON-RPC id as text for a log line or an alert, if it is a string
+    /// or a number.
+    fn reference(&self, id: &Id) -> Option<String> {
+        id.json.as_ref().map(|_| self.label(&id.text))
     }
 
     /// A name that came off the wire (a tool, a method, a request id), made
@@ -730,16 +873,20 @@ fn value_at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a str> {
     value_at_raw(value, path)?.as_str()
 }
 
-/// One line of JSON: the single value, or all of them as a batch.
-fn line_of(mut values: Vec<Value>, batch: bool) -> Vec<u8> {
-    let value = if batch || values.len() != 1 {
-        Value::Array(values)
+/// A JSON-RPC error response as JSON text. `id` is already JSON.
+fn reply(id: &str, error: &Value) -> String {
+    format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{error}}}"#)
+}
+
+/// One line of JSON: the single message, or all of them as a batch.
+fn line_of(messages: Vec<String>, batch: bool) -> Vec<u8> {
+    let mut line = if batch || messages.len() != 1 {
+        format!("[{}]", messages.join(","))
     } else {
-        values.remove(0)
+        messages.concat()
     };
-    let mut line = value.to_string().into_bytes();
-    line.push(b'\n');
-    line
+    line.push('\n');
+    line.into_bytes()
 }
 
 /// The line without its line ending.

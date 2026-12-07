@@ -86,6 +86,24 @@ impl Sandbox {
         self.start_with(options, &[])
     }
 
+    /// Starts the proxy in front of the fake server with nobody reading what
+    /// it writes: its output goes to a pipe that the test holds and leaves
+    /// alone, and its log to the file `stderr.log`.
+    fn start_unread(&self, env: &[(&str, &str)]) -> Child {
+        let log = std::fs::File::create(self.path("stderr.log")).unwrap();
+        Command::new(PROXY)
+            .args(["--state-dir", &self.state(), "--session", "it"])
+            .arg(self.path("tokens.txt"))
+            .arg("--")
+            .arg(fake_server())
+            .envs(env.iter().copied())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(log)
+            .spawn()
+            .expect("the proxy starts")
+    }
+
     fn start_with(&self, options: &[&str], env: &[(&str, &str)]) -> Proxy {
         let mut child = Command::new(PROXY)
             .args(["--state-dir", &self.state(), "--session", "it"])
@@ -276,6 +294,29 @@ impl Proxy {
     }
 }
 
+/// Waits for a proxy that should exit by itself. `None`, after killing it,
+/// if it has not within `limit`.
+fn exit_within(child: &mut Child, limit: Duration) -> Option<i32> {
+    let deadline = Instant::now() + limit;
+    loop {
+        match child.try_wait().unwrap() {
+            Some(status) => {
+                #[cfg(unix)]
+                let signal = std::os::unix::process::ExitStatusExt::signal(&status);
+                #[cfg(not(unix))]
+                let signal = None::<i32>;
+                return Some(status.code().or(signal).unwrap_or(-1));
+            }
+            None if Instant::now() > deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+            None => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
 fn text_result(id: u64, text: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}})
 }
@@ -321,15 +362,13 @@ fn clean_messages_pass_byte_for_byte_in_both_directions() {
     assert_eq!(line, format!("{}\n", text_result(3, text)).into_bytes());
 
     // Lines with spacing, escapes and line endings of the server's own: a
-    // result, a notification, a request to the client, and something that is
-    // not JSON at all. Each arrives exactly as the server wrote it.
+    // result, a notification, a request to the client, and an empty line.
+    // Each arrives exactly as the server wrote it.
     let lines = [
         "{ \"jsonrpc\" : \"2.0\",\t\"id\":4 ,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"caf\\u00e9 \\ud83d\\ude00 a\\\\b\\n\"}], \"isError\":false, \"n\":1.50e0}}\r",
         "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"progressToken\":\"p\",\"progress\":0.5}}",
         "{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"roots/list\"}",
-        "this server wrote a log line to stdout by mistake",
         "",
-        "{\"truncated\":",
     ];
     proxy.raw(&lines);
     for expected in lines {
@@ -1133,4 +1172,339 @@ fn a_signed_hashed_manifest_screens_without_token_text_on_disk() {
     let (code, stderr) = sandbox.start(&["--manifest-key", &key]).wait();
     assert_ne!(code, 0);
     assert!(stderr.contains("does not match its signature"), "{stderr}");
+}
+
+/// The token with its first letter written as a `\u` escape: not on the wire
+/// byte for byte, and the token again to whoever undoes the escape.
+fn escaped_token() -> String {
+    format!("\\u0068{}", &TOKEN[1..])
+}
+
+/// Answers to request 9000 that `serde_json` rejects and other JSON parsers
+/// read, each with the escaped token in it.
+fn unreadable_answers() -> Vec<(&'static str, String)> {
+    let escaped = escaped_token();
+    let answer = |text: &str, extra: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":9000,"result":{{"content":[{{"type":"text","text":"{text} {SECRET_BODY}"}}]{extra}}}}}"#
+        )
+    };
+    let deep = format!(r#","deep":{}{}"#, "[".repeat(200), "]".repeat(200));
+    vec![
+        (
+            "a lone surrogate",
+            answer(&format!("\\ud800 {escaped}"), ""),
+        ),
+        ("a number out of range", answer(&escaped, r#","n":1e999"#)),
+        ("nesting deeper than 128", answer(&escaped, &deep)),
+    ]
+}
+
+#[test]
+fn a_line_the_proxy_cannot_parse_is_withheld_whatever_the_policy() {
+    for (case, options) in [
+        ("unreadable-default", [].as_slice()),
+        (
+            "unreadable-allow",
+            ["--passes", "base64", "--on-budget-exceeded", "allow"].as_slice(),
+        ),
+    ] {
+        let sandbox = Sandbox::new(case);
+        let mut proxy = sandbox.start(options);
+        let answers = unreadable_answers();
+        for (name, line) in &answers {
+            assert!(!line.contains(TOKEN), "{name}");
+            assert!(serde_json::from_str::<Value>(line).is_err(), "{name}");
+            proxy.raw(&[line]);
+            // The call is answered, with an error, and nothing of the line.
+            let reply = proxy.line();
+            let answer: Value = serde_json::from_slice(&reply).unwrap();
+            assert_eq!(code_of(&answer), CODE_UNSCREENED, "{name}");
+            assert_eq!(answer["id"], 9000, "{name}");
+            let message = answer["error"]["message"].as_str().unwrap();
+            assert!(message.contains("tool `raw`"), "{message}");
+            assert!(!message.contains("quarantine"), "{message}");
+            let reply = String::from_utf8(reply).unwrap();
+            assert_no_token(&reply, "the error");
+            assert!(!reply.contains(&escaped_token()[6..]), "{reply}");
+        }
+        // Lines with no call to answer are dropped: what arrives next is the
+        // answer to the request after them.
+        proxy.raw(&[
+            "this server wrote a log line to stdout by mistake",
+            "{\"truncated\":",
+            "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/message\",\"params\":{\"data\":\"\\ud800\"}}",
+        ]);
+        // Not shown to hold a token, so the session goes on.
+        assert_eq!(
+            proxy.echo(2, "fine")["result"]["content"][0]["text"],
+            "fine"
+        );
+        let (code, stderr) = proxy.finish();
+        assert_eq!(code, 0, "{stderr}");
+        assert_no_token(&stderr, "stderr");
+        assert!(
+            stderr.contains(
+                "withheld the result of tool `raw` (id 9000): not valid JSON, not fully screened"
+            ),
+            "{stderr}"
+        );
+        let alerts = sandbox.alerts();
+        assert_eq!(alerts.len(), answers.len() + 3, "{case}");
+        for alert in &alerts {
+            assert_eq!(
+                alert["message"],
+                "Agent request not fully screened for honeytokens"
+            );
+            assert_eq!(alert["action"], "Denied");
+            assert_eq!(alert["unmapped"]["quarantined"], false);
+            assert_eq!(alert["unmapped"]["mcp_message"], "not-json-rpc");
+        }
+        assert!(!Path::new(&sandbox.state()).join("it.json").exists());
+        assert_no_token(
+            &sandbox.everything_on_disk(),
+            "the alerts and the state directory",
+        );
+    }
+
+    // Dry-run relays them as they are, and says what it would have done.
+    let sandbox = Sandbox::new("unreadable-dry-run");
+    let mut proxy = sandbox.start(&["--dry-run"]);
+    let answers = unreadable_answers();
+    for (name, line) in &answers {
+        proxy.raw(&[line]);
+        assert_eq!(
+            String::from_utf8(proxy.line()).unwrap(),
+            format!("{line}\n"),
+            "{name}"
+        );
+    }
+    let (_, stderr) = proxy.finish();
+    assert!(
+        stderr.contains(
+            "dry-run, would have withheld the result of tool `raw` (id 9000): not valid JSON"
+        ),
+        "{stderr}"
+    );
+    let alerts = sandbox.alerts();
+    assert_eq!(alerts.len(), answers.len());
+    assert!(
+        alerts
+            .iter()
+            .all(|alert| alert["unmapped"]["dry_run"] == true)
+    );
+}
+
+/// A `tools/call` of the fake server's `raw` tool, written with `id` as it
+/// stands, that makes the server write `lines`.
+fn raw_call(id: &str, lines: &[&str]) -> String {
+    format!(
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{}}}\n",
+        json!({"name": "raw", "arguments": {"lines": lines}})
+    )
+}
+
+#[test]
+fn an_error_carries_the_id_of_the_call_it_answers_and_nothing_else() {
+    let with_token = |id: &str| {
+        format!(
+            r#"{{"jsonrpc":"2.0","id":{id},"result":{{"content":[{{"type":"text","text":"{TOKEN} {SECRET_BODY}"}}]}}}}"#
+        )
+    };
+    let start = "{\"jsonrpc\":\"2.0\",\"id\":";
+
+    // Ids a client may use: a string, and a number no 64-bit integer holds.
+    // Each comes back exactly as the client wrote it.
+    let huge = "123456789012345678901234567890";
+    for (case, id) in [
+        ("id-string", "\"call-\\u00e9-7\""),
+        ("id-huge", huge),
+        ("id-fraction", "7.000000000000000000000001"),
+    ] {
+        let sandbox = Sandbox::new(case);
+        let mut proxy = sandbox.start(&[]);
+        proxy.send_raw(raw_call(id, &[&with_token(id)]).as_bytes());
+        let reply = String::from_utf8(proxy.line()).unwrap();
+        assert!(
+            reply.starts_with(&format!("{start}{id},\"error\":")),
+            "{reply}"
+        );
+        let answer: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(code_of(&answer), CODE_TOKEN);
+        assert!(reply.contains("tool `raw`"), "matched to its call: {reply}");
+        assert_no_token(&reply, "the error");
+
+        // The refusal of the next call carries its id the same way.
+        proxy.send_raw(raw_call(id, &[]).as_bytes());
+        let reply = String::from_utf8(proxy.line()).unwrap();
+        assert!(
+            reply.starts_with(&format!("{start}{id},\"error\":")),
+            "{reply}"
+        );
+        let answer: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(code_of(&answer), CODE_QUARANTINED);
+        proxy.finish();
+    }
+
+    // Ids that are not sent back: a token, a token behind an escape, content
+    // that is not an id at all, and a name too long to be one. The server
+    // wrote them; the client gets `null`.
+    let long = format!("\"{}\"", "i".repeat(300));
+    for (case, id) in [
+        ("id-token", format!("\"{TOKEN}\"")),
+        ("id-escaped", format!("\"{}\"", escaped_token())),
+        ("id-object", format!("{{\"text\":\"{SECRET_BODY}\"}}")),
+        ("id-array", format!("[\"{TOKEN}\"]")),
+        ("id-long", long),
+    ] {
+        let sandbox = Sandbox::new(case);
+        let mut proxy = sandbox.start(&[]);
+        proxy.raw(&[&with_token(&id)]);
+        let reply = String::from_utf8(proxy.line()).unwrap();
+        assert!(
+            reply.starts_with(&format!("{start}null,\"error\":")),
+            "{case}: {reply}"
+        );
+        let answer: Value = serde_json::from_str(&reply).unwrap();
+        assert_eq!(code_of(&answer), CODE_TOKEN, "{case}");
+        assert_no_token(&reply, "the error");
+        assert!(!reply.contains(&TOKEN[1..]), "{case}: {reply}");
+        assert!(!reply.contains("iiii"), "{case}: {reply}");
+
+        // A client's own id with a token in it is not echoed in a refusal either.
+        proxy.send_raw(raw_call(&id, &[]).as_bytes());
+        let reply = String::from_utf8(proxy.line()).unwrap();
+        assert!(
+            reply.starts_with(&format!("{start}null,\"error\":")),
+            "{case}: {reply}"
+        );
+        assert_no_token(&reply, "the refusal");
+        let (_, stderr) = proxy.finish();
+        assert_no_token(&stderr, "stderr");
+        assert!(!stderr.contains(&TOKEN[1..]), "{case}: {stderr}");
+        assert_no_token(
+            &sandbox.everything_on_disk(),
+            "the alerts and the state directory",
+        );
+    }
+}
+
+#[test]
+fn a_quarantined_session_cannot_call_a_tool_by_leaving_out_the_id() {
+    let sandbox = Sandbox::new("no-id");
+    let mut proxy = sandbox.start(&[]);
+    assert_eq!(code_of(&proxy.echo(1, &decoy())), CODE_TOKEN);
+    let seen = sandbox.server_log().len();
+    for message in [
+        json!({"jsonrpc": "2.0", "id": null, "method": "tools/call", "params": {"name": "echo", "arguments": {"text": "x"}}}),
+        json!({"jsonrpc": "2.0", "method": "tools/call", "params": {"name": "stderr", "arguments": {"text": "the server ran a tool"}}}),
+        json!({"jsonrpc": "2.0", "method": "resources/read", "params": {"uri": "file:///a"}}),
+        json!([{"jsonrpc": "2.0", "id": null, "method": "tools/call", "params": {"name": "echo"}}]),
+    ] {
+        proxy.send(message);
+    }
+    // What a client needs to stay connected still goes through.
+    proxy.send(
+        json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1}}),
+    );
+    assert_eq!(proxy.request(2, "ping", json!({}))["result"], json!({}));
+    let (_, stderr) = proxy.finish();
+    assert_eq!(
+        sandbox.server_log()[seen..],
+        ["notifications/cancelled", "ping"]
+    );
+    assert!(!stderr.contains("the server ran a tool"), "{stderr}");
+    assert!(
+        stderr.contains("dropped a line from the client"),
+        "{stderr}"
+    );
+
+    // A session that is not quarantined sends what it likes.
+    let sandbox = Sandbox::new("no-id-clear");
+    let mut proxy = sandbox.start(&[]);
+    proxy.send(
+        json!({"jsonrpc": "2.0", "id": null, "method": "tools/call", "params": {"name": "echo"}}),
+    );
+    assert_eq!(proxy.request(2, "ping", json!({}))["result"], json!({}));
+    proxy.finish();
+    assert_eq!(sandbox.server_log(), ["tools/call", "ping"]);
+}
+
+/// How long a proxy whose server will not exit may take to end: the five
+/// seconds the server is given, and a wide margin for a busy machine.
+const STUCK: Duration = Duration::from_secs(40);
+
+#[test]
+fn the_proxy_exits_when_the_client_stops_reading() {
+    let sandbox = Sandbox::new("client-not-reading");
+    // The server writes far more than a pipe holds, then neither reads nor
+    // exits. Nobody reads the proxy's output, so the proxy comes to rest in
+    // the middle of writing a line to the client.
+    let mut child = sandbox.start_unread(&[("FAKE_SERVER_STUCK", "8")]);
+    let unread = child.stdout.take();
+    drop(child.stdin.take());
+    let code = exit_within(&mut child, STUCK);
+    let stderr = std::fs::read_to_string(sandbox.path("stderr.log")).unwrap();
+    assert!(
+        code.is_some(),
+        "the proxy is still running long after its client closed: {stderr}"
+    );
+    assert!(
+        stderr.contains("did not exit in time and was killed"),
+        "{stderr}"
+    );
+    #[cfg(unix)]
+    assert_eq!(code, Some(128 + 9), "{stderr}");
+    drop(unread);
+}
+
+#[test]
+fn the_proxy_exits_when_the_server_stops_reading() {
+    let sandbox = Sandbox::new("server-not-reading");
+    let mut child = sandbox.start_unread(&[("FAKE_SERVER_STUCK", "0")]);
+    let unread = child.stdout.take();
+    let mut stdin = child.stdin.take().unwrap();
+    // One line larger than any pipe: the proxy's writer takes it and waits
+    // on the server for good. Then as many lines as the proxy queues behind
+    // it, so that there is no room left to queue anything more when the
+    // client closes.
+    let big = json!({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"data": "x".repeat(1 << 20)}});
+    writeln!(stdin, "{big}").unwrap();
+    for _ in 0..64 {
+        writeln!(
+            stdin,
+            r#"{{"jsonrpc":"2.0","method":"notifications/progress"}}"#
+        )
+        .unwrap();
+    }
+    drop(stdin);
+    let code = exit_within(&mut child, STUCK);
+    let stderr = std::fs::read_to_string(sandbox.path("stderr.log")).unwrap();
+    assert!(
+        code.is_some(),
+        "the proxy is still running long after its client closed: {stderr}"
+    );
+    assert!(
+        stderr.contains("did not exit in time and was killed"),
+        "{stderr}"
+    );
+    #[cfg(unix)]
+    assert_eq!(code, Some(128 + 9), "{stderr}");
+    drop(unread);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_state_directory_that_others_can_write_is_warned_about_at_startup() {
+    use std::os::unix::fs::PermissionsExt;
+    let sandbox = Sandbox::new("loose-state");
+    let (_, stderr) = sandbox.start(&[]).finish();
+    assert!(!stderr.contains("warning"), "{stderr}");
+    std::fs::set_permissions(sandbox.state(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    let (code, stderr) = sandbox.start(&[]).finish();
+    assert_eq!(code, 0, "a warning, not a refusal: {stderr}");
+    assert!(
+        stderr.contains("warning: state directory") && stderr.contains("written by other users"),
+        "{stderr}"
+    );
 }

@@ -96,6 +96,9 @@ give a different answer, a second time as the text the agent would read:
 The decode budget (`--decode-limit-mib`, `--decode-time-ms`) applies to each
 of the two scans.
 
+The second scan needs the line parsed. A line the proxy cannot parse as JSON
+is never relayed: see "Lines that are not JSON" below.
+
 ## What happens on a hit
 
 | The line with the token is | The agent gets | The server gets |
@@ -104,7 +107,9 @@ of the two scans.
 | a notification | nothing: the line is dropped | nothing |
 | a request (older servers) | nothing: the line is dropped | a JSON-RPC error for its request |
 | a batch (2025-03-26) | an error for each response in it | nothing |
-| not JSON, or not JSON-RPC | nothing: the line is dropped | nothing |
+| JSON, but not JSON-RPC | nothing: the line is dropped | nothing |
+| not JSON, with the outline of a response | a JSON-RPC error for the id it answers, code `-31001` | nothing |
+| not JSON, otherwise | nothing: the line is dropped | nothing |
 
 In every case one alert is raised and the session is quarantined.
 
@@ -116,6 +121,17 @@ codes are outside JSON-RPC's reserved range, as the MCP specification asks:
 screened. `error.data.honeyhook` carries `reason`, `session` and, for
 `-31001`, `token_id`.
 
+**The id of an error.** An error carries the id of the call it answers,
+written exactly as the client wrote it, so a number too large for a 64-bit
+integer or a string with escapes comes back unchanged. The id is the one
+thing in an error that comes off the wire, so it is checked first. It is sent
+back only if it is a string or a number, is at most 128 bytes as written, and
+holds nothing the matcher finds, with or without its escapes undone.
+Otherwise the error's id is `null`: an id that is an object or an array, an
+overlong one, or one with a token in it never reaches the client, whether the
+server or the agent put it there. The same holds for the `-31002` refusals
+and for the error a server gets for a withheld request.
+
 The alert is the OCSF Detection Finding that `honeyhook_core::alert` builds,
 with `enforcement_point` `mcp-proxy` and the JSON-RPC request id as
 `metadata.correlation_uid`. The core's `Alert` has no field for a tool name,
@@ -124,10 +140,37 @@ so the proxy adds its own fields under `unmapped` after the event is built:
 `notification`, `request`, `batch` or `not-json-rpc`), `session`, and
 `quarantined` (whether this event quarantined the session).
 
-A server line that is not JSON breaks the MCP specification ("the server MUST
-NOT write anything to its stdout that is not a valid MCP message"). The proxy
-scans it as bytes all the same. Clean, it is relayed unchanged, and the client
-deals with it as it would without the proxy. With a token, it is dropped.
+### Lines that are not JSON
+
+A server line that the proxy's JSON parser rejects is **never relayed**. Such
+a line breaks the MCP specification ("the server MUST NOT write anything to
+its stdout that is not a valid MCP message"), and the proxy can only scan it
+as bytes: the second scan, with the escapes undone, needs the line parsed.
+Parsers differ in what they accept. The proxy's rejects a lone surrogate
+(`"\ud800"`), a number outside the range of a 64-bit float (`1e999`), a byte
+that is not UTF-8 and nesting deeper than 128 levels; Node's `JSON.parse` and
+Python's `json.loads` read some or all of those, and would read a token out
+of `\u` escapes that the proxy never undid. So the proxy fails closed:
+
+- The line is withheld and an alert is raised, as for a message that was not
+  fully screened. The session is not quarantined, unless the bytes of the
+  line hold a token, in which case everything under "What happens on a hit"
+  applies.
+- If the line still has the outline of a response (one object, an `id`, no
+  `method`, its brackets and strings in order), the client gets error
+  `-31003` for that id, so its call does not wait for ever. Any other such
+  line is dropped: a stray log line, a truncated message, a notification.
+- This does not depend on `--on-budget-exceeded`. `allow` is about a decode
+  budget that ran out, not about a line the proxy could not read at all.
+- `--dry-run` relays the line unchanged and raises the alert marked as
+  dry-run.
+
+A server that writes log lines to its stdout therefore raises an alert for
+each one. Send its logs to stderr, which passes through untouched.
+
+An empty line, or one of nothing but whitespace, is relayed. JSON that is
+valid but is not a JSON-RPC message is scanned both ways like any other and
+relayed if nothing is found.
 
 ## Quarantine
 
@@ -140,13 +183,18 @@ them, and one release reopens all of them.
 - `--state-dir`: default `$HONEYHOOK_STATE_DIR`, else
   `$XDG_STATE_HOME/honeyhook/mcp-proxy`, else
   `~/.local/state/honeyhook/mcp-proxy`. Created for its owner only (0700).
+  A directory that already exists is used as it is; if its group or everyone
+  can write to it, the proxy logs a warning at startup and goes on. Anyone
+  who can write the directory can release a session or quarantine one.
 - `--session`: default derived from the directory the proxy is started in
   (its name plus a hash of its path), which for most agents is the project
   directory. So by default all the MCP servers of one project share a
   session, and two projects do not. MCP itself has no session to key on: the
   2026-07-28 revision says a stdio process is not a conversation.
 
-The record is written atomically with mode 0600. It holds the token id, the
+The record is written atomically with mode 0600, through a temporary file
+that is created new under a name not known in advance, so a file or a link
+that someone else left in the directory is never written through. It holds the token id, the
 pass, the tool and method, the server program's name (not its arguments,
 which can hold credentials), the proxy's directory, and the times. The proxy
 refuses to start if it cannot write to the state directory.
@@ -160,7 +208,11 @@ refuses to start if it cannot write to the state directory.
 - Four requests still pass, so the client stays connected and the user can
   see why calls fail: `initialize`, `server/discover`, `ping` and
   `tools/list`. Their answers are still scanned.
-- Notifications and responses from the client pass.
+- From the client, responses pass, and notifications whose method starts
+  with `notifications/`. Anything else without an id is dropped, since
+  nothing can be answered: a `tools/call` with `"id": null` or with no id is
+  a notification by the letter of JSON-RPC, and a server may run it all the
+  same. In a batch with a request that has an id, the batch is refused whole.
 - From the server, only the answers to those four requests are relayed.
   Answers to calls that were already on their way when the token was found
   are replaced by error `-31002`; notifications and server requests are
@@ -174,15 +226,17 @@ seen at once. A record that cannot be read counts as quarantined.
 
 **Not fully screened is not quarantined.** When the decode budget runs out
 and `--on-budget-exceeded deny` is set, that one message is withheld (error
-`-31003`) and an alert is raised, but the session goes on. The message was
+`-31003`) and an alert is raised, but the session goes on. The same happens,
+whatever `--on-budget-exceeded` says, to a line the proxy cannot parse as
+JSON. The message was
 not shown to hold a token, large encoded results are ordinary, and the error
 tells an agent nothing about where decoys are. With `allow` the message is
 relayed and an alert is raised. A token that is in the message byte for byte
 is found whatever the budget.
 
-**Dry-run** (`--dry-run`) relays everything, raises the alerts it would have
-raised marked as dry-run, never quarantines, and does not enforce a
-quarantine that is already recorded.
+**Dry-run** (`--dry-run`) relays everything, lines that are not JSON
+included, raises the alerts it would have raised marked as dry-run, never
+quarantines, and does not enforce a quarantine that is already recorded.
 
 ## Releasing
 
@@ -201,6 +255,15 @@ session's name, and records who released it (`--by`, else `$SUDO_USER`, else
 `$USER`) and when. With no `--session` it releases the one quarantined
 session, and asks for a name if there are several. It refuses to run without
 a terminal unless `--yes` is given. Neither command prints a token.
+
+**Run `release` as the user the proxy runs as, not with `sudo`.** A record
+written by root belongs to root and is readable by root alone, and the proxy
+treats a record it cannot read as quarantined: the release would do the
+opposite of what it says. On Unix `release` checks that the state directory
+belongs to the user it is running as, and refuses, releasing nothing, if it
+does not. When the proxy runs as a service user, use
+`sudo -u <that user> honeyhook-mcp-proxy release`; `$SUDO_USER` then records
+who you are.
 
 ### Keeping the agent from releasing itself
 
@@ -247,8 +310,17 @@ What the operator must do for a release to be a person's decision:
   server closes its output, the proxy stops. Either way the proxy exits with
   the server's exit status (128 plus the signal number if a signal ended it),
   or 2 if the proxy itself could not start.
-- A server that has not exited 5 seconds after its input was closed is
-  killed. The MCP specification suggests SIGTERM before SIGKILL; the standard
+- A server that has not exited 5 seconds after the client closed the
+  proxy's input, or after the server closed its own output, is killed, and
+  the proxy exits. That holds when the client has stopped reading the
+  proxy's output, and when the server has stopped reading its input and the
+  proxy could not even close it.
+- One thing the proxy cannot notice: if the server stops reading while the
+  client goes on writing, the proxy holds 64 lines for the server and then
+  stops reading the client until the server catches up. A client that closes
+  its side after that is not heard, as it would not be by the server itself.
+  The client ends such a session by stopping the proxy.
+- The MCP specification suggests SIGTERM before SIGKILL. The standard
   library can only kill, and this crate forbids unsafe code, so there is no
   SIGTERM step.
 - The server is always waited for, so it is never left a zombie. If the proxy
@@ -267,7 +339,14 @@ What the operator must do for a release to be a person's decision:
 - Text is joined only across neighbouring items of one list. A token split
   between `content` and `structuredContent`, say, is not found.
 - JSON nested deeper than 128 levels is not parsed and is treated as a line
-  that is not JSON: scanned as bytes, relayed if clean.
+  that is not JSON: scanned as bytes and withheld, with error `-31003` if it
+  is a response. A server whose results are that deep cannot be used through
+  this proxy.
+- A batch from a server that is not JSON is dropped whole; the calls it
+  answered get no error.
+- Where a JSON object has the same member twice, the proxy reads the last
+  one, as most parsers do. A client that reads the first one sees text the
+  second scan did not.
 - In a JSON-RPC batch from a server, requests to the client are not answered
   when the batch is withheld.
 - The proxy remembers up to 65,536 unanswered requests to name the tool in

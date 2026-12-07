@@ -11,6 +11,8 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 use std::time::UNIX_EPOCH;
 
@@ -21,6 +23,8 @@ use serde_json::json;
 const VERSION: u64 = 1;
 /// The longest session name accepted.
 const MAX_SESSION_LEN: usize = 64;
+/// How many names are tried for a temporary file before giving up.
+const NAME_ATTEMPTS: usize = 32;
 
 /// Why a session was quarantined. Every field is safe to show: none holds a
 /// token or tool output.
@@ -201,9 +205,52 @@ impl Store {
             builder.mode(0o700);
         }
         builder.create(&self.dir).map_err(error)?;
-        let probe = self.temporary("probe");
-        std::fs::File::create(&probe).map_err(error)?;
+        let (probe, file) = self.create_temporary("probe").map_err(error)?;
+        drop(file);
         std::fs::remove_file(&probe).map_err(error)
+    }
+
+    /// What an operator should know about the state directory before relying
+    /// on it: on Unix, that users other than its owner can write to it, and
+    /// so can release a session, or plant a record that quarantines one.
+    pub fn warnings(&self) -> Vec<String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&self.dir).map(|found| found.permissions().mode());
+            if let Ok(mode) = mode {
+                if mode & 0o022 != 0 {
+                    return vec![format!(
+                        "state directory {} can be written by other users (mode {:04o}): anyone who can write it can release a session or quarantine one. Make it writable by its owner only (chmod 700)",
+                        self.dir.display(),
+                        mode & 0o7777
+                    )];
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    /// Checks, on Unix, that this process runs as the user who owns the state
+    /// directory. A record written by anyone else (by root, under `sudo`)
+    /// would belong to that user and be readable by them alone, and a record
+    /// the proxy cannot read counts as quarantined: the release would have
+    /// the opposite effect. Elsewhere there is nothing to check.
+    pub fn check_owner(&self) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let error = |e: std::io::Error| format!("state directory {}: {e}", self.dir.display());
+            let owner = std::fs::metadata(&self.dir).map_err(error)?.uid();
+            // The standard library does not say which user the process runs
+            // as; a file it creates does.
+            let (probe, file) = self.create_temporary("probe").map_err(error)?;
+            let me = file.metadata().map(|found| found.uid());
+            drop(file);
+            let _ = std::fs::remove_file(&probe);
+            owner_matches(owner, me.map_err(error)?, &self.dir)?;
+        }
+        Ok(())
     }
 
     /// Reads the record. `Ok(None)` when there is none, which means the
@@ -257,6 +304,7 @@ impl Store {
                 Released::Replaced,
             ),
         };
+        self.check_owner()?;
         self.write(&Record {
             quarantined: false,
             released_at_ms: Some(now_ms),
@@ -266,14 +314,39 @@ impl Store {
         Ok(outcome)
     }
 
-    fn temporary(&self, purpose: &str) -> PathBuf {
-        // The process id keeps two proxies that share a session from writing
-        // the same temporary file.
-        self.dir.join(format!(
-            ".{}.{}.{purpose}",
-            self.session,
-            std::process::id()
-        ))
+    /// Creates a new file in the state directory, for its owner only, under
+    /// a name that was not there before and that nobody could have known in
+    /// advance. An existing file, or a link put there by someone else, is
+    /// never opened: the file is created or the name is given up.
+    fn create_temporary(&self, purpose: &str) -> std::io::Result<(PathBuf, std::fs::File)> {
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut last = None;
+        for _ in 0..NAME_ATTEMPTS {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |since| since.as_nanos());
+            let path = self.dir.join(format!(
+                ".{}.{}.{nanos:x}.{}.{purpose}",
+                self.session,
+                std::process::id(),
+                COUNT.fetch_add(1, Ordering::Relaxed)
+            ));
+            match options.open(&path) {
+                Ok(file) => return Ok((path, file)),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or_else(|| std::io::ErrorKind::AlreadyExists.into()))
     }
 
     /// Writes the record readable by its owner only, replacing the old one in
@@ -281,29 +354,29 @@ impl Store {
     fn write(&self, record: &Record) -> Result<(), String> {
         let path = self.path();
         let error = |e: std::io::Error| format!("{}: {e}", path.display());
-        let temporary = self.temporary("tmp");
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(error)?;
-        #[cfg(unix)]
-        {
-            // `mode` only applies when the file is created; a leftover
-            // temporary file would keep whatever permissions it had.
-            use std::os::unix::fs::PermissionsExt;
-            file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                .map_err(error)?;
-        }
-        file.write_all(record.to_json(&self.session).as_bytes())
-            .map_err(error)?;
-        file.sync_all().map_err(error)?;
+        let (temporary, mut file) = self.create_temporary("tmp").map_err(error)?;
+        let written = file
+            .write_all(record.to_json(&self.session).as_bytes())
+            .and_then(|()| file.sync_all());
         drop(file);
-        std::fs::rename(&temporary, &path).map_err(error)
+        let written = written.and_then(|()| std::fs::rename(&temporary, &path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        written.map_err(error)
     }
+}
+
+/// Whether the user this process runs as (`me`) owns the state directory.
+#[cfg(unix)]
+fn owner_matches(owner: u32, me: u32, dir: &Path) -> Result<(), String> {
+    if owner == me {
+        return Ok(());
+    }
+    Err(format!(
+        "state directory {} belongs to user id {owner}, and this command is running as user id {me}. A record written now could not be read by the proxy, which would treat the session as still quarantined. Nothing was released. Run `honeyhook-mcp-proxy release` as the user the proxy runs as, without sudo",
+        dir.display()
+    ))
 }
 
 /// The names of the sessions that have a record in `dir`, sorted. Empty when
@@ -551,6 +624,88 @@ mod tests {
         // Nothing but the record is left behind.
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
         assert_eq!(left.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn temporary_files_are_new_and_never_follow_what_is_already_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("temporary");
+        let store = Store::new(&dir, "s1").unwrap();
+        store.prepare().unwrap();
+
+        // Two in a row never share a name, and each is the owner's alone.
+        let (one, _) = store.create_temporary("tmp").unwrap();
+        let (two, _) = store.create_temporary("tmp").unwrap();
+        assert_ne!(one, two);
+        let mode = std::fs::metadata(&one).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        for path in [&one, &two] {
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            assert!(name.starts_with(".s1.") && name.ends_with(".tmp"), "{name}");
+            // More than the session and the process id: those can be guessed.
+            assert_ne!(name, format!(".s1.{}.tmp", std::process::id()));
+        }
+        std::fs::remove_file(&one).unwrap();
+        std::fs::remove_file(&two).unwrap();
+
+        // The name the proxy used to write through. A link left there by
+        // someone else who can write the directory is not followed.
+        let victim = dir.join("victim");
+        std::fs::write(&victim, "untouched").unwrap();
+        for purpose in ["tmp", "probe"] {
+            let old_name = dir.join(format!(".s1.{}.{purpose}", std::process::id()));
+            std::os::unix::fs::symlink(&victim, &old_name).unwrap();
+        }
+        store.prepare().unwrap();
+        store.quarantine(&reason(), 1).unwrap();
+        store.release("ana", 2).unwrap();
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "untouched");
+        assert!(!store.read().unwrap().unwrap().quarantined);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_state_directory_others_can_write_is_warned_about() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = scratch("writable");
+        let store = Store::new(&dir, "s1").unwrap();
+        store.prepare().unwrap();
+        assert_eq!(store.warnings(), Vec::<String>::new());
+        for mode in [0o770, 0o777, 0o702, 0o1777] {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(mode)).unwrap();
+            let warnings = store.warnings();
+            assert_eq!(warnings.len(), 1, "{mode:o}");
+            assert!(
+                warnings[0].contains("written by other users"),
+                "{warnings:?}"
+            );
+        }
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o750)).unwrap();
+        assert!(store.warnings().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_owner_of_the_state_directory_releases() {
+        let dir = scratch("owner");
+        let store = Store::new(&dir, "s1").unwrap();
+        store.prepare().unwrap();
+        // This process owns the directory it made.
+        assert_eq!(store.check_owner(), Ok(()));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert!(left.is_empty(), "the check leaves nothing behind");
+
+        // Root, under sudo, releasing a session of user 501.
+        assert_eq!(owner_matches(501, 501, &dir), Ok(()));
+        let refusal = owner_matches(501, 0, &dir).unwrap_err();
+        assert!(refusal.contains("user id 501"), "{refusal}");
+        assert!(refusal.contains("running as user id 0"), "{refusal}");
+        assert!(refusal.contains("Nothing was released"), "{refusal}");
+        assert!(refusal.contains("without sudo"), "{refusal}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
