@@ -1,0 +1,23 @@
+[
+  {
+    "name": "anthropics/honeytokens",
+    "mode": "exact",
+    "version": "0.2.0 at 0d5f487",
+    "command": ["{python}", "{bench}/adapters/hook_server.py", "--binary", "{bin:upstream}"]
+  },
+  {
+    "name": "honeyhook",
+    "mode": "exact-only",
+    "version": "v0.1 development",
+    "command": ["{python}", "{bench}/adapters/hook_server.py", "--binary", "{bin:honeyhook}"]
+  },
+  {
+    "name": "honeyhook",
+    "mode": "decoding",
+    "version": "v0.1 development",
+    "command": [
+      "{python}", "{bench}/adapters/hook_server.py", "--binary", "{bin:honeyhook}",
+      "--arg=--passes", "--arg=all", "--arg=--on-budget-exceeded", "--arg=deny"
+    ]
+  }
+]

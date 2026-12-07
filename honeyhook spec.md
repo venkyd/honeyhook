@@ -381,7 +381,7 @@ A public corpus and harness that scores any honeytoken detector on the same inpu
 
 4.  Detectors: the harness runs every detector over the corpus.
 
-5.  Scoreboard: results are published as a table and a chart.
+5.  Scoreboard: results are published as a table and a chart. Until the repositories are public, the scoreboard is the committed `bench/results/latest/SCOREBOARD.md`; CI regenerates it and fails if the committed copy is out of date.
 
 **Transform tiers**
 
@@ -421,9 +421,11 @@ Tier 4 is beyond any string matcher. It is included and reported as a known limi
 
 Two contracts, because a process started per transcript cannot give meaningful speed numbers.
 
-- Correctness: the adapter is given the token list for the run as a file, then one transcript on stdin, and prints `allow` or `deny`.
+- Correctness, as built: an adapter is a program started once with the path of the token list. It prints `ready`, then reads request file paths from stdin, one per line, and prints `allow`, `deny` or `error` for each. One long-lived process lets a server detector start once, and passing paths keeps binary request bodies out of the protocol.
 
 - Speed: the detector runs as a long-lived process loaded with the same token list, and the harness sends it transcripts over its native interface (HTTP for a server, an in-process call for a library).
+
+Both honeyhook and upstream are tested through their real interface: one shared adapter starts the server binary, then signs and posts each request as Anthropic would. A third, twenty-line reference adapter is the example to copy.
 
 Adapters ship for honeyhook and for the upstream server, each pinned to an exact version. Others submit an adapter by pull request.
 

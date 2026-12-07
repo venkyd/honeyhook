@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. The core crate, the hook server and the CLI work (v0.1 milestones 1 to 7). Nothing has been benchmarked yet.
+**Status:** pre-release. The core crate, the hook server, the CLI and the evasion benchmark work (v0.1 milestones 1 to 8). Speed has not been measured yet.
 
 The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
@@ -51,6 +51,10 @@ honeyhook verify --manifest manifest.json --placements placements.json
 - Neither command prints a token, so both are safe to run inside an agent session that is itself being screened. Both files are written readable by their owner only.
 - `verify` exits 1 if anything has drifted: a token edited out, a file deleted, a retired token still planted, an active token with no placement.
 - Planting is manual in this version: copy each token from the manifest to its location.
+
+## Benchmark
+
+[`bench/`](bench/README.md) holds a public evasion benchmark: a corpus generated from a seed, and a harness that scores any detector on it. The current results, for upstream and for honeyhook in both modes, are in [`bench/results/latest/SCOREBOARD.md`](bench/results/latest/SCOREBOARD.md). It reports what honeyhook misses as well as what it catches.
 
 ## Build
 

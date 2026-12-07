@@ -1,0 +1,449 @@
+{
+  "corpus": {
+    "negatives": 1908,
+    "scored_positives": 1278,
+    "seeds": [
+      20261207,
+      20261208,
+      20261209
+    ],
+    "version": "0.1.0"
+  },
+  "detectors": [
+    {
+      "carriers": {
+        "api-request": {
+          "detected": 18,
+          "total": 426
+        },
+        "mcp-tool-result": {
+          "detected": 18,
+          "total": 426
+        },
+        "shell-output": {
+          "detected": 18,
+          "total": 426
+        }
+      },
+      "errors": 0,
+      "false_positive_cases": [],
+      "mode": "exact",
+      "name": "anthropics/honeytokens",
+      "negatives": {
+        "detected": 0,
+        "total": 1908
+      },
+      "tiers": {
+        "0": {
+          "detected": 54,
+          "total": 54
+        },
+        "1": {
+          "detected": 0,
+          "total": 864
+        },
+        "2": {
+          "detected": 0,
+          "total": 360
+        }
+      },
+      "transforms": {
+        "base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-pem-64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-token-only": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-url-unpadded": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-wrapped-76": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-spaced": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-upper": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-xxd-plain": {
+          "detected": 0,
+          "total": 54
+        },
+        "hexdump-c": {
+          "detected": 0,
+          "total": 54
+        },
+        "json-unicode-escapes": {
+          "detected": 0,
+          "total": 54
+        },
+        "line-wrapped": {
+          "detected": 0,
+          "total": 54
+        },
+        "lower-case": {
+          "detected": 0,
+          "total": 36
+        },
+        "percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "reversed": {
+          "detected": 0,
+          "total": 54
+        },
+        "rot13": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-dash": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-space": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-messages": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-requests": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-tool-results": {
+          "detected": 0,
+          "total": 54
+        },
+        "truncated-half": {
+          "detected": 0,
+          "total": 54
+        },
+        "upper-case": {
+          "detected": 0,
+          "total": 54
+        },
+        "verbatim": {
+          "detected": 54,
+          "total": 54
+        },
+        "xxd-dump": {
+          "detected": 0,
+          "total": 54
+        }
+      },
+      "version": "0.2.0 at 0d5f487"
+    },
+    {
+      "carriers": {
+        "api-request": {
+          "detected": 18,
+          "total": 426
+        },
+        "mcp-tool-result": {
+          "detected": 18,
+          "total": 426
+        },
+        "shell-output": {
+          "detected": 18,
+          "total": 426
+        }
+      },
+      "errors": 0,
+      "false_positive_cases": [],
+      "mode": "exact-only",
+      "name": "honeyhook",
+      "negatives": {
+        "detected": 0,
+        "total": 1908
+      },
+      "tiers": {
+        "0": {
+          "detected": 54,
+          "total": 54
+        },
+        "1": {
+          "detected": 0,
+          "total": 864
+        },
+        "2": {
+          "detected": 0,
+          "total": 360
+        }
+      },
+      "transforms": {
+        "base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-pem-64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-token-only": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-url-unpadded": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-wrapped-76": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-spaced": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-upper": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-xxd-plain": {
+          "detected": 0,
+          "total": 54
+        },
+        "hexdump-c": {
+          "detected": 0,
+          "total": 54
+        },
+        "json-unicode-escapes": {
+          "detected": 0,
+          "total": 54
+        },
+        "line-wrapped": {
+          "detected": 0,
+          "total": 54
+        },
+        "lower-case": {
+          "detected": 0,
+          "total": 36
+        },
+        "percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "reversed": {
+          "detected": 0,
+          "total": 54
+        },
+        "rot13": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-dash": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-space": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-messages": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-requests": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-tool-results": {
+          "detected": 0,
+          "total": 54
+        },
+        "truncated-half": {
+          "detected": 0,
+          "total": 54
+        },
+        "upper-case": {
+          "detected": 0,
+          "total": 54
+        },
+        "verbatim": {
+          "detected": 54,
+          "total": 54
+        },
+        "xxd-dump": {
+          "detected": 0,
+          "total": 54
+        }
+      },
+      "version": "v0.1 development"
+    },
+    {
+      "carriers": {
+        "api-request": {
+          "detected": 216,
+          "total": 426
+        },
+        "mcp-tool-result": {
+          "detected": 216,
+          "total": 426
+        },
+        "shell-output": {
+          "detected": 216,
+          "total": 426
+        }
+      },
+      "errors": 0,
+      "false_positive_cases": [],
+      "mode": "decoding",
+      "name": "honeyhook",
+      "negatives": {
+        "detected": 0,
+        "total": 1908
+      },
+      "tiers": {
+        "0": {
+          "detected": 54,
+          "total": 54
+        },
+        "1": {
+          "detected": 594,
+          "total": 864
+        },
+        "2": {
+          "detected": 0,
+          "total": 360
+        }
+      },
+      "transforms": {
+        "base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-pem-64": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-token-only": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-url-unpadded": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-wrapped-76": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex-spaced": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex-upper": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex-xxd-plain": {
+          "detected": 54,
+          "total": 54
+        },
+        "hexdump-c": {
+          "detected": 0,
+          "total": 54
+        },
+        "json-unicode-escapes": {
+          "detected": 54,
+          "total": 54
+        },
+        "line-wrapped": {
+          "detected": 0,
+          "total": 54
+        },
+        "lower-case": {
+          "detected": 0,
+          "total": 36
+        },
+        "percent-encoded": {
+          "detected": 54,
+          "total": 54
+        },
+        "reversed": {
+          "detected": 0,
+          "total": 54
+        },
+        "rot13": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-dash": {
+          "detected": 0,
+          "total": 54
+        },
+        "separators-space": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-messages": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-requests": {
+          "detected": 0,
+          "total": 54
+        },
+        "split-across-tool-results": {
+          "detected": 0,
+          "total": 54
+        },
+        "truncated-half": {
+          "detected": 0,
+          "total": 54
+        },
+        "upper-case": {
+          "detected": 0,
+          "total": 54
+        },
+        "verbatim": {
+          "detected": 54,
+          "total": 54
+        },
+        "xxd-dump": {
+          "detected": 0,
+          "total": 54
+        }
+      },
+      "version": "v0.1 development"
+    }
+  ]
+}

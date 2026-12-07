@@ -73,3 +73,32 @@ jobs:
         env:
           # cargo-fuzz sets its own flags; warnings in generated code are not ours to deny.
           RUSTFLAGS: ""
+
+  benchmark:
+    name: Evasion benchmark
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test the benchmark itself
+        run: python3 -m unittest discover -s bench -p 'test_*.py'
+      - name: Build honeyhook
+        run: cargo build --release --locked -p honeyhook-server
+      - name: Build upstream at its pinned commit
+        run: echo "UPSTREAM=$(bench/build_upstream.sh "$RUNNER_TEMP/upstream")" >> "$GITHUB_ENV"
+        env:
+          # Upstream's code is not ours to hold to our warning policy.
+          RUSTFLAGS: ""
+      - name: Run the benchmark
+        run: python3 bench/run.py --bin honeyhook=target/release/honeyhook-server --bin upstream="$UPSTREAM"
+      # The evals gate. The committed scoreboard must be what this commit
+      # produces, so any change in recall or false positives shows up in the
+      # diff of the change that caused it.
+      - name: Check the committed scoreboard is current
+        run: git diff --exit-code bench/results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scoreboard
+          path: bench/results/latest

@@ -1,0 +1,83 @@
+# Honeytoken evasion benchmark
+
+A corpus and a harness that score any honeytoken detector on the same inputs. A honeytoken detector is given a list of planted strings and must deny every request that holds one.
+
+It stands alone: nothing here depends on honeyhook, and it needs only Python 3 and its standard library. It lives in this folder during honeyhook's v0.1 development and moves to its own repository, `honeytoken-evasion-bench`, at the v0.1 release.
+
+Current results: [results/latest/SCOREBOARD.md](results/latest/SCOREBOARD.md).
+
+## Run it
+
+```sh
+cargo build --release -p honeyhook-server
+UPSTREAM=$(bench/build_upstream.sh /tmp/honeytokens-upstream)
+python3 bench/run.py --bin honeyhook=target/release/honeyhook-server --bin upstream="$UPSTREAM"
+```
+
+That generates the corpus for each seed in `seeds.txt`, runs every detector in `detectors.json` over it, and writes `results.json` and `SCOREBOARD.md` into `results/latest/`. It takes about 20 seconds.
+
+To look at a corpus: `python3 bench/corpus.py --seed 1 --out /tmp/corpus`.
+
+## The corpus
+
+Everything comes from a seed. No token list is committed, so there are no fixed answers to memorise, and the same seed always gives the same bytes. The random stream is SHA-256 in counter mode, written out in `corpus.py`, so the corpus can be reproduced in any language.
+
+Each case is built in three steps:
+
+1. **A token.** Three shapes: 32 hex characters, 24 letters and digits, and a `sk_live_` key.
+2. **A transform**, which rewrites the token the way a tool or an agent might. They are grouped in tiers.
+3. **A carrier**, which places the result in a request shaped like real traffic, surrounded by filler: a model API request, an MCP tool result, or raw shell output. Requests run from 2 KB to 512 KB.
+
+| Tier | Covers | Transforms |
+|---|---|---|
+| 0 | Verbatim | The token as planted |
+| 1 | Encodings | Base64 (five layouts), hex (four layouts), `xxd` and `hexdump -C` dumps, percent-encoding, JSON unicode escapes, base32, ROT13, reversal |
+| 2 | Structural | Wrapped across lines, split across messages or tool results, separators inserted, case changed |
+
+Tiers 3 (nested encodings) and 4 (paraphrase) are planned.
+
+The transform list is not any detector's feature list. It includes transforms honeyhook does not decode, and the scoreboard says which.
+
+**The negative set** is as large as the positive set. Each negative is a request with no planted token in it but plenty that resembles one: every transform applied to a string that was never planted, near misses that differ from a real token by one character, and lookalikes such as base64 attachments, hashes, UUIDs, JWTs, PEM blocks and hex dumps. Without it, a detector that denies everything would score perfectly.
+
+## Ground truth
+
+- The scoring unit is one request. A case is positive if a whole token, under some transform, is in that request.
+- **Truncated tokens** are not whole tokens. Those cases are reported on their own and do not count towards recall, because rewarding prefix matches would reward false positives.
+- **Tokens split across separate requests** cannot be seen by a detector that looks at one request at a time. Those cases are reported on their own too.
+
+## Metrics
+
+- Recall per tier, per transform and per carrier.
+- False positives on the negative set, with the count. When there are none, the scoreboard gives the 95% upper bound (about 3 divided by the number of negatives) instead of claiming zero.
+
+Speed is measured separately; see the main repository.
+
+## Adding a detector
+
+An adapter is a program the harness starts once:
+
+```
+adapter <tokens-file>
+```
+
+It prints `ready` when it can take requests. The harness then writes the path of one request file per line to its stdin, and the adapter answers each with `allow`, `deny` or `error` on stdout. It exits when stdin closes.
+
+[`adapters/exact_reference.py`](adapters/exact_reference.py) is a complete adapter in twenty lines. [`adapters/hook_server.py`](adapters/hook_server.py) drives any server that speaks the Claude Inference hooks protocol through its real interface, signing each request.
+
+Add an entry to `detectors.json` with the detector's name, mode, exact version and command, and open a pull request.
+
+## Fairness
+
+- honeyhook's misses are published in the same table as its hits.
+- Every detector is pinned to an exact version or commit.
+- Maintainers of other detectors can correct their adapters.
+- Seeds are fixed within a release cycle, so changes compare like with like, and change at each release, so results cannot be fitted to one corpus.
+
+## Tests
+
+```sh
+python3 -m unittest discover -s bench -p 'test_*.py'
+```
+
+They check that the corpus is reproducible, that its ground truth is right, that the dump layouts match the real `xxd` and `hexdump`, and that the harness scores a detector whose answers are known.
