@@ -61,6 +61,7 @@ Reserved `reference_id` values:
 |---|---|
 | `budget-exceeded` | A decoding limit was reached and the policy is deny |
 | `body-too-large` | The body was over the enforcement point's size limit |
+| `body-encoded` | The body has a `content-encoding` (it is compressed), so it was not screened |
 | `body-not-fully-seen` | The host did not give the enforcement point the whole body |
 | `body-unreadable` | The body could not be read |
 
@@ -84,7 +85,10 @@ This is the protocol of `anthropics/honeytokens`; honeyhook's server passes that
 | Token found | 403 | deny reply |
 | Not fully screened, policy deny (decode limit) | 403 | deny reply, `budget-exceeded` |
 | Body over the size limit, policy deny | 413 | deny reply, `body-too-large` |
+| Body with a `content-encoding` other than `identity`, policy deny | 415 | deny reply, `body-encoded` |
 | Body unreadable | 400 | deny reply, `body-unreadable` |
+
+A compressed body must not be passed off as screened: an enforcement point that does not decompress treats it as not fully screened. (The Envoy filter answers 403 with `body-not-fully-seen` for this case and for an oversized message, since Envoy carries the answer.) Request trailers are part of the body and are screened; headers and the URL are not.
 
 On a refusal the upstream must not receive the request. A gateway that has already forwarded part of a body when it finds a token (Envoy's streamed mode) must say so in its documentation: that is detection with a late cut-off, not prevention.
 

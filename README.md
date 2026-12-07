@@ -130,7 +130,9 @@ let layer = ScreenLayer::new(MatcherHandle::new(set), BudgetPolicy::Deny);
 let app = axum::Router::new().route("/v1/messages", post(forward)).layer(layer);
 ```
 
-- A token gives 403 with the hook server's deny JSON. A body over the size limit (64 MiB by default) gives 413 when the policy is `Deny`, and is forwarded with only its first 64 MiB screened when it is `Allow`.
+- A token gives 403 with the hook server's deny JSON. A body over the size limit (64 MiB by default), or one split into so many tiny frames that holding them costs as much, gives 413 when the policy is `Deny`, and is forwarded with only its first 64 MiB screened when it is `Allow`.
+- A compressed body (`Content-Encoding`) is not screened: 415 under `Deny`, forwarded with an alert under `Allow`. Decompress before this layer if you accept compressed requests.
+- Request trailers are screened; headers and the URL are not.
 - The budget policy has no default: you choose `Allow` or `Deny` when you build the layer.
 - A tenant header can select a per-tenant token set. Whoever sets that header chooses the token set, so a trusted front end must set or overwrite it.
 - `MatcherHandle::replace` swaps the token set while requests are in flight.
