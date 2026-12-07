@@ -65,7 +65,7 @@ http_filters:
 | `request_header_mode` | `SEND` (Envoy's default) | The alert's request reference is the `x-request-id` header. With `SKIP` the filter still works; alerts have no reference. |
 | `response_*_mode` | `SKIP`, `NONE`, `SKIP` | Responses are not scanned. If they are sent anyway the filter continues them untouched. |
 | `failure_mode_allow` | `false` (Envoy's default) | When the filter is down or fails, the client gets a `500` and nothing goes upstream unscreened. `true` lets every request through while the filter is down. |
-| `message_timeout` | above `--decode-time-ms` when decoding is on | Envoy's default is 200 ms. An answer that comes later counts as a failure of the filter. |
+| `message_timeout` | above `--decode-time-ms` when decoding is on; above twice that in `STREAMED` mode, where one chunk is scanned twice (once joined to the end of the previous one) | Envoy's default is 200 ms. An answer that comes later counts as a failure of the filter. |
 | `observability_mode` | `false` (Envoy's default) | With `true` Envoy forwards without waiting and ignores the answer. The filter then only raises alerts. |
 | buffer limit | at most `--max-message-mib` | In `BUFFERED` mode Envoy answers a body over its buffer limit with `413`. The limit is the listener's `per_connection_buffer_limit_bytes` (1 MiB by default), or a route's `request_body_buffer_limit`. |
 
@@ -117,6 +117,10 @@ the request continue. Either way an alert is raised.
 - A message from Envoy was over `--max-message-mib`. Its body is not read.
 - Envoy is set not to send bodies (`request_body_mode: NONE`) and the request
   has one.
+- The request has a `content-encoding` other than `identity`. The filter
+  would see compressed bytes, and a token inside them would be missed. To
+  accept compressed requests, put Envoy's decompressor filter before
+  `ext_proc`, so that the filter is shown the plain body.
 
 The second and fourth are recognised from the `protocol_config` that Envoy
 puts in the first message of each stream. An Envoy too old to send it (the
@@ -129,6 +133,14 @@ cut-short body, because Envoy marks its body message as not the last. That
 errs on the side of the policy; it was not tried against a real Envoy.
 
 A token found in the part the filter did see is denied whatever the policy.
+
+A `request_body_mode` this build does not know ends the stream with an error,
+as the two unsupported modes do.
+
+## What is not screened
+
+Only the request body is. A token in the URL, in a header or in trailers
+continues, and so does anything in the response.
 
 ## What the client sees
 
@@ -171,6 +183,12 @@ fill the alert stream. So:
 - never expose the port to the internet or to the workloads being screened.
 
 The filter prints a warning at startup when its address is not loopback.
+
+The filter does not limit connections, streams per connection, idle time or
+scans running at once. Each stream can hold one message of up to
+`--max-message-mib` (about twice that in memory while it is decoded). With
+only Envoy able to reach the port, Envoy's own limits bound all of this; an
+exposed port would not be bounded.
 
 ## Try it
 

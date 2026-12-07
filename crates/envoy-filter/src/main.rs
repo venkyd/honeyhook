@@ -572,11 +572,15 @@ enum Unscreened {
     /// The request has a body and Envoy is set not to send it
     /// (`request_body_mode: NONE`, which is Envoy's default).
     NotSent,
+    /// The body is compressed (`content-encoding`), so a token inside it
+    /// would not be seen.
+    Encoded,
 }
 
 /// The screening of one HTTP request: one ext_proc stream.
 struct Exchange<'a> {
     screener: &'a Screener,
+    matcher: &'a Matcher,
     scanner: StreamScanner<'a>,
     started: Instant,
     /// The request's `x-request-id`, once its headers have been seen.
@@ -600,6 +604,7 @@ impl<'a> Exchange<'a> {
     fn new(screener: &'a Screener, matcher: &'a Matcher) -> Exchange<'a> {
         Exchange {
             screener,
+            matcher,
             scanner: matcher.stream(),
             started: Instant::now(),
             request_id: None,
@@ -616,10 +621,20 @@ impl<'a> Exchange<'a> {
     fn handle(&mut self, message: ProcessingRequest) -> Step {
         if let Some(protocol) = message.protocol_config {
             self.body_mode = BodySendMode::try_from(protocol.request_body_mode).ok();
-            // In these two modes Envoy forwards only what the processor sends
-            // back; a plain "continue" would drop the body.
-            if let Some(BodySendMode::FullDuplexStreamed | BodySendMode::Grpc) = self.body_mode {
-                let why = "request_body_mode FULL_DUPLEX_STREAMED and GRPC are not supported; use BUFFERED, BUFFERED_PARTIAL or STREAMED";
+            // In FULL_DUPLEX_STREAMED and GRPC modes Envoy forwards only what
+            // the processor sends back; a plain "continue" would drop the
+            // body. A mode this build does not know cannot be screened
+            // safely either, so it is refused the same way.
+            if !matches!(
+                self.body_mode,
+                Some(
+                    BodySendMode::None
+                        | BodySendMode::Streamed
+                        | BodySendMode::Buffered
+                        | BodySendMode::BufferedPartial
+                )
+            ) {
+                let why = "this request_body_mode is not supported; use BUFFERED, BUFFERED_PARTIAL or STREAMED";
                 self.log(Some("error"), why);
                 return Step::Fail(Status::unimplemented(why));
             }
@@ -628,9 +643,16 @@ impl<'a> Exchange<'a> {
         let observed = message.observability_mode;
         let response = match message.request {
             Some(Request::RequestHeaders(headers)) => {
-                self.request_id = request_id(&headers);
+                // The id goes into alerts, so one that holds a token is dropped.
+                self.request_id = request_id(&headers)
+                    .filter(|id| matches!(self.matcher.scan(id.as_bytes()), Verdict::Allow));
                 if headers.end_of_stream {
                     self.finish();
+                } else if compressed(&headers) {
+                    // The body would be scanned as compressed bytes.
+                    if let Some(stop) = self.unscreened(Unscreened::Encoded, observed) {
+                        return stop;
+                    }
                 } else if self.body_mode == Some(BodySendMode::None) {
                     // A body follows and the filter will never be shown it.
                     if let Some(stop) = self.unscreened(Unscreened::NotSent, observed) {
@@ -765,6 +787,10 @@ impl<'a> Exchange<'a> {
                 DENY_UNSEEN,
                 "Envoy is set not to send request bodies (request_body_mode NONE)",
             ),
+            Unscreened::Encoded => (
+                DENY_UNSEEN,
+                "the body is compressed (content-encoding); put Envoy's decompressor filter before ext_proc",
+            ),
         };
         let first = !std::mem::replace(&mut self.alerted_unscreened, true);
         match self.screener.on_budget {
@@ -820,6 +846,9 @@ impl<'a> Exchange<'a> {
             return None;
         }
         self.alert(finding, Outcome::Denied);
+        // A deny is always logged, even if the request's line was already
+        // written when its headers or body seemed to be over.
+        self.logged = false;
         self.log(Some(&DENIED.to_string()), what);
         let denied = ImmediateResponse {
             status: Some(HttpStatus {
@@ -879,6 +908,28 @@ fn reply(response: Response) -> ProcessingResponse {
         response: Some(response),
         ..ProcessingResponse::default()
     }
+}
+
+/// Whether the request says its body is compressed or otherwise encoded.
+fn compressed(headers: &HttpHeaders) -> bool {
+    let Some(map) = headers.headers.as_ref() else {
+        return false;
+    };
+    map.headers
+        .iter()
+        .filter(|header| header.key.eq_ignore_ascii_case("content-encoding"))
+        .any(|header| {
+            let value = if header.raw_value.is_empty() {
+                header.value.as_bytes()
+            } else {
+                &header.raw_value
+            };
+            let value = String::from_utf8_lossy(value);
+            value
+                .split(',')
+                .map(str::trim)
+                .any(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case("identity"))
+        })
 }
 
 /// The request's `x-request-id`, for alerts. Left out when it is missing, too

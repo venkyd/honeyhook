@@ -1116,3 +1116,88 @@ fn bad_command_lines_are_refused() {
         assert!(args(line).is_err(), "`{line}` should be refused");
     }
 }
+
+// Found in review.
+
+#[test]
+fn a_token_in_the_request_id_never_reaches_an_alert() {
+    let filter = start(screener());
+    let answers = filter.run(buffered(TOKEN, &frame(TOKEN)));
+    assert_eq!(denial(&answers[1])["reference_id"], "canary-1");
+    // `finish` itself checks that no alert holds token text.
+    let (_, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0]["metadata"].get("correlation_uid").is_none());
+
+    // The same when the alert is for a request that was not fully screened.
+    let filter = start(screener());
+    filter.run(vec![in_mode(headers(TOKEN), BodySendMode::None)]);
+    let (_, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 1);
+    assert!(alerts[0]["metadata"].get("correlation_uid").is_none());
+}
+
+/// Request headers with a `content-encoding`.
+fn encoded(request_id: &str, coding: &str) -> ProcessingRequest {
+    let mut message = headers(request_id);
+    if let Some(Request::RequestHeaders(headers)) = &mut message.request {
+        headers.headers.as_mut().unwrap().headers.push(HeaderValue {
+            key: "Content-Encoding".to_string(),
+            raw_value: coding.as_bytes().to_vec(),
+            ..HeaderValue::default()
+        });
+    }
+    message
+}
+
+#[test]
+fn a_compressed_body_is_not_passed_off_as_screened() {
+    // Stands in for a gzip body: the filter would see bytes with no token in them.
+    let request = |coding: &str| vec![encoded("req-gzip", coding), body(b"\x1f\x8b\x08", true)];
+
+    let filter = start(screener());
+    let answers = filter.run(request("gzip"));
+    assert_eq!(answers.len(), 1, "refused at the headers");
+    assert_eq!(denial(&answers[0])["reference_id"], "body-not-fully-seen");
+    let (logs, alerts) = filter.finish();
+    assert!(logs[0].starts_with("403 "));
+    assert!(logs[0].contains("compressed"));
+    assert_eq!(alerts.len(), 1);
+
+    let mut open = screener();
+    open.on_budget = BudgetPolicy::Allow;
+    let filter = start(open);
+    assert!(filter.run(request("identity, br")).iter().all(continues));
+    let (logs, alerts) = filter.finish();
+    assert!(logs[0].ends_with("not fully screened"));
+    assert_eq!(alerts[0]["disposition"], "Allowed");
+
+    // `identity` means not encoded.
+    let filter = start(screener());
+    assert!(filter.run(request("identity")).iter().all(continues));
+    assert!(filter.finish().1.is_empty());
+}
+
+#[test]
+fn a_body_mode_this_build_does_not_know_is_refused() {
+    let filter = start(screener());
+    let mut first = in_mode(headers("req"), BodySendMode::Buffered);
+    first.protocol_config.as_mut().unwrap().request_body_mode = 99;
+    let answers = filter.run(vec![first, body(&frame(TOKEN), true)]);
+    assert_eq!(answers, [Err(tonic::Code::Unimplemented)]);
+}
+
+#[test]
+fn a_deny_after_the_request_seemed_over_is_still_logged() {
+    let mut open = screener();
+    open.on_budget = BudgetPolicy::Allow;
+    let filter = start(open);
+    // Envoy says it sends no body, then sends one with a token in it.
+    let answers = filter.run(vec![
+        in_mode(headers("req-late"), BodySendMode::None),
+        body(&frame(TOKEN), true),
+    ]);
+    assert_eq!(denial(answers.last().unwrap())["reference_id"], "canary-1");
+    let (logs, _) = filter.finish();
+    assert!(logs.iter().any(|line| line.starts_with("403 ")), "{logs:?}");
+}
