@@ -808,6 +808,20 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 2**
+
+- Reloading is off unless `--reload-secs <n>` is given, so the server with no options still behaves as upstream does.
+
+- The server polls the file instead of using operating-system file events or a signal. Polling needs no new dependency and no unsafe code, and works the same on every platform and on network and container-mounted files, where file events are unreliable.
+
+- A change is loaded only when two checks in a row see the same contents. This keeps a half-written file from being loaded as a shorter token list. The file should still be replaced by rename.
+
+- A file that does not load leaves the previous token set in force. The failure is logged once per distinct bad file, not at every check.
+
+- The watcher keeps a SHA-256 digest of the loaded file, not its contents, so no second copy of the tokens is held.
+
+- Only the tokens file reloads. The signing secret and the command-line options need a restart.
+
 **Working defaults taken, milestone 1**
 
 - The streaming scanner keeps the last part of what it has seen (the window) and scans it again together with the start of each new chunk. This reuses the whole-body matcher unchanged, so the two cannot drift apart.

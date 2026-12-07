@@ -333,3 +333,193 @@ fn bad_option_values_are_refused() {
         assert!(args(bad).is_err(), "{bad}");
     }
 }
+
+// Reloading the tokens file.
+
+const OTHER_TOKEN: &str = "c41d7e90a2b85f36d1e04c7a9b3f6e25";
+
+/// A file in a directory of its own, removed when dropped.
+struct TempFile(std::path::PathBuf);
+
+impl TempFile {
+    fn new(name: &str, contents: &str) -> TempFile {
+        let dir = std::env::temp_dir().join(format!(
+            "honeyhook-server-test-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = TempFile(dir.join("tokens"));
+        file.write(contents);
+        file
+    }
+
+    fn write(&self, contents: &str) {
+        std::fs::write(&self.0, contents).unwrap();
+    }
+
+    fn path(&self) -> &str {
+        self.0.to_str().unwrap()
+    }
+}
+
+impl Drop for TempFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0.parent().unwrap());
+    }
+}
+
+fn denies(screener: &Screener, token: &str) -> bool {
+    screener.decide(&frame(token)).0 != ALLOW
+}
+
+#[test]
+fn a_changed_tokens_file_is_loaded_once_it_has_settled() {
+    let file = TempFile::new("settled", TOKENS);
+    let screener = screener();
+    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+
+    // Nothing changed: nothing happens.
+    assert_eq!(reloader.check(&screener), None);
+
+    file.write(&format!("{TOKENS}{OTHER_TOKEN}\n"));
+    // The first sighting of a change only notes it.
+    assert_eq!(reloader.check(&screener), None);
+    assert!(!denies(&screener, OTHER_TOKEN));
+    // The second, with the same contents, loads it.
+    let line = reloader.check(&screener).unwrap();
+    assert!(line.ends_with("3 tokens in force (was 2)"), "{line}");
+    assert!(denies(&screener, OTHER_TOKEN));
+    assert!(denies(&screener, TOKEN));
+    assert_eq!(reloader.check(&screener), None);
+}
+
+#[test]
+fn a_file_still_being_written_is_not_loaded() {
+    let file = TempFile::new("writing", TOKENS);
+    let screener = screener();
+    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+
+    // Each check sees different contents, as it would during a slow write.
+    file.write(&format!("{TOKENS}{}", &OTHER_TOKEN[..10]));
+    assert_eq!(reloader.check(&screener), None);
+    file.write(&format!("{TOKENS}{}", &OTHER_TOKEN[..20]));
+    assert_eq!(reloader.check(&screener), None);
+    assert!(!denies(&screener, &OTHER_TOKEN[..10]));
+    file.write(&format!("{TOKENS}{OTHER_TOKEN}\n"));
+    assert_eq!(reloader.check(&screener), None);
+    assert!(reloader.check(&screener).is_some());
+    assert!(denies(&screener, OTHER_TOKEN));
+}
+
+#[test]
+fn a_file_that_does_not_load_leaves_the_old_tokens_in_force() {
+    let file = TempFile::new("bad", TOKENS);
+    let screener = screener();
+    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+
+    // A token with a forbidden character, then an empty file, then no file.
+    let bad_token = "bad/token-0123456789abcdef";
+    for contents in [Some(format!("{bad_token}\n")), Some(String::new()), None] {
+        match &contents {
+            Some(text) => file.write(text),
+            None => std::fs::remove_file(&file.0).unwrap(),
+        }
+        assert_eq!(reloader.check(&screener), None);
+        let line = reloader.check(&screener).unwrap();
+        assert!(
+            line.contains("failed, the tokens loaded before stay in force (2)"),
+            "{line}"
+        );
+        assert!(!line.contains(bad_token), "the log never holds token text");
+        // The failure is reported once, not at every check.
+        assert_eq!(reloader.check(&screener), None);
+        assert!(denies(&screener, TOKEN));
+    }
+
+    // Putting a good file back recovers.
+    file.write(&format!("{OTHER_TOKEN}\n"));
+    reloader.check(&screener);
+    let line = reloader.check(&screener).unwrap();
+    assert!(line.ends_with("1 token in force (was 2)"), "{line}");
+    assert!(denies(&screener, OTHER_TOKEN));
+    assert!(!denies(&screener, TOKEN));
+}
+
+#[test]
+fn putting_the_loaded_file_back_clears_a_reported_failure() {
+    let file = TempFile::new("back", TOKENS);
+    let screener = screener();
+    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+
+    file.write("");
+    reloader.check(&screener);
+    assert!(reloader.check(&screener).is_some());
+    file.write(TOKENS);
+    assert_eq!(reloader.check(&screener), None);
+    // The same bad file again is a new event and is reported again.
+    file.write("");
+    reloader.check(&screener);
+    assert!(reloader.check(&screener).is_some());
+}
+
+#[test]
+fn a_reload_keeps_the_decoding_settings() {
+    let file = TempFile::new("decoding", TOKENS);
+    let screener = decoding(usize::MAX);
+    let mut reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    file.write(&format!("{OTHER_TOKEN}\n"));
+    reloader.check(&screener);
+    reloader.check(&screener).unwrap();
+
+    let encoded = B64.encode(format!("KEY={OTHER_TOKEN}"));
+    assert!(denies(&screener, &encoded));
+    assert_eq!(screener.matcher().passes(), Passes::ALL);
+}
+
+#[test]
+fn a_manifest_reloads_as_a_manifest() {
+    let manifest = |id: &str, token: &str| {
+        format!(r#"{{"version":1,"tokens":[{{"id":"{id}","token":"{token}"}}]}}"#)
+    };
+    let first = manifest("first", TOKEN);
+    let file = TempFile::new("manifest", &first);
+    let screener = Screener::from_manifest(first.as_bytes(), SECRET).unwrap();
+    let mut reloader = Reloader::new(file.path(), true, first.as_bytes());
+
+    file.write(&manifest("second", OTHER_TOKEN));
+    reloader.check(&screener);
+    reloader.check(&screener).unwrap();
+    let (reply, _) = screener.decide(&frame(OTHER_TOKEN));
+    assert!(reply.contains(r#""reference_id":"second""#), "{reply}");
+}
+
+#[test]
+fn a_running_server_picks_up_a_changed_file() {
+    let file = TempFile::new("running", TOKENS);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let reloader = Reloader::new(file.path(), false, TOKENS.as_bytes());
+    let every = Duration::from_millis(20);
+    std::thread::spawn(move || {
+        serve_reloading(listener, &screener(), 2, Some((reloader, every)));
+    });
+
+    assert_eq!(post(port, &frame(OTHER_TOKEN)).1, ALLOW);
+    file.write(&format!("{OTHER_TOKEN}\n"));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while post(port, &frame(OTHER_TOKEN)).1 == ALLOW {
+        assert!(Instant::now() < deadline, "the new token was never loaded");
+        std::thread::sleep(every);
+    }
+    // The token that was removed is no longer denied.
+    assert_eq!(post(port, &frame(TOKEN)).1, ALLOW);
+}
+
+#[test]
+fn the_reload_option_parses() {
+    assert_eq!(args("tokens.txt").unwrap().reload, None);
+    let config = args("--reload-secs 5 tokens.txt").unwrap();
+    assert_eq!(config.reload, Some(Duration::from_secs(5)));
+    assert!(args("--reload-secs 0 tokens.txt").is_err());
+    assert!(args("--reload-secs soon tokens.txt").is_err());
+}

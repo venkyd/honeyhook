@@ -6,8 +6,8 @@
 // commit 0d5f487 (version 0.2.0). Changes from upstream: token validation and
 // the search moved into the honeyhook-core crate; added JSON manifest input,
 // optional decoding passes with a decode budget, a fail-open or fail-closed
-// choice for an exceeded budget, and dry-run mode. The HTTP handling and the
-// signature check are upstream's.
+// choice for an exceeded budget, dry-run mode, and reloading the tokens file
+// without a restart. The HTTP handling and the signature check are upstream's.
 
 //! A Claude Inference hooks endpoint that denies any request whose body
 //! contains a planted honeytoken, and allows everything else.
@@ -20,6 +20,8 @@ use std::io::Read;
 use std::io::Write;
 use std::net::TcpListener;
 use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::RwLock;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -36,6 +38,7 @@ use honeyhook_core::Pass;
 use honeyhook_core::Passes;
 use honeyhook_core::Registry;
 use honeyhook_core::Verdict;
+use sha2::Digest;
 use sha2::Sha256;
 
 /// Inference hooks request bodies can be up to 64 MiB.
@@ -77,7 +80,11 @@ options:
                              finish. Required when --passes enables any decoding.
   --decode-limit-mib <n>     most bytes the decoding passes may produce per request (default 256)
   --decode-time-ms <n>       most time the decoding passes may take per request (default 5000)
-  --decode-depth <n>         layers of base64 or hex decoded (default 2)";
+  --decode-depth <n>         layers of base64 or hex decoded (default 2)
+  --reload-secs <n>          look at the tokens file every n seconds and load it when it has
+                             changed, without a restart. A file that does not load leaves the
+                             tokens already in force. Replace the file by renaming a new one
+                             over it, so a half-written file is never read.";
 
 /// What to answer when the decoding passes could not finish.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -99,6 +106,8 @@ struct Config {
     passes: Passes,
     on_budget: Option<BudgetPolicy>,
     limits: Limits,
+    /// How often to look for a changed tokens file; `None` means never.
+    reload: Option<Duration>,
 }
 
 impl Config {
@@ -117,6 +126,7 @@ impl Config {
                 max_time: Some(DECODE_TIME),
                 ..Limits::default()
             },
+            reload: None,
         };
         let mut positional = Vec::new();
         let mut args = args.into_iter();
@@ -157,6 +167,13 @@ impl Config {
                 }
                 "--decode-time-ms" => {
                     config.limits.max_time = Some(Duration::from_millis(number(value()?)?));
+                }
+                "--reload-secs" => {
+                    let secs = number(value()?)?;
+                    if secs == 0 {
+                        return Err("--reload-secs must be 1 or more".into());
+                    }
+                    config.reload = Some(Duration::from_secs(secs));
                 }
                 "--decode-depth" => {
                     config.limits.max_depth = u8::try_from(number(value()?)?).unwrap_or(u8::MAX);
@@ -214,7 +231,9 @@ fn pass_name(pass: Pass) -> &'static str {
 
 /// What every request is checked against: the signing keys, then the tokens.
 struct Screener {
-    matcher: Matcher,
+    /// The compiled token set. A reload swaps in a new one; a request that is
+    /// being screened keeps the one it started with.
+    matcher: RwLock<Arc<Matcher>>,
     /// Usually one; the new and the old one while the secret is being rotated.
     keys: Vec<Vec<u8>>,
     /// Whether a deny's reason names the token found (off with --no-echo-token).
@@ -232,26 +251,16 @@ impl Screener {
     ///
     /// Tokens get the ids `canary-1`, `canary-2`, ... in file order, as upstream numbers them.
     fn new(lines: &str, secrets: &str) -> Result<Screener, String> {
-        let registry = Registry::from_token_list(lines).map_err(|error| match error {
-            ManifestError::Empty => "the tokens file has no tokens: put one token per line (blank lines and lines starting with # are skipped)".to_string(),
-            other => format!("tokens file {other}"),
-        })?;
-        Self::build(&registry, secrets)
+        Self::build(&registry_from(lines.as_bytes(), false)?, secrets)
     }
 
     /// `manifest`: the bytes of a honeyhook JSON manifest. Tokens keep the ids it gives them.
     fn from_manifest(manifest: &[u8], secrets: &str) -> Result<Screener, String> {
-        let registry =
-            Registry::from_manifest(manifest).map_err(|error| format!("manifest: {error}"))?;
-        Self::build(&registry, secrets)
+        Self::build(&registry_from(manifest, true)?, secrets)
     }
 
     fn build(registry: &Registry, secrets: &str) -> Result<Screener, String> {
-        // Only startup problems, and never token text.
-        for warning in registry.warnings() {
-            log_line(&format!("warning: {warning}"));
-        }
-        let matcher = Matcher::for_registry(registry).map_err(|e| e.to_string())?;
+        let matcher = compile(registry)?;
         // Every secret listed must be good: a mistyped one is refused, not skipped.
         let decode = |secret: &str| {
             let key = B64.decode(secret.strip_prefix("whsec_")?).ok()?;
@@ -264,7 +273,7 @@ impl Screener {
             .filter(|keys| !keys.is_empty())
             .ok_or("HONEYTOKENS_SECRET is not set, or holds something other than whsec_ followed by the base64 key (or two of those, separated by a space)")?;
         Ok(Screener {
-            matcher,
+            matcher: RwLock::new(Arc::new(matcher)),
             keys,
             echo: true,
             dry_run: false,
@@ -272,16 +281,41 @@ impl Screener {
         })
     }
 
+    /// The token set in force now.
+    fn matcher(&self) -> Arc<Matcher> {
+        // A poisoned lock still holds a whole matcher: the swap is one assignment.
+        Arc::clone(&self.matcher.read().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn swap(&self, matcher: Matcher) {
+        *self.matcher.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(matcher);
+    }
+
     /// Sets which decoding passes run and how far they may go.
-    fn decoding(mut self, passes: Passes, limits: Limits) -> Screener {
-        self.matcher = self.matcher.with_passes(passes).with_limits(limits);
+    fn decoding(self, passes: Passes, limits: Limits) -> Screener {
+        let matcher = Matcher::clone(&self.matcher());
+        self.swap(matcher.with_passes(passes).with_limits(limits));
         self
+    }
+
+    /// Replaces the token set with the one in `tokens`, the new contents of the
+    /// tokens file, keeping the decoding settings. Returns how many tokens were
+    /// in force before and are now. On an error nothing changes.
+    fn reload(&self, tokens: &[u8], manifest: bool) -> Result<(usize, usize), String> {
+        let old = self.matcher();
+        let new = compile(&registry_from(tokens, manifest)?)?
+            .with_passes(old.passes())
+            .with_limits(old.limits());
+        let counts = (old.token_count(), new.token_count());
+        self.swap(new);
+        Ok(counts)
     }
 
     /// Screens a verified body. Returns the reply to send and a line for the
     /// log, which says what was found and never holds a token value.
     fn decide(&self, body: &[u8]) -> (String, String) {
-        let (reply, what) = match self.matcher.scan(body) {
+        let matcher = self.matcher();
+        let (reply, what) = match matcher.scan(body) {
             Verdict::Allow => return (ALLOW.into(), ALLOW.into()),
             Verdict::Deny(hit) => {
                 let quiet = deny_reply(hit.token_id(), None);
@@ -338,6 +372,99 @@ impl Screener {
     }
 }
 
+/// Reads a tokens file: one token per line, or a JSON manifest. Errors never
+/// hold token text.
+fn registry_from(tokens: &[u8], manifest: bool) -> Result<Registry, String> {
+    if manifest {
+        return Registry::from_manifest(tokens).map_err(|error| format!("manifest: {error}"));
+    }
+    let lines = std::str::from_utf8(tokens).map_err(|_| "the tokens file is not UTF-8 text")?;
+    Registry::from_token_list(lines).map_err(|error| match error {
+        ManifestError::Empty => "the tokens file has no tokens: put one token per line (blank lines and lines starting with # are skipped)".to_string(),
+        other => format!("tokens file {other}"),
+    })
+}
+
+/// Compiles the search for a registry, logging its warnings. Those name
+/// problems and never token text.
+fn compile(registry: &Registry) -> Result<Matcher, String> {
+    for warning in registry.warnings() {
+        log_line(&format!("warning: {warning}"));
+    }
+    Matcher::for_registry(registry).map_err(|e| e.to_string())
+}
+
+/// Watches the tokens file and loads it into a running server when it changes.
+struct Reloader {
+    path: String,
+    manifest: bool,
+    /// Digest of the file contents now in force. Digests are kept, not the
+    /// contents, so there is no second copy of the tokens in memory.
+    loaded: [u8; 32],
+    /// Digest seen at the last check, if it differed from `loaded`. A change is
+    /// acted on only when two checks in a row see the same contents, so a file
+    /// that is still being written is not loaded half-way.
+    pending: Option<[u8; 32]>,
+    /// Digest of contents that failed to load, so the failure is logged once.
+    failed: Option<[u8; 32]>,
+}
+
+impl Reloader {
+    /// `loaded`: the file contents the server started with.
+    fn new(path: &str, manifest: bool, loaded: &[u8]) -> Reloader {
+        Reloader {
+            path: path.to_string(),
+            manifest,
+            loaded: Sha256::digest(loaded).into(),
+            pending: None,
+            failed: None,
+        }
+    }
+
+    /// Looks at the file once. Returns a line for the log if the token set
+    /// changed or a changed file could not be loaded.
+    fn check(&mut self, screener: &Screener) -> Option<String> {
+        let read = std::fs::read(&self.path);
+        let digest: [u8; 32] = match &read {
+            Ok(bytes) => Sha256::digest(bytes).into(),
+            // An unreadable file is a state of its own, told apart by its error.
+            Err(error) => Sha256::digest(format!("unreadable: {error}")).into(),
+        };
+        if digest == self.loaded {
+            (self.pending, self.failed) = (None, None);
+            return None;
+        }
+        if self.pending != Some(digest) {
+            self.pending = Some(digest);
+            return None;
+        }
+        if self.failed == Some(digest) {
+            return None;
+        }
+        let path = &self.path;
+        let outcome = match read {
+            Ok(bytes) => screener.reload(&bytes, self.manifest),
+            Err(error) => Err(error.to_string()),
+        };
+        match outcome {
+            Ok((old, new)) => {
+                (self.loaded, self.pending, self.failed) = (digest, None, None);
+                let plural = if new == 1 { "" } else { "s" };
+                Some(format!(
+                    "reloaded {path}: {new} token{plural} in force (was {old})"
+                ))
+            }
+            Err(error) => {
+                self.failed = Some(digest);
+                let kept = screener.matcher().token_count();
+                Some(format!(
+                    "reload of {path} failed, the tokens loaded before stay in force ({kept}): {error}"
+                ))
+            }
+        }
+    }
+}
+
 /// The deny reply for the token called `id`. Its reason names the token when
 /// `token` is given; the token and the id go into the JSON as they are, because
 /// neither may hold a character that needs escaping. `reference_id` says which
@@ -388,10 +515,14 @@ fn main() {
     let screener = if config.manifest {
         Screener::from_manifest(&tokens, &secrets)
     } else {
-        let text = std::str::from_utf8(&tokens)
-            .unwrap_or_else(|_| fail(&format!("{path}: the tokens file is not UTF-8 text")));
-        Screener::new(text, &secrets)
+        std::str::from_utf8(&tokens)
+            .map_err(|_| format!("{path}: the tokens file is not UTF-8 text"))
+            .and_then(|text| Screener::new(text, &secrets))
     };
+    let reloader = config
+        .reload
+        .map(|every| (Reloader::new(path, config.manifest, &tokens), every));
+    drop(tokens);
     let mut screener = screener
         .unwrap_or_else(|e| fail(&e))
         .decoding(config.passes, config.limits);
@@ -400,7 +531,7 @@ fn main() {
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
     screener.on_budget = config.on_budget.unwrap_or(BudgetPolicy::Deny);
     let listener = TcpListener::bind(addr).unwrap_or_else(|e| fail(&format!("{addr}: {e}")));
-    let n = screener.matcher.token_count();
+    let n = screener.matcher().token_count();
     let plural = if n == 1 { "" } else { "s" };
     let shown = if config.echo {
         "are shown the token found"
@@ -422,7 +553,16 @@ fn main() {
             "honeyhook-server: DRY RUN: every request is allowed; would-be denies are logged"
         );
     }
-    serve(listener, &screener, threads);
+    if let Some(every) = config.reload {
+        eprintln!(
+            "honeyhook-server: {path} is checked every {} s and reloaded when it changes",
+            every.as_secs()
+        );
+    }
+    match reloader {
+        None => serve(listener, &screener, threads),
+        reloader => serve_reloading(listener, &screener, threads, reloader),
+    }
 }
 
 fn fail(msg: &str) -> ! {
@@ -432,7 +572,28 @@ fn fail(msg: &str) -> ! {
 
 /// Accepts connections forever on `threads` threads, one request per connection.
 fn serve(listener: TcpListener, screener: &Screener, threads: usize) {
+    serve_reloading(listener, screener, threads, None);
+}
+
+/// As [`serve`], and also checks the tokens file at the given interval.
+fn serve_reloading(
+    listener: TcpListener,
+    screener: &Screener,
+    threads: usize,
+    reloader: Option<(Reloader, Duration)>,
+) {
+    let listener = &listener;
     std::thread::scope(|scope| {
+        if let Some((mut reloader, every)) = reloader {
+            scope.spawn(move || {
+                loop {
+                    std::thread::sleep(every);
+                    if let Some(line) = reloader.check(screener) {
+                        log_line(&line);
+                    }
+                }
+            });
+        }
         for _ in 0..threads {
             scope.spawn(|| {
                 loop {
@@ -648,7 +809,8 @@ fn respond(stream: &mut TcpStream, status: u16, body: &str) {
 impl Screener {
     /// The position in the tokens file of the first token found in `body`, if any.
     fn scan(&self, body: &[u8]) -> Option<usize> {
-        let id = self.matcher.scan(body).hit()?.token_id();
+        let matcher = self.matcher();
+        let id = matcher.scan(body).hit()?.token_id();
         Some(id.strip_prefix("canary-")?.parse::<usize>().ok()? - 1)
     }
 

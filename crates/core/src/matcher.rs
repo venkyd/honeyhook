@@ -150,6 +150,7 @@ impl Default for Limits {
 ///
 /// A matcher owns a snapshot of the entries it was compiled from. To pick up a
 /// changed registry, compile a new matcher and swap it in.
+#[derive(Clone)]
 pub struct Matcher {
     automaton: AhoCorasick,
     entries: Vec<Entry>,

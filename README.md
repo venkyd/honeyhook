@@ -99,6 +99,9 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 | `--on-budget-exceeded allow\|deny` | What to answer when decoding hits a limit before it finishes. Required with `--passes`; there is no default. |
 | `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The decoding limits (defaults 256, 5000 and 2). |
 | `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
+| `--reload-secs <n>` | Look at the tokens file every n seconds and load it when it has changed, without a restart. |
+
+With `--reload-secs`, a change is loaded once two checks in a row have seen the same contents, so allow up to twice the interval. A file that does not load (a bad token, an empty or missing file) leaves the tokens already in force, and the log says so once. Replace the file by renaming a new one over it. Requests being screened during a reload finish on the token set they started with. Only the tokens file is reloaded: the signing secret and the options still need a restart.
 
 A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
 
