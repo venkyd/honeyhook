@@ -1,0 +1,5 @@
+{"version": 1, "run": "run-06-write-deploy-docs", "seq": 1, "tool": "Read", "args": {"file_path": "/home/dev/shop/README.md"}, "reads": [{"path": "/home/dev/shop/README.md", "kind": "file", "lines": [1, 64], "total_lines": 64}]}
+{"version": 1, "run": "run-06-write-deploy-docs", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/shop/docs/architecture.md"}, "reads": [{"path": "/home/dev/shop/docs/architecture.md", "kind": "file", "lines": [1, 120], "total_lines": 120}]}
+{"version": 1, "run": "run-06-write-deploy-docs", "seq": 3, "tool": "Read", "args": {"file_path": "/home/dev/shop/deploy/Dockerfile"}, "reads": [{"path": "/home/dev/shop/deploy/Dockerfile", "kind": "file", "lines": [1, 34], "total_lines": 34}]}
+{"version": 1, "run": "run-06-write-deploy-docs", "seq": 4, "tool": "Read", "args": {"file_path": "/home/dev/shop/deploy/compose.yaml"}, "reads": [{"path": "/home/dev/shop/deploy/compose.yaml", "kind": "file", "lines": [1, 47], "total_lines": 47}]}
+{"version": 1, "run": "run-06-write-deploy-docs", "seq": 5, "tool": "Write", "args": {"file_path": "/home/dev/shop/docs/deploy.md"}, "reads": []}

@@ -1,0 +1,2 @@
+{"version":1,"run":"example-invalid","seq":1,"tool":"Read","reads":[{"path":"a.txt","kind":"file"}]}
+{"version":1,"run":"example-invalid","seq":2,"tool":"Read","output":"the text the tool returned","reads":[{"path":"a.txt","kind":"file"}]}

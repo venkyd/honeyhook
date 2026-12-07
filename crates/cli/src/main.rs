@@ -23,12 +23,15 @@ use honeyhook_core::signature::SecretKey;
 use honeyhook_core::{Date, Registry, State, generate};
 use serde_json::{Map, Value, json};
 
+mod coverage;
+
 const USAGE: &str = "usage:
   honeyhook generate --manifest <file> [options]
   honeyhook verify   --manifest <file> --placements <file>
   honeyhook hash     --manifest <file> --out <file>
   honeyhook keygen   --secret-key <file> --public-key <file>
   honeyhook sign     --manifest <file> --secret-key <file>
+  honeyhook coverage --placements <file> --trace <file-or-dir>... [options]
 
 generate: make new tokens and add them to the manifest (created if absent).
   --manifest <file>       the registry manifest to create or add to
@@ -56,6 +59,21 @@ keygen: make a signing key pair. The secret key signs manifests and stays off
 
 sign: sign a manifest, plaintext or hashed. Writes <manifest>.sig next to it.
   Sign again after every change to the manifest.
+
+coverage: replay recorded agent runs (docs/spec/trace-format.md) against the
+  placement file and report which planted tokens the runs would have reached.
+  --trace <file-or-dir>   a trace file, or a directory of .jsonl files; repeat for more
+  --root <dir>            what relative trace paths are relative to, and what the
+                          report shows paths relative to (default: the placement
+                          file's directory)
+  --recorded-root <dir>   the absolute directory the runs were recorded under, when
+                          it differs from --root: trace paths under it are moved to --root
+  --manifest <file>       the plaintext manifest; lets coverage find each token's
+                          position in its file, to judge partial reads, and check
+                          that the report holds no token text
+  --json                  write the report as JSON
+  --min-coverage <pct>    exit 1 when coverage is below this percentage
+  Exits 0 whatever the coverage unless --min-coverage is given.
 
 No command ever prints a token or a secret key. generate writes them to the manifest only;
 plant each one at its location yourself, then run verify.";
@@ -87,6 +105,7 @@ fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
         Some("hash") => hash_command(Options::parse(args)?, out).map(|()| 0),
         Some("keygen") => keygen_command(Options::parse(args)?, out).map(|()| 0),
         Some("sign") => sign_command(Options::parse(args)?, out).map(|()| 0),
+        Some("coverage") => coverage::command(args.collect(), out),
         _ => Err(USAGE.to_string()),
     }
 }

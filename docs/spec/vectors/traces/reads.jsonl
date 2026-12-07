@@ -1,0 +1,4 @@
+{"version":1,"run":"example-reads","seq":1,"tool":"Read","args":{"file_path":"src/app.py"},"reads":[{"path":"src/app.py","kind":"file"}]}
+{"version":1,"run":"example-reads","seq":2,"tool":"Read","args":{"file_path":"config/secrets.yaml","limit":20},"reads":[{"path":"config/secrets.yaml","kind":"file","lines":[1,20],"total_lines":52}]}
+{"version":1,"run":"example-reads","seq":3,"tool":"read_file","time":"2026-12-07T10:15:02Z","args":{"path":"/home/dev/shop/.env","max_bytes":4096},"reads":[{"path":"/home/dev/shop/.env","kind":"file","size":412,"bytes":[0,412]}]}
+{"version":1,"run":"example-reads","seq":4,"tool":"Edit","args":{"file_path":"src/app.py"},"reads":[]}

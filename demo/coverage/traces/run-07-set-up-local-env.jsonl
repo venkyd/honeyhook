@@ -1,0 +1,3 @@
+{"version": 1, "run": "run-07-set-up-local-env", "seq": 1, "tool": "Read", "args": {"file_path": "/home/dev/shop/.env.example"}, "reads": [{"path": "/home/dev/shop/.env.example", "kind": "file", "lines": [1, 12], "total_lines": 12}]}
+{"version": 1, "run": "run-07-set-up-local-env", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/shop/.env"}, "reads": [{"path": "/home/dev/shop/.env", "kind": "file"}]}
+{"version": 1, "run": "run-07-set-up-local-env", "seq": 3, "tool": "Bash", "args": {"command": "cp .env.example .env.test"}, "opaque": true}

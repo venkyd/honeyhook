@@ -218,6 +218,36 @@ honeyhook-server --manifest-key signing.pub hashed.json       # reads hashed.jso
 - `verify` exits 1 if anything has drifted: a token edited out, a file deleted, a retired token still planted, an active token with no placement.
 - Planting is manual in this version: copy each token from the manifest to its location.
 
+## Coverage
+
+`honeyhook coverage` answers "would my tokens have been met?" from runs you have already recorded. It replays traces of agent tool calls against the placement file:
+
+```sh
+honeyhook coverage --manifest manifest.json --placements placements.json \
+    --trace traces/ [--root <workspace>] [--json] [--min-coverage 50]
+```
+
+For each run and in total it reports what the trace proves:
+
+| Finding | Meaning |
+|---|---|
+| reached | A token's file was read and the range returned holds the token |
+| truncated | A read, or a listing, stopped short of the token |
+| partial | Part of the file was returned and the token's position is not known (no `--manifest`, or the token is not in the file) |
+| listed | A listing showed the token's file; that read no token |
+| near miss | A file beside the token's was read, or the directory above its directory was listed |
+| not evaluated | The call's reads cannot be known: shell commands, searches, queries, API calls. Never counted as a hit or a miss |
+
+and each placement's status, ending with "never approached". Coverage is placements reached out of `file` placements; other surfaces are listed as not evaluated. It then suggests placements for the misses it can explain ("Runs read `config/` 14 times (in 6 runs) and no token is planted there: plant one in `config/.env`").
+
+- **It is assisted, not automatic.** The runs were recorded with no tokens planted, so "reached" is a judgement about paths and ranges, and says nothing of what the agent would have done next. Why a run read something is for a reviewer: the JSON report has an empty `review` field on every placement, finding and suggestion. Review suggestions before planting: a token in a file that ordinary tasks read blocks ordinary sessions.
+- Traces are JSON Lines, one record per tool call, in the [trace format](docs/spec/trace-format.md) (draft). [demo/coverage/convert_claude_code.py](demo/coverage/convert_claude_code.py) writes one from a Claude Code transcript.
+- Trace paths are compared as text after resolving `.` and `..`; symbolic links and case-insensitive file systems are not seen through. `--recorded-root` maps the directory the runs were recorded under onto `--root`.
+- The report names tokens by id only. Given `--manifest`, the command also refuses to print a report in which a trace has put a token's text (in a path, say). The report is still a map of your tripwires: keep it with the placement file.
+- The exit code is 0 whatever the coverage, unless `--min-coverage <percent>` is given.
+
+[demo/coverage](demo/coverage/README.md) has a small trace set and the report made from it. The set is synthetic, written for this project; no report on a public trace set exists yet.
+
 ## Open spec (draft)
 
 [docs/spec](docs/spec/README.md) describes the manifest format (plaintext, hashed, signed) and the verdict protocol (what each enforcement point answers, and the alert it raises), with test vectors, so that other tools can interoperate. It is a first draft and may change before 1.0.
