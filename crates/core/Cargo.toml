@@ -14,7 +14,7 @@ workspace = true
 [dependencies]
 aho-corasick = "1"
 # For signed manifests and hashed tokens.
-base64 = "0.22"
+base64 = "0.23"
 ed25519-dalek = "3"
 hmac = "0.12"
 sha2 = "0.10"
