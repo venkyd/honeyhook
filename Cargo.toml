@@ -27,3 +27,5 @@ all = { level = "warn", priority = -1 }
 [profile.release]
 lto = "thin"
 codegen-units = 1
+# A panic ends the whole process, so that a supervisor restarts it, not one worker thread silently.
+panic = "abort"

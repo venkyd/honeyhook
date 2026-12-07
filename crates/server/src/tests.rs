@@ -1,0 +1,335 @@
+// Copyright 2026 The honeyhook authors
+// SPDX-License-Identifier: Apache-2.0
+
+//! Tests for what honeyhook adds to upstream's server: decoding passes, the
+//! decode budget policy, dry-run mode, manifest input and the new options.
+//! Upstream's own behaviour is covered by `upstream_tests.rs`.
+
+use std::io::Read;
+use std::io::Write;
+
+use super::*;
+
+const KEY: &[u8] = b"my-secret-key";
+const SECRET: &str = "whsec_bXktc2VjcmV0LWtleQ=="; // base64 of KEY
+const TOKEN: &str = "8f3a2c9e1b7d4a6f0e5c3b2a9d8f7e61";
+const TOKENS: &str = "8f3a2c9e1b7d4a6f0e5c3b2a9d8f7e61\nsecond-canary.txt\n";
+
+/// A request body with `content` as the output of one tool.
+fn frame(content: &str) -> Vec<u8> {
+    format!(
+        r#"{{"type":"prompt","messages":[{{"role":"user","content":[{{"type":"tool_result","content":"{content}"}}]}}]}}"#
+    )
+    .into_bytes()
+}
+
+fn start(screener: Screener) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || serve(listener, &screener, 2));
+    port
+}
+
+/// A correctly signed POST; returns the status and the reply body.
+fn post(port: u16, body: &[u8]) -> (u16, String) {
+    let timestamp = unix_now().to_string();
+    let signature = B64.encode(mac(KEY, "req_1", &timestamp, body).finalize().into_bytes());
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    write!(
+        stream,
+        "POST /hook HTTP/1.1\r\nHost: localhost\r\nwebhook-id: req_1\r\nwebhook-timestamp: {timestamp}\r\nwebhook-signature: v1,{signature}\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .unwrap();
+    stream.write_all(body).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    let (head, reply) = response.split_once("\r\n\r\n").unwrap();
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        reply.to_string(),
+    )
+}
+
+fn screener() -> Screener {
+    Screener::new(TOKENS, SECRET).unwrap()
+}
+
+fn decoding(max_decoded_bytes: usize) -> Screener {
+    screener().decoding(
+        Passes::ALL,
+        Limits {
+            max_decoded_bytes,
+            ..Limits::default()
+        },
+    )
+}
+
+fn args(line: &str) -> Result<Config, String> {
+    Config::parse(line.split_whitespace().map(str::to_string).collect())
+}
+
+// Decoding.
+
+#[test]
+fn an_encoded_token_is_allowed_by_default_and_denied_with_decoding_on() {
+    let encoded = frame(&B64.encode(format!("API_KEY={TOKEN}\n")));
+
+    assert_eq!(post(start(screener()), &encoded), (200, ALLOW.to_string()));
+
+    let (status, reply) = post(start(decoding(usize::MAX)), &encoded);
+    assert_eq!(status, 200);
+    assert_eq!(
+        reply,
+        format!(
+            r#"{{"action":"deny","deny_reason":"{DENY_REASON}: {TOKEN}","reference_id":"canary-1"}}"#
+        ),
+        "the reply has upstream's shape, and echoes the token as planted, not as found"
+    );
+}
+
+#[test]
+fn the_log_line_for_a_deny_names_the_pass_and_never_the_token() {
+    let screener = decoding(usize::MAX);
+    for (body, pass) in [
+        (frame(TOKEN), None),
+        (frame(&B64.encode(TOKEN)), Some("pass=base64")),
+        (
+            frame("7365636f6e642d63616e6172792e747874"),
+            Some("pass=hex"),
+        ),
+    ] {
+        let (reply, what) = screener.decide(&body);
+        assert!(reply.starts_with(r#"{"action":"deny""#), "{reply}");
+        assert!(
+            !what.contains(TOKEN) && !what.contains("second-canary"),
+            "{what}"
+        );
+        assert!(what.contains(r#""reference_id":"canary-"#), "{what}");
+        assert_eq!(
+            what.split(' ').find(|w| w.starts_with("pass=")),
+            pass,
+            "{what}"
+        );
+    }
+}
+
+// The decode budget.
+
+#[test]
+fn an_exceeded_budget_is_denied_or_allowed_as_configured() {
+    let padded = frame(&B64.encode("padding ".repeat(200)));
+
+    let closed = decoding(100);
+    assert_eq!(closed.on_budget, BudgetPolicy::Deny);
+    let port = start(closed);
+    assert_eq!(post(port, &padded), (200, DENY_UNSCREENED.to_string()));
+    assert_eq!(
+        post(port, &frame("nothing to decode here.")),
+        (200, ALLOW.to_string()),
+        "a request that needs no decoding is unaffected"
+    );
+    assert!(
+        post(port, &frame(TOKEN)).1.contains("canary-1"),
+        "and a token present byte for byte is still named"
+    );
+
+    let mut open = decoding(100);
+    open.on_budget = BudgetPolicy::Allow;
+    let (reply, what) = open.decide(&padded);
+    assert_eq!(reply, ALLOW);
+    assert!(
+        what.contains("not fully screened"),
+        "the log says so: {what}"
+    );
+}
+
+#[test]
+fn the_unscreened_reply_is_valid_json_of_the_deny_shape() {
+    assert!(DENY_UNSCREENED.starts_with(r#"{"action":"deny","deny_reason":""#));
+    assert!(DENY_UNSCREENED.ends_with(r#"","reference_id":"budget-exceeded"}"#));
+    assert_eq!(DENY_UNSCREENED.matches('"').count(), 12);
+}
+
+// Dry run.
+
+#[test]
+fn dry_run_allows_everything_and_logs_what_it_would_have_answered() {
+    let mut dry = decoding(100);
+    dry.dry_run = true;
+
+    for body in [
+        frame(TOKEN),
+        frame(&B64.encode("padding ".repeat(200))),
+        frame("clean"),
+    ] {
+        assert_eq!(dry.decide(&body).0, ALLOW);
+    }
+    let (_, what) = dry.decide(&frame(TOKEN));
+    assert!(
+        what.starts_with("dry-run, would have answered {\"action\":\"deny\""),
+        "{what}"
+    );
+    assert!(what.contains("canary-1") && !what.contains(TOKEN), "{what}");
+    let (_, what) = dry.decide(&frame(&B64.encode("padding ".repeat(200))));
+    assert!(
+        what.contains("dry-run") && what.contains("budget"),
+        "{what}"
+    );
+    assert_eq!(dry.decide(&frame("clean")).1, ALLOW);
+
+    let port = start(dry);
+    assert_eq!(post(port, &frame(TOKEN)), (200, ALLOW.to_string()));
+}
+
+#[test]
+fn dry_run_still_checks_the_signature() {
+    let mut dry = screener();
+    dry.dry_run = true;
+    let port = start(dry);
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .write_all(b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n{}")
+        .unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 401"), "{response}");
+}
+
+// Manifest input.
+
+#[test]
+fn a_manifest_gives_tokens_their_own_ids() {
+    let manifest = format!(
+        r#"{{"version": 1, "tokens": [
+            {{"id": "env-prod-01", "tenant": "payments", "token": "{TOKEN}"}},
+            {{"id": "k8s-secret-02", "state": "retired", "token": "second-canary.txt"}}]}}"#
+    );
+    let port = start(Screener::from_manifest(manifest.as_bytes(), SECRET).unwrap());
+    assert_eq!(
+        post(port, &frame("ls: second-canary.txt")).1,
+        format!(
+            r#"{{"action":"deny","deny_reason":"{DENY_REASON}: second-canary.txt","reference_id":"k8s-secret-02"}}"#
+        ),
+        "a retired token still matches"
+    );
+    assert!(
+        post(port, &frame(TOKEN))
+            .1
+            .ends_with(r#""reference_id":"env-prod-01"}"#)
+    );
+}
+
+#[test]
+fn a_bad_manifest_is_rejected_at_startup_without_showing_tokens() {
+    let error = |manifest: &str| {
+        Screener::from_manifest(manifest.as_bytes(), SECRET)
+            .err()
+            .unwrap()
+    };
+    assert!(error("not json").starts_with("manifest: not valid JSON"));
+    assert!(error(r#"{"version": 2, "tokens": []}"#).starts_with("manifest: version"));
+    let bad = error(&format!(
+        r#"{{"version": 1, "tokens": [{{"id": "a", "token": "{TOKEN} oops"}}]}}"#
+    ));
+    assert!(
+        bad.starts_with("manifest: tokens[0]:") && !bad.contains(TOKEN),
+        "{bad}"
+    );
+    assert!(
+        Screener::from_manifest(
+            format!(r#"{{"version":1,"tokens":[{{"id":"a","token":"{TOKEN}"}}]}}"#).as_bytes(),
+            ""
+        )
+        .is_err(),
+        "the secret is still required"
+    );
+}
+
+// The command line.
+
+#[test]
+fn upstreams_command_lines_parse_as_they_do_upstream() {
+    let plain = args("tokens.txt").unwrap();
+    assert_eq!(
+        (plain.path.as_str(), plain.addr.as_str(), plain.echo),
+        ("tokens.txt", "127.0.0.1:8000", true)
+    );
+    assert_eq!(
+        (plain.passes, plain.dry_run, plain.manifest, plain.on_budget),
+        (Passes::EXACT, false, false, None),
+        "nothing honeyhook adds is on unless asked for"
+    );
+
+    let full = args("--no-echo-token tokens.txt 0.0.0.0:8000").unwrap();
+    assert_eq!(
+        (full.path.as_str(), full.addr.as_str(), full.echo),
+        ("tokens.txt", "0.0.0.0:8000", false)
+    );
+    assert!(
+        !args("tokens.txt --no-echo-token").unwrap().echo,
+        "the flag may come last"
+    );
+
+    for bad in ["", "a b c", "--unknown tokens.txt", "--no-echo-token"] {
+        assert!(args(bad).unwrap_err().starts_with("usage:"), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_new_options_parse() {
+    let config = args(
+        "--manifest --dry-run --passes json,base64 --on-budget-exceeded allow \
+         --decode-limit-mib 8 --decode-time-ms=250 --decode-depth 3 m.json",
+    )
+    .unwrap();
+    assert!(config.manifest && config.dry_run);
+    assert_eq!(config.passes, Passes::JSON | Passes::BASE64);
+    assert_eq!(config.on_budget, Some(BudgetPolicy::Allow));
+    assert_eq!(
+        config.limits,
+        Limits {
+            max_depth: 3,
+            max_decoded_bytes: 8 << 20,
+            max_time: Some(Duration::from_millis(250)),
+        }
+    );
+
+    assert_eq!(
+        args("--passes all --on-budget-exceeded deny t")
+            .unwrap()
+            .passes,
+        Passes::ALL
+    );
+    assert_eq!(args("--passes=exact t").unwrap().passes, Passes::EXACT);
+    assert_eq!(
+        args("t").unwrap().limits.max_time,
+        Some(DECODE_TIME),
+        "decoding is time-limited by default"
+    );
+}
+
+#[test]
+fn decoding_needs_an_explicit_budget_policy() {
+    let error = args("--passes base64 tokens.txt").unwrap_err();
+    assert!(error.contains("--on-budget-exceeded"), "{error}");
+    assert!(args("--passes base64 --on-budget-exceeded deny tokens.txt").is_ok());
+    assert!(
+        args("--passes exact tokens.txt").is_ok(),
+        "no decoding, no policy needed"
+    );
+}
+
+#[test]
+fn bad_option_values_are_refused() {
+    for bad in [
+        "--passes rot13 --on-budget-exceeded deny t",
+        "--passes",
+        "--on-budget-exceeded maybe t",
+        "--decode-limit-mib lots t",
+        "--decode-time-ms -5 t",
+        "--decode-depth t",
+    ] {
+        assert!(args(bad).is_err(), "{bad}");
+    }
+}

@@ -763,9 +763,9 @@ Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python
 
 - How the hash key is generated and delivered to servers (needed by v0.2, but it shapes the manifest format).
 
-- Which decoding passes are on by default. In the core crate the answer is none: a matcher runs the exact pass only until the host enables others, which keeps the upstream-equivalent path the default. The hook server's default is still to decide, at milestone 6.
+- Which decoding passes are on by default. In the core crate the answer is none: a matcher runs the exact pass only until the host enables others, which keeps the upstream-equivalent path the default. The hook server follows the same rule: with no options it runs the exact pass only, so it behaves as upstream does, and `--passes` turns decoding on.
 
-- Fail-open or fail-closed as the default, including for an exceeded decode budget.
+- Fail-open or fail-closed as the default, including for an exceeded decode budget. As built, the hook server has no default for an exceeded budget: turning on any decoding pass requires `--on-budget-exceeded allow` or `deny`, so the choice is always written down. Errors and timeouts are handled by the caller's own failure setting, as with upstream.
 
 ## Risks and open questions
 

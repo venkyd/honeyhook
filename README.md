@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** pre-release. The core crate validates tokens, loads a registry, and finds tokens in a body: byte for byte, or behind JSON escapes, percent-encoding, base64 and hex, nested up to a set depth and within a decode budget (v0.1 milestones 1 to 4). The server and CLI are still stubs, and nothing has been benchmarked.
+**Status:** pre-release. The core crate and the hook server work (v0.1 milestones 1 to 6). The CLI is still a stub, and nothing has been benchmarked.
 
 The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 
@@ -13,6 +13,27 @@ The design, scope, threat model and roadmap are in [honeyhook spec.md](honeyhook
 | `crates/core`   | Generator, registry, matcher, verdict            |
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify         |
+
+## Hook server
+
+`honeyhook-server` is a drop-in replacement for [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens): the same command line, environment variables, tokens file and replies. Upstream's own test file runs against it unchanged. Its README covers deployment (TLS proxy, address allowlist, connecting it to your organization, rotating the secret), and all of that applies here.
+
+```sh
+cargo build --release
+HONEYTOKENS_SECRET='whsec_...' ./target/release/honeyhook-server tokens.txt
+```
+
+Run like that, it does exactly what upstream does. What it adds is opt-in:
+
+| Option | Effect |
+|---|---|
+| `--dry-run` | Allow every request and log what would have been denied. Use this first on real traffic. |
+| `--passes json,percent,base64,hex` (or `all`) | Also find tokens behind JSON escapes, percent-encoding, base64 and hex. |
+| `--on-budget-exceeded allow\|deny` | What to answer when decoding hits a limit before it finishes. Required with `--passes`; there is no default. |
+| `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The decoding limits (defaults 256, 5000 and 2). |
+| `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
+
+A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
 
 ## Build
 
