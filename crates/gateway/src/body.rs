@@ -24,8 +24,9 @@ pub(crate) fn into_bytes_frame<D: Buf>(frame: Frame<D>) -> Frame<Bytes> {
 /// It yields the same frames, in the same order, as the body the client sent:
 /// first the frames that were held back while they were scanned, then, only
 /// when the request was let through without being read to its end (an
-/// oversized body under the fail-open policy, or a dry-run hit), the rest of
-/// the original body as it arrives.
+/// oversized or encoded body under the fail-open policy, or a dry-run hit),
+/// the rest of the original body as it arrives. The one difference is that a
+/// data frame with no bytes in it, read while screening, is not passed on.
 pub struct ScreenedBody<B> {
     held: VecDeque<Frame<Bytes>>,
     rest: Option<Pin<Box<B>>>,

@@ -6,7 +6,8 @@
 //!
 //! Put it in front of the service that forwards requests to a model vendor.
 //! It scans bytes and knows nothing about any vendor's API, so the same layer
-//! serves all of them. Response bodies are not scanned.
+//! serves all of them. Only the request body and its trailers are screened:
+//! the request's headers and its URI are not, and neither is the response.
 //!
 //! ```
 //! use honeyhook_core::{Limits, Passes, Registry};
@@ -31,29 +32,40 @@
 //!
 //! # What happens to a request
 //!
-//! 1. The body is read frame by frame. Each frame is scanned as it arrives
-//!    (with a [`StreamScanner`](honeyhook_core::StreamScanner), so a token
-//!    split across frames is found) and held back. Nothing reaches the inner
-//!    service until the whole body has a verdict, because a chunk already
-//!    forwarded cannot be recalled.
+//! 1. The body is read frame by frame. Each data frame is scanned as it
+//!    arrives (with a [`StreamScanner`](honeyhook_core::StreamScanner), so a
+//!    token split across frames is found) and held back. In a trailers
+//!    frame, each name and each value is scanned on its own. Nothing reaches
+//!    the inner service until the whole body has a verdict, because a chunk
+//!    already forwarded cannot be recalled.
 //! 2. **No token:** the inner service is called with the same headers and a
-//!    [`ScreenedBody`] that yields the same frames, byte for byte.
-//! 3. **A token:** the inner service is not called. The reply is `403` with a
-//!    small JSON body that names the token's id. Reading stops at the frame
-//!    that completed the token.
-//! 4. **Not fully screened** (the matcher's decode budget ran out, or the
-//!    body is larger than [`ScreenLayer::max_body_bytes`]): the
-//!    [`BudgetPolicy`] given to [`ScreenLayer::new`] decides. `Deny` replies
-//!    `403`, or `413` for an oversized body. `Allow` lets the request
-//!    through; for an oversized body, the part that was read was scanned and
-//!    the rest is passed on unscanned as it arrives.
-//! 5. A body that fails while it is read gets `400`; the inner service is not
-//!    called.
+//!    [`ScreenedBody`] that yields the same frames, byte for byte, except
+//!    that data frames with no bytes in them are left out.
+//! 3. **A token**, in the data or in a trailer: the inner service is not
+//!    called. The reply is `403` with a small JSON body that names the
+//!    token's id. Reading stops at the frame that completed the token.
+//! 4. **Not fully screened:** the [`BudgetPolicy`] given to
+//!    [`ScreenLayer::new`] decides. `Deny` refuses the request and `Allow`
+//!    lets it through. The cases are:
+//!    - The matcher's decode budget ran out: `403`.
+//!    - The body is larger than [`ScreenLayer::max_body_bytes`], or arrived
+//!      in so many small frames that holding them would take more memory
+//!      than that limit allows: `413`. Under `Allow`, the part that was read
+//!      was scanned and the rest is passed on unscanned as it arrives.
+//!    - The request has a `Content-Encoding` other than `identity`, such as
+//!      `gzip`: `415`. The body is not decompressed, and a token inside a
+//!      compressed body cannot be seen, so none of it counts as screened.
+//!      Under `Allow` it is passed on unscanned.
+//! 5. A body that fails while it is read gets `400`, in dry-run mode and
+//!    under either policy: there is no complete body to pass on. The inner
+//!    service is not called.
 //!
 //! In dry-run mode every request that would have been refused in steps 3 and
-//! 4 goes through instead, and its alert is marked as a dry run.
+//! 4 goes through instead, and its alert is marked as a dry run. A request
+//! that the `Allow` policy lets through was not going to be refused, so its
+//! alert says "allowed" with or without dry-run mode.
 //!
-//! Every case in steps 3 and 4 raises an alert, if [`ScreenLayer::alerts`]
+//! Every case in steps 3, 4 and 5 raises an alert, if [`ScreenLayer::alerts`]
 //! was given a writer. Alerts, log lines, errors and `Debug` output never
 //! hold token text. The deny reply holds it only if
 //! [`ScreenLayer::echo_token`] is turned on.
@@ -62,8 +74,9 @@
 //!
 //! With [`ScreenLayer::tenant_header`] set, the value of that request header
 //! is taken as the tenant's name, and the request is checked against that
-//! tenant's tokens only. A request without the header, or whose value names
-//! no tenant in the [`MatcherSet`], is checked against every tenant's tokens.
+//! tenant's tokens only. A request without the header, with the header more
+//! than once, or whose value names no tenant in the [`MatcherSet`], is
+//! checked against every tenant's tokens.
 //!
 //! Whoever sets that header chooses which tokens a request is checked
 //! against. Use a header that the gateway's own trusted front end sets or
@@ -74,11 +87,13 @@
 //! Scanning is CPU work and it runs inline, on the task that polls the
 //! request, not on a blocking-thread pool. To keep that fair to other tasks,
 //! a frame is scanned in pieces of at most 64 KiB and the future yields to
-//! the executor after every 64 KiB scanned. One poll therefore does a bounded
-//! amount of work: the exact pass covers 64 KiB in tens of microseconds, and
-//! the decoding passes are bounded per piece by the matcher's
-//! [`Limits`](honeyhook_core::Limits). The whole request is bounded by
-//! `max_body_bytes`.
+//! the executor after every 64 KiB scanned. Each frame read also counts as
+//! 1 KiB, so a body of empty or tiny frames that is always ready yields at
+//! least every 64 frames. One poll therefore does a bounded amount of work:
+//! the exact pass covers 64 KiB in tens of microseconds, and the decoding
+//! passes are bounded per piece by the matcher's
+//! [`Limits`](honeyhook_core::Limits). The bytes scanned for one request are
+//! bounded by `max_body_bytes`, plus its trailers.
 //!
 //! This keeps the crate free of any async runtime: it needs no `tokio`, and
 //! works on any executor. The cost is that an encoded token is found across
@@ -110,8 +125,8 @@ use bytes::Bytes;
 use honeyhook_alert::Alerts;
 use honeyhook_core::alert::{Alert, Finding, Outcome};
 use honeyhook_core::{Matcher, Pass, Verdict};
-use http::header::{CONTENT_LENGTH, CONTENT_TYPE};
-use http::{HeaderName, HeaderValue, Request, Response, StatusCode};
+use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
+use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body, Frame};
 use serde_json::json;
 use tower::{Layer, Service};
@@ -134,15 +149,34 @@ pub const ENFORCEMENT_POINT: &str = "gateway";
 /// yields to the executor after this many bytes scanned.
 const SCAN_PIECE: usize = 64 * 1024;
 
+/// What reading one frame counts for toward the next yield, whatever is in
+/// it, so that frames with little or nothing to scan still lead to a yield.
+const FRAME_YIELD_COST: usize = 1024;
+
+/// What one held frame is charged on top of its data: the size of the frame
+/// itself in the queue of held frames.
+const FRAME_OVERHEAD: usize = size_of::<Frame<Bytes>>();
+
+/// What each trailer is charged on top of its name and value: about what a
+/// header map keeps for one entry.
+const TRAILER_OVERHEAD: usize = size_of::<HeaderName>() + size_of::<HeaderValue>();
+
+/// The least that is allowed for the overhead of held frames, so that a
+/// small `max_body_bytes` does not refuse a body in a few ordinary frames.
+const MIN_OVERHEAD_ALLOWANCE: usize = 64 * 1024;
+
 const DENY_REASON: &str = "This request contains a string your organization has blocked";
 const UNSCREENED_REASON: &str =
     "This request could not be fully screened for strings your organization has blocked.";
 const TOO_LARGE_REASON: &str =
     "This request is larger than can be screened for strings your organization has blocked.";
+const ENCODED_REASON: &str = "This request has a Content-Encoding, so it cannot be screened for strings \
+     your organization has blocked. Send the body uncompressed.";
 const UNREADABLE_REASON: &str = "The request body could not be read.";
 
 /// What to do with a request that could not be fully screened: the matcher's
-/// decode budget ran out, or the body is over the size limit.
+/// decode budget ran out, the body is over the size limit, or the body has a
+/// `Content-Encoding`.
 ///
 /// There is no default. Failing open lets an unscreened request reach the
 /// model; failing closed refuses requests that may be harmless. Which is
@@ -219,16 +253,33 @@ impl ScreenLayer {
         }
     }
 
-    /// Sets the largest body that is screened. This is also the most memory
-    /// one request can hold while it waits for its verdict. A larger body is
-    /// treated as not fully screened.
+    /// Sets the largest body that is screened. A larger body is treated as
+    /// not fully screened.
+    ///
+    /// The limit also bounds the memory one request holds while it waits for
+    /// its verdict, at about twice the limit. The data held is at most
+    /// `bytes`. Each held frame is also charged a fixed overhead (the size of
+    /// a `Frame<Bytes>`, about 100 bytes; trailers are charged by their
+    /// length as well), and that overhead is allowed to reach `bytes`, or
+    /// 64 KiB if `bytes` is less. A body that arrives in so many small frames
+    /// that the overhead goes past its allowance is treated as larger than
+    /// the limit, even if its data is not. Data frames with no bytes are
+    /// dropped and cost nothing.
+    ///
+    /// Not counted: the one frame that crossed either bound, whose size the
+    /// server that produced the body decides, and what the body and the
+    /// server hold themselves.
     pub fn max_body_bytes(mut self, bytes: usize) -> Self {
         self.settings.max_body_bytes = bytes;
         self
     }
 
-    /// Turns dry-run mode on or off. In dry-run mode no request is refused;
-    /// one that would have been raises an alert marked as a dry run.
+    /// Turns dry-run mode on or off. In dry-run mode no request is refused
+    /// for what was found in it, or for not being fully screened; one that
+    /// would have been raises an alert marked as a dry run.
+    ///
+    /// One refusal remains: a body that fails while it is read is answered
+    /// with `400` in any mode, because there is no complete body to pass on.
     pub fn dry_run(mut self, dry_run: bool) -> Self {
         self.settings.dry_run = dry_run;
         self
@@ -242,7 +293,8 @@ impl ScreenLayer {
     }
 
     /// Sends an alert through `alerts` for every request that is denied,
-    /// would have been denied in dry-run mode, or was not fully screened.
+    /// would have been denied in dry-run mode, or was not fully screened
+    /// (which includes one whose body could not be read).
     pub fn alerts(mut self, alerts: Arc<Alerts>) -> Self {
         self.settings.alerts = Some(alerts);
         self
@@ -344,6 +396,19 @@ enum Decision {
     Refuse(StatusCode, String),
 }
 
+/// Why a request in which no token was found was not fully screened.
+#[derive(Clone, Copy)]
+enum Unscreened {
+    /// The matcher's decode budget ran out.
+    Budget,
+    /// The body is over the size limit, or in too many frames to hold.
+    Oversized,
+    /// The body has a `Content-Encoding`.
+    Encoded,
+    /// The body failed while it was read.
+    Unreadable,
+}
+
 /// How the reading of a body ended.
 enum Read<'m> {
     /// A verdict was reached. `ended` says whether the body was read to its
@@ -375,31 +440,29 @@ where
     // matcher in memory.
     let (decision, ended) = {
         let set = settings.matchers.current();
-        let tenant = settings
-            .tenant_header
-            .as_ref()
-            .and_then(|name| parts.headers.get(name))
-            .and_then(|value| value.to_str().ok());
-        let matcher = set.matcher_for(tenant);
-        match read(matcher, settings.max_body_bytes, body.as_mut(), &mut held).await {
-            Read::Failed => {
-                settings.log("refused: the request body could not be read");
-                let reply = reply_json(UNREADABLE_REASON, "body-unreadable");
-                (Decision::Refuse(StatusCode::BAD_REQUEST, reply), false)
-            }
-            Read::Done {
-                verdict,
-                ended,
-                oversized,
-            } => {
-                // A reference that holds a token would put the token in the alert.
-                let reference = parts
-                    .headers
-                    .get(&settings.request_id_header)
-                    .and_then(|value| value.to_str().ok())
-                    .filter(|value| !value.is_empty())
-                    .filter(|value| matches!(set.all().scan(value.as_bytes()), Verdict::Allow));
-                (settings.decide(verdict, oversized, reference), ended)
+        // A reference that holds a token would put the token in the alert.
+        let reference = parts
+            .headers
+            .get(&settings.request_id_header)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .filter(|value| matches!(set.all().scan(value.as_bytes()), Verdict::Allow));
+        if has_content_coding(&parts.headers) {
+            // Nothing is read: if the request goes through, the whole body
+            // is passed on as it arrives.
+            (settings.unscreened(Unscreened::Encoded, reference), false)
+        } else {
+            let matcher = set.matcher_for(tenant(&settings, &parts.headers));
+            match read(matcher, settings.max_body_bytes, body.as_mut(), &mut held).await {
+                Read::Failed => (
+                    settings.unscreened(Unscreened::Unreadable, reference),
+                    false,
+                ),
+                Read::Done {
+                    verdict,
+                    ended,
+                    oversized,
+                } => (settings.decide(verdict, oversized, reference), ended),
             }
         }
     };
@@ -415,8 +478,33 @@ where
     }
 }
 
+/// The tenant a request names, if a tenant header is set and the request has
+/// it exactly once. With more than one value there is no telling which the
+/// trusted front end set, so none is believed.
+fn tenant<'h>(settings: &Settings, headers: &'h HeaderMap) -> Option<&'h str> {
+    let mut values = headers.get_all(settings.tenant_header.as_ref()?).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.to_str().ok()
+}
+
+/// Whether the body is in any content coding but `identity`: compressed, in
+/// practice. Looks at every `Content-Encoding` value and every coding in a
+/// comma-separated list.
+fn has_content_coding(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(CONTENT_ENCODING)
+        .iter()
+        .flat_map(|value| value.as_bytes().split(|byte| *byte == b','))
+        .map(<[u8]>::trim_ascii)
+        .any(|coding| !coding.is_empty() && !coding.eq_ignore_ascii_case(b"identity"))
+}
+
 /// Reads `body`, scanning each frame and keeping it in `held`, until the body
-/// ends, a token is found, or more than `max_bytes` have arrived.
+/// ends, a token is found, more than `max_bytes` of data have arrived, or
+/// the frames held cost more than their allowance.
 async fn read<'m, B: Body>(
     matcher: &'m Matcher,
     max_bytes: usize,
@@ -425,12 +513,25 @@ async fn read<'m, B: Body>(
 ) -> Read<'m> {
     let mut scanner = matcher.stream();
     let mut total = 0usize;
+    // What the held frames cost beyond their data, and how much of that is
+    // allowed.
+    let mut overhead = 0usize;
+    let overhead_allowed = max_bytes.max(MIN_OVERHEAD_ALLOWANCE);
+    // A trailer that could not be fully screened, if no token is found.
+    let mut unscreened = Verdict::Allow;
     let mut since_yield = 0usize;
     loop {
+        // Every frame counts toward the yield, so a body that is always
+        // ready with empty or tiny frames cannot keep the executor.
+        if since_yield >= SCAN_PIECE {
+            since_yield = 0;
+            yield_now().await;
+        }
+        since_yield += FRAME_YIELD_COST;
         let frame = match poll_fn(|cx| body.as_mut().poll_frame(cx)).await {
             None => {
                 return Read::Done {
-                    verdict: scanner.finish(),
+                    verdict: worse(scanner.finish(), unscreened),
                     ended: true,
                     oversized: false,
                 };
@@ -439,31 +540,91 @@ async fn read<'m, B: Body>(
             Some(Err(_)) => return Read::Failed,
         };
         let data = frame.data_ref().cloned();
+        // An empty data frame carries nothing: it is not held, so that any
+        // number of them holds no memory.
+        if data.as_ref().is_some_and(Bytes::is_empty) {
+            continue;
+        }
+        let trailers = frame.trailers_ref();
+        let cost = FRAME_OVERHEAD.saturating_add(trailers.map_or(0, trailers_cost));
+        overhead = overhead.saturating_add(cost);
+        let mut oversized = overhead > overhead_allowed;
+        let in_trailers = trailers.map(|trailers| scan_trailers(matcher, trailers));
+        // Held even when it is over a bound: it is passed on if the request
+        // is let through.
         held.push_back(frame);
-        // Trailers are held and passed on; only data is scanned.
-        let Some(data) = data else { continue };
 
-        // The part of this frame that is within the limit is still scanned.
-        let room = max_bytes.saturating_sub(total);
-        total = total.saturating_add(data.len());
-        let oversized = data.len() > room;
-        for piece in data[..data.len().min(room)].chunks(SCAN_PIECE) {
-            if since_yield >= SCAN_PIECE {
-                since_yield = 0;
-                yield_now().await;
+        if let Some(verdict) = in_trailers {
+            if verdict.is_deny() {
+                return Read::Done {
+                    verdict,
+                    ended: false,
+                    oversized,
+                };
             }
-            since_yield += piece.len();
-            if scanner.push(piece).is_deny() {
-                break;
+            unscreened = worse(unscreened, verdict);
+        }
+        if let Some(data) = data {
+            // The part of this frame that is within the limit is still scanned.
+            let room = max_bytes.saturating_sub(total);
+            total = total.saturating_add(data.len());
+            oversized |= data.len() > room;
+            for piece in data[..data.len().min(room)].chunks(SCAN_PIECE) {
+                if since_yield >= SCAN_PIECE {
+                    since_yield = 0;
+                    yield_now().await;
+                }
+                since_yield += piece.len();
+                if scanner.push(piece).is_deny() {
+                    break;
+                }
             }
         }
         if oversized || scanner.verdict().is_deny() {
             return Read::Done {
-                verdict: scanner.finish(),
+                verdict: worse(scanner.finish(), unscreened),
                 ended: false,
                 oversized,
             };
         }
+    }
+}
+
+/// Scans each trailer's name and each value, one at a time. Returns the
+/// first hit, or else whether any of them ran out of decode budget.
+fn scan_trailers<'m>(matcher: &'m Matcher, trailers: &HeaderMap) -> Verdict<'m> {
+    let names = trailers.keys().map(|name| name.as_str().as_bytes());
+    let values = trailers.values().map(HeaderValue::as_bytes);
+    let mut worst = Verdict::Allow;
+    for text in names.chain(values) {
+        worst = worse(worst, matcher.scan(text));
+        if worst.is_deny() {
+            break;
+        }
+    }
+    worst
+}
+
+/// About what a trailers frame holds beyond the frame itself.
+fn trailers_cost(trailers: &HeaderMap) -> usize {
+    trailers
+        .iter()
+        .map(|(name, value)| TRAILER_OVERHEAD + name.as_str().len() + value.len())
+        .fold(0, usize::saturating_add)
+}
+
+/// The verdict that matters more: a token, then anything that is not an
+/// allow (not fully screened), then an allow. `first` wins a tie.
+fn worse<'m>(first: Verdict<'m>, second: Verdict<'m>) -> Verdict<'m> {
+    let rank = |verdict: &Verdict<'_>| match verdict {
+        Verdict::Deny(_) => 2,
+        Verdict::Allow => 0,
+        _ => 1,
+    };
+    if rank(&second) > rank(&first) {
+        second
+    } else {
+        first
     }
 }
 
@@ -509,31 +670,62 @@ impl Settings {
             Verdict::Allow if !oversized => return Decision::Forward,
             // Over the size limit, out of decode budget, or a verdict this
             // build does not know: either way not fully screened.
-            _ => {
-                let (status, reply, what) = if oversized {
-                    (
-                        StatusCode::PAYLOAD_TOO_LARGE,
-                        reply_json(TOO_LARGE_REASON, "body-too-large"),
-                        format!(
-                            "body over {} bytes, not fully screened",
-                            self.max_body_bytes
-                        ),
-                    )
-                } else {
-                    (
-                        StatusCode::FORBIDDEN,
-                        reply_json(UNSCREENED_REASON, "budget-exceeded"),
-                        "decode budget exceeded, not fully screened".to_string(),
-                    )
-                };
-                if self.on_budget == BudgetPolicy::Allow {
-                    self.alert(Finding::NotFullyScreened, Outcome::Allowed, reference);
-                    self.log(&format!("allowed: {what}"));
-                    return Decision::Forward;
-                }
-                (Finding::NotFullyScreened, status, reply, what)
+            _ if oversized => return self.unscreened(Unscreened::Oversized, reference),
+            _ => return self.unscreened(Unscreened::Budget, reference),
+        };
+        self.enforce(finding, status, reply, &what, reference)
+    }
+
+    /// What to do with a request that was not fully screened and in which no
+    /// token was found, with the alert and the log line that go with it.
+    fn unscreened(&self, cause: Unscreened, reference: Option<&str>) -> Decision {
+        // None of these lines repeats anything the request said.
+        let (status, reply, what) = match cause {
+            Unscreened::Budget => (
+                StatusCode::FORBIDDEN,
+                reply_json(UNSCREENED_REASON, "budget-exceeded"),
+                "decode budget exceeded, not fully screened".to_owned(),
+            ),
+            Unscreened::Oversized => (
+                StatusCode::PAYLOAD_TOO_LARGE,
+                reply_json(TOO_LARGE_REASON, "body-too-large"),
+                format!(
+                    "body over {} bytes or in too many frames, not fully screened",
+                    self.max_body_bytes
+                ),
+            ),
+            Unscreened::Encoded => (
+                StatusCode::UNSUPPORTED_MEDIA_TYPE,
+                reply_json(ENCODED_REASON, "body-encoded"),
+                "body has a content-encoding, not screened".to_owned(),
+            ),
+            // Refused whatever the policy and the mode: there is no complete
+            // body to pass on.
+            Unscreened::Unreadable => {
+                self.alert(Finding::NotFullyScreened, Outcome::Denied, reference);
+                self.log("refused: the request body could not be read");
+                let reply = reply_json(UNREADABLE_REASON, "body-unreadable");
+                return Decision::Refuse(StatusCode::BAD_REQUEST, reply);
             }
         };
+        if self.on_budget == BudgetPolicy::Allow {
+            self.alert(Finding::NotFullyScreened, Outcome::Allowed, reference);
+            self.log(&format!("allowed: {what}"));
+            return Decision::Forward;
+        }
+        self.enforce(Finding::NotFullyScreened, status, reply, &what, reference)
+    }
+
+    /// Refuses the request, or in dry-run mode lets it through, and raises
+    /// the alert and the log line for whichever it was.
+    fn enforce(
+        &self,
+        finding: Finding<'_>,
+        status: StatusCode,
+        reply: String,
+        what: &str,
+        reference: Option<&str>,
+    ) -> Decision {
         if self.dry_run {
             self.alert(finding, Outcome::DryRun, reference);
             self.log(&format!("dry-run, would have refused: {what}"));

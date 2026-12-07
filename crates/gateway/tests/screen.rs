@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
 use honeyhook_alert::{Alerts, Target};
@@ -37,6 +37,8 @@ const TOKEN_A_BASE64: &str = "ZXhwb3J0IEtFWT1oaDlmMmM2MWQwN2FiMzRlNWM4YTFmNmIzZA
 
 enum Step {
     Data(Bytes),
+    /// The same data frame, this many times.
+    Repeat(usize, Bytes),
     Trailers(HeaderMap),
     /// Not ready until the sender fires or is dropped.
     Wait(oneshot::Receiver<()>),
@@ -75,6 +77,11 @@ impl Body for TestBody {
             match self.0.pop_front() {
                 None => return Poll::Ready(None),
                 Some(Step::Data(data)) => return Poll::Ready(Some(Ok(Frame::data(data)))),
+                Some(Step::Repeat(0, _)) => {}
+                Some(Step::Repeat(times, data)) => {
+                    self.0.push_front(Step::Repeat(times - 1, data.clone()));
+                    return Poll::Ready(Some(Ok(Frame::data(data))));
+                }
                 Some(Step::Trailers(map)) => return Poll::Ready(Some(Ok(Frame::trailers(map)))),
                 Some(Step::Fail) => return Poll::Ready(Some(Err(BodyFailed))),
                 Some(Step::Wait(mut receiver)) => {
@@ -102,6 +109,13 @@ struct Seen {
 impl Seen {
     fn bytes(&self) -> Vec<u8> {
         self.data.concat()
+    }
+
+    /// How many frames the body held when the inner service was given it.
+    fn held_frames(&self) -> usize {
+        let (_, rest) = self.body_debug.split_once("held_frames: ").unwrap();
+        let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
+        digits.parse().unwrap()
     }
 }
 
@@ -293,8 +307,10 @@ async fn a_clean_body_reaches_the_inner_service_byte_for_byte() {
 
     let seen = recorder.take();
     assert_eq!(seen.len(), 1);
-    // The same frames, not only the same bytes.
-    assert_eq!(seen[0].data, frames);
+    // The same frames, not only the same bytes; but an empty frame carries
+    // nothing and is not passed on.
+    let kept: [&[u8]; 3] = [frames[0], frames[2], frames[3]];
+    assert_eq!(seen[0].data, kept);
     assert_eq!(seen[0].trailers.as_ref(), Some(&trailers));
     assert_eq!(seen[0].headers["authorization"], "Bearer k");
 }
@@ -636,6 +652,20 @@ async fn the_tenant_header_chooses_whose_tokens_are_checked() {
         }
     }
 
+    // A tenant header sent more than once names no tenant: every tenant's
+    // tokens are checked, whichever value comes first.
+    for values in [["payments", "payments"], ["payments", "search"]] {
+        let mut twice = request(None, TOKEN_B);
+        for value in values {
+            twice
+                .headers_mut()
+                .append("x-tenant", HeaderValue::from_static(value));
+        }
+        let (status, reply) = send(&routed, twice).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{values:?}");
+        assert_eq!(reference_id(&reply), "search-1");
+    }
+
     // Without a configured tenant header, the header means nothing.
     let (status, _) = send(&unrouted, request(Some("payments"), TOKEN_B)).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
@@ -681,22 +711,382 @@ async fn a_replaced_matcher_serves_new_requests_while_one_in_flight_keeps_the_ol
 
 #[tokio::test]
 async fn a_body_that_fails_is_answered_with_400_and_not_forwarded() {
+    let (alerts, path) = alert_file("unreadable");
     let lines = Arc::new(Mutex::new(Vec::new()));
     let sink = Arc::clone(&lines);
     let recorder = Recorder::default();
-    let service = layer(Passes::EXACT, BudgetPolicy::Allow)
-        .report(move |line| sink.lock().unwrap().push(line.to_owned()))
-        .layer(recorder.clone());
-
-    let body = TestBody::steps(vec![Step::Data(Bytes::from_static(b"start")), Step::Fail]);
-    let (status, reply) = send(&service, post(body)).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(reference_id(&reply), "body-unreadable");
+    let base = layer(Passes::EXACT, BudgetPolicy::Allow)
+        .alerts(Arc::clone(&alerts))
+        .report(move |line| sink.lock().unwrap().push(line.to_owned()));
+    // Neither the fail-open policy nor dry-run mode lets it through: there
+    // is no complete body to pass on.
+    for service in [base.clone(), base.dry_run(true)] {
+        let service = service.layer(recorder.clone());
+        let body = TestBody::steps(vec![Step::Data(Bytes::from_static(b"start")), Step::Fail]);
+        let (status, reply) = send(&service, post(body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(reference_id(&reply), "body-unreadable");
+    }
     assert_eq!(recorder.calls(), 0);
     assert_eq!(
         *lines.lock().unwrap(),
-        ["refused: the request body could not be read"]
+        ["refused: the request body could not be read"; 2]
     );
+
+    let events = events(&written(alerts, path));
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event["disposition"], "Blocked");
+        assert_eq!(event["unmapped"]["dry_run"], false);
+        assert!(event["unmapped"].get("token_id").is_none());
+    }
+}
+
+#[tokio::test]
+async fn a_body_with_a_content_encoding_is_not_screened_and_follows_the_policy() {
+    let (alerts, path) = alert_file("encoded");
+    let lines = Arc::new(Mutex::new(Vec::new()));
+    let base = |policy| {
+        let sink = Arc::clone(&lines);
+        layer(Passes::ALL, policy)
+            .alerts(Arc::clone(&alerts))
+            .report(move |line| sink.lock().unwrap().push(line.to_owned()))
+    };
+    let recorder = Recorder::default();
+    let closed = base(BudgetPolicy::Deny).layer(recorder.clone());
+    let open = base(BudgetPolicy::Allow).layer(recorder.clone());
+    let dry = base(BudgetPolicy::Deny)
+        .dry_run(true)
+        .layer(recorder.clone());
+
+    // Stands in for a compressed body: the token is not in these bytes.
+    let packed: &[u8] = &[31, 139, 8, 0, 0, 0, 0, 0, 2, 255, 171, 86, 42, 40];
+    let request = |codings: &[&'static str], body: &[u8]| {
+        let mut request = post(TestBody::of(&[body]));
+        for coding in codings {
+            request
+                .headers_mut()
+                .append("content-encoding", HeaderValue::from_static(coding));
+        }
+        request
+    };
+
+    // Any coding but `identity`, in any header value, in any case.
+    let encoded: [&[&str]; 6] = [
+        &["gzip"],
+        &["GZip"],
+        &["identity, br"],
+        &["identity", "deflate"],
+        &[" zstd "],
+        // A coding is never repeated in a log line or an alert.
+        &[TOKEN_A],
+    ];
+    for codings in encoded {
+        let (status, reply) = send(&closed, request(codings, packed)).await;
+        assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+        assert_eq!(reference_id(&reply), "body-encoded");
+        assert!(!holds(&reply, TOKEN_A));
+    }
+    assert_eq!(recorder.calls(), 0);
+
+    // No coding at all is screened as usual.
+    let plain: [&[&str]; 4] = [&[], &[""], &["identity"], &["Identity", " , identity"]];
+    for codings in plain {
+        let (status, _) = send(&closed, request(codings, b"clean")).await;
+        assert_eq!(status, StatusCode::OK, "{codings:?}");
+        let (status, _) = send(&closed, request(codings, TOKEN_A.as_bytes())).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{codings:?}");
+    }
+    assert_eq!(recorder.calls(), 4);
+    recorder.take();
+
+    // Failing open and dry-run both pass it on as it came.
+    for service in [&open, &dry] {
+        let (status, _) = send(service, request(&["gzip"], packed)).await;
+        assert_eq!(status, StatusCode::OK);
+        let seen = recorder.take();
+        assert_eq!(seen[0].bytes(), packed);
+        assert_eq!(seen[0].headers["content-encoding"], "gzip");
+    }
+
+    let logged = lines.lock().unwrap().join("\n");
+    assert!(!logged.contains(TOKEN_A), "a log line holds the coding");
+    assert!(logged.contains("refused: ") && logged.contains("allowed: "));
+    assert!(logged.contains("dry-run, would have refused: "));
+
+    drop((closed, open, dry));
+    let text = written(alerts, path);
+    assert!(!text.contains(TOKEN_A), "an alert holds the coding");
+    let events = events(&text);
+    // Six refused, four tokens, one allowed, one dry run.
+    assert_eq!(events.len(), 12);
+    for event in &events[..6] {
+        assert_eq!(event["disposition"], "Blocked");
+        assert_eq!(event["severity"], "Medium");
+        assert!(event["unmapped"].get("token_id").is_none());
+    }
+    assert_eq!(events[10]["disposition"], "Allowed");
+    assert_eq!(events[10]["unmapped"]["dry_run"], false);
+    assert_eq!(events[11]["unmapped"]["dry_run"], true);
+    assert!(events[11]["unmapped"].get("token_id").is_none());
+}
+
+#[tokio::test]
+async fn many_small_frames_cannot_hold_more_memory_than_the_limit_allows() {
+    let frame_size = std::mem::size_of::<Frame<Bytes>>();
+    let limit = 100_000;
+    let recorder = Recorder::default();
+    let closed = layer(Passes::EXACT, BudgetPolicy::Deny)
+        .max_body_bytes(limit)
+        .layer(recorder.clone());
+    let open = layer(Passes::EXACT, BudgetPolicy::Allow)
+        .max_body_bytes(limit)
+        .layer(recorder.clone());
+    // No more bytes than the limit, but one frame for each byte.
+    let small = || TestBody::steps(vec![Step::Repeat(limit, Bytes::from_static(b"x"))]);
+
+    let (status, reply) = send(&closed, post(small())).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(reference_id(&reply), "body-too-large");
+    assert_eq!(recorder.calls(), 0);
+
+    // Failing open, the frames beyond the bound are passed on as they
+    // arrive, not held.
+    let (status, _) = send(&open, post(small())).await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = recorder.take();
+    assert_eq!(seen[0].bytes().len(), limit);
+    let held = seen[0].held_frames();
+    assert!(held > 0 && (held - 1) * frame_size <= limit, "held {held}");
+
+    // A body in frames of a sensible size is not affected.
+    let halves: [&[u8]; 2] = [&[b'a'; 50_000], &[b'b'; 50_000]];
+    let (status, _) = send(&closed, post(TestBody::of(&halves))).await;
+    assert_eq!(status, StatusCode::OK);
+    recorder.take();
+
+    // Empty frames carry nothing, are not held, and count for nothing.
+    let tiny = layer(Passes::EXACT, BudgetPolicy::Deny)
+        .max_body_bytes(16)
+        .layer(recorder.clone());
+    let body = TestBody::steps(vec![
+        Step::Repeat(50_000, Bytes::new()),
+        Step::Data(Bytes::from_static(b"sixteen bytes ok")),
+        Step::Repeat(50_000, Bytes::new()),
+    ]);
+    let (status, _) = send(&tiny, post(body)).await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = recorder.take();
+    assert_eq!(seen[0].held_frames(), 1);
+    assert_eq!(seen[0].data, [&b"sixteen bytes ok"[..]]);
+}
+
+#[test]
+fn a_body_of_frames_that_are_always_ready_still_yields_to_the_executor() {
+    // No runtime: the future is polled by hand, and each `Pending` is one
+    // yield, because the test body is never pending itself.
+    let polls = |body: TestBody| {
+        let recorder = Recorder::default();
+        let mut service = layer(Passes::EXACT, BudgetPolicy::Deny).layer(recorder.clone());
+        let mut future = service.call(post(body));
+        let mut context = Context::from_waker(Waker::noop());
+        let mut polls = 0;
+        loop {
+            polls += 1;
+            if let Poll::Ready(response) = future.as_mut().poll(&mut context) {
+                assert_eq!(response.unwrap().status(), StatusCode::OK);
+                assert_eq!(recorder.calls(), 1);
+                return polls;
+            }
+        }
+    };
+    let empty = polls(TestBody::steps(vec![Step::Repeat(100_000, Bytes::new())]));
+    assert!(empty > 100, "{empty} polls for 100000 empty frames");
+    let small = polls(TestBody::steps(vec![Step::Repeat(
+        20_000,
+        Bytes::from_static(b"x"),
+    )]));
+    assert!(small > 20, "{small} polls for 20000 one-byte frames");
+    assert_eq!(polls(TestBody::of(&[b"one frame"])), 1);
+}
+
+#[tokio::test]
+async fn a_token_in_the_trailers_is_denied() {
+    let (alerts, path) = alert_file("trailers");
+    let recorder = Recorder::default();
+    let base = layer(Passes::ALL, BudgetPolicy::Deny).alerts(Arc::clone(&alerts));
+    let service = base.clone().layer(recorder.clone());
+    let dry = base.dry_run(true).layer(recorder.clone());
+
+    let with_trailer = |name: &'static str, value: &'static str| {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-first", HeaderValue::from_static("fine"));
+        trailers.insert(name, HeaderValue::from_static(value));
+        let request = post(TestBody::steps(vec![
+            Step::Data(Bytes::from_static(b"clean")),
+            Step::Trailers(trailers.clone()),
+        ]));
+        (request, trailers)
+    };
+
+    // In a value, in a name, and encoded in a value.
+    let cases = [
+        ("x-note", TOKEN_A),
+        (TOKEN_A, "v"),
+        ("x-note", TOKEN_A_BASE64),
+    ];
+    for (name, value) in cases {
+        let (status, reply) = send(&service, with_trailer(name, value).0).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(reference_id(&reply), "canary-1");
+        assert!(!holds(&reply, TOKEN_A));
+    }
+    assert_eq!(recorder.calls(), 0);
+
+    // Clean trailers are passed on.
+    let (request, trailers) = with_trailer("x-note", "nothing here");
+    let (status, _) = send(&service, request).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recorder.take()[0].trailers.as_ref(), Some(&trailers));
+
+    // Dry-run passes the request on whole, trailers included.
+    let (request, trailers) = with_trailer("x-note", TOKEN_A);
+    let (status, _) = send(&dry, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let seen = recorder.take();
+    assert_eq!(seen[0].bytes(), b"clean");
+    assert!(seen[0].trailers.as_ref() == Some(&trailers));
+
+    drop((service, dry));
+    let text = written(alerts, path);
+    assert!(!text.contains(TOKEN_A), "an alert holds the token");
+    let events = events(&text);
+    assert_eq!(events.len(), 4);
+    for event in &events {
+        assert_eq!(event["unmapped"]["token_id"], "canary-1");
+    }
+    assert_eq!(events[2]["unmapped"]["pass"], "base64");
+    assert_eq!(events[3]["unmapped"]["dry_run"], true);
+}
+
+#[tokio::test]
+async fn a_trailer_that_exceeds_the_decode_budget_follows_the_policy() {
+    let registry = Registry::from_token_list(TOKEN_A).unwrap();
+    let limits = Limits {
+        max_depth: 2,
+        max_decoded_bytes: 16,
+        max_time: None,
+    };
+    let tight = MatcherSet::from_registry(&registry, Passes::ALL, limits).unwrap();
+    let recorder = Recorder::default();
+    let service =
+        ScreenLayer::new(MatcherHandle::new(tight), BudgetPolicy::Deny).layer(recorder.clone());
+
+    // A long base64 run in a trailer: decoding it would go past 16 bytes.
+    let long = "BwcH".repeat(100);
+    let request = |after: &'static str| {
+        let mut trailers = HeaderMap::new();
+        trailers.insert("x-long", HeaderValue::from_str(&long).unwrap());
+        trailers.insert("x-after", HeaderValue::from_static(after));
+        post(TestBody::steps(vec![
+            Step::Data(Bytes::from_static(b"clean")),
+            Step::Trailers(trailers),
+        ]))
+    };
+    let (status, reply) = send(&service, request("fine")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reference_id(&reply), "budget-exceeded");
+
+    // A token in another trailer is still reported as a token.
+    let (status, reply) = send(&service, request(TOKEN_A)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(reference_id(&reply), "canary-1");
+    assert_eq!(recorder.calls(), 0);
+}
+
+#[tokio::test]
+async fn dry_run_with_the_fail_open_policy_reports_an_unscreened_request_as_allowed() {
+    let (alerts, path) = alert_file("dry-run-open");
+    let recorder = Recorder::default();
+    let service = layer(Passes::EXACT, BudgetPolicy::Allow)
+        .dry_run(true)
+        .max_body_bytes(100)
+        .alerts(Arc::clone(&alerts))
+        .layer(recorder.clone());
+
+    // Oversized: the policy lets it through, so there is nothing that dry
+    // run "would have refused".
+    let large = vec![b'z'; 101];
+    let (status, _) = send(&service, post(TestBody::of(&[&large]))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(recorder.take()[0].bytes(), large);
+    // A token would have been refused.
+    let (status, _) = send(&service, post(TestBody::of(&[TOKEN_A.as_bytes()]))).await;
+    assert_eq!(status, StatusCode::OK);
+
+    drop(service);
+    let events = events(&written(alerts, path));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["disposition"], "Allowed");
+    assert_eq!(events[0]["unmapped"]["dry_run"], false);
+    assert!(events[0]["unmapped"].get("token_id").is_none());
+    assert_eq!(events[1]["disposition"], "Logged");
+    assert_eq!(events[1]["unmapped"]["dry_run"], true);
+    assert_eq!(events[1]["unmapped"]["token_id"], "canary-1");
+}
+
+#[tokio::test]
+async fn an_encoded_token_in_a_large_single_frame_is_found_across_scan_pieces() {
+    let recorder = Recorder::default();
+    let service = layer(Passes::ALL, BudgetPolicy::Deny).layer(recorder.clone());
+    let piece = 64 * 1024;
+    let encoded = TOKEN_A_BASE64.as_bytes();
+    // Every position at which the encoded token lies across the first
+    // boundary between scan pieces, and one across a later boundary.
+    let starts = (piece - encoded.len() + 1..piece).chain([3 * piece - 20]);
+    for start in starts {
+        let mut body = vec![b' '; 4 * piece];
+        body[start..start + encoded.len()].copy_from_slice(encoded);
+        let (status, reply) = send(&service, post(TestBody::of(&[&body]))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "encoded token at {start}");
+        assert_eq!(reference_id(&reply), "canary-1");
+    }
+    assert_eq!(recorder.calls(), 0);
+}
+
+#[tokio::test]
+async fn a_replaced_matcher_set_is_freed_before_the_inner_service_is_called() {
+    let handle = MatcherHandle::new(set(TOKEN_A, Passes::EXACT));
+    let old = Arc::downgrade(&handle.current());
+    let freed = Arc::new(Mutex::new(Vec::new()));
+
+    let (probe, record) = (old.clone(), Arc::clone(&freed));
+    let inner = tower::service_fn(move |_: Request<ScreenedBody<TestBody>>| {
+        record.lock().unwrap().push(probe.upgrade().is_none());
+        std::future::ready(Ok::<_, Infallible>(Response::new(Full::new(Bytes::new()))))
+    });
+    let service = ScreenLayer::new(handle.clone(), BudgetPolicy::Deny).layer(inner);
+
+    // A request that is still being read when the set is replaced.
+    let (release, gate) = oneshot::channel();
+    let slow = TestBody::steps(vec![
+        Step::Data(Bytes::from_static(b"clean")),
+        Step::Wait(gate),
+        Step::Data(Bytes::from_static(b" to the end")),
+    ]);
+    let in_flight = tokio::spawn(service.clone().oneshot(post(slow)));
+    for _ in 0..10 {
+        tokio::task::yield_now().await;
+    }
+    handle.replace(set(TOKEN_B, Passes::EXACT));
+    // The request in flight is all that keeps the old set.
+    assert!(old.upgrade().is_some());
+    assert!(freed.lock().unwrap().is_empty());
+
+    release.send(()).unwrap();
+    let response = in_flight.await.unwrap().unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(*freed.lock().unwrap(), [true]);
 }
 
 #[tokio::test]
