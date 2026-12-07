@@ -1,0 +1,3 @@
+# A signature covers the exact bytes of a manifest, so these files must not
+# have their line endings changed on checkout.
+docs/spec/vectors/* -text

@@ -117,7 +117,7 @@ A manifest, plaintext or hashed, may be signed. The signature is in a second fil
 {"version":1,"algorithm":"ed25519","signature":"<base64 of 64 bytes>"}
 ```
 
-- The signature is Ed25519 (RFC 8032) over a 32-byte prefix followed by the exact bytes of the manifest file. The prefix is the 31 ASCII bytes `honeyhook manifest signature v1` and then one line feed (0x0A). The manifest is not re-serialised: changing its whitespace invalidates the signature.
+- The signature is Ed25519 (RFC 8032) over a 32-byte prefix followed by the exact bytes of the manifest file. The prefix is the 31 ASCII bytes `honeyhook manifest signature v1` and then one line feed (0x0A). The manifest is not re-serialised: changing its whitespace invalidates the signature. That includes line endings: keep signed manifests out of anything that rewrites them, such as Git's line-ending conversion (mark them `-text` in `.gitattributes`).
 - A verifier must refuse a signature file with unknown fields, another `version` or another `algorithm`, and must check the signature strictly (refusing non-canonical signatures and small-order keys).
 - A verifier configured with a key must check the signature before it parses the manifest, and must refuse an unsigned manifest.
 - On reload, a manifest that fails verification must leave the previously loaded tokens in force.
