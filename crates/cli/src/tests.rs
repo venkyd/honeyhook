@@ -39,7 +39,7 @@ impl Scratch {
     /// Writes the token with this id into a file, as a person planting it would.
     fn plant(&self, id: &str, file: &str) {
         let registry = self.registry();
-        let token = registry.get(id).unwrap().token().as_str();
+        let token = registry.get(id).unwrap().token().unwrap().as_str();
         std::fs::write(self.path(file), format!("# config\nAPI_KEY={token}\n")).unwrap();
     }
 
@@ -81,7 +81,7 @@ fn tokens(scratch: &Scratch) -> Vec<String> {
         .registry()
         .entries()
         .iter()
-        .map(|e| e.token().as_str().to_string())
+        .map(|e| e.token().unwrap().as_str().to_string())
         .collect()
 }
 
@@ -106,7 +106,7 @@ fn generate_creates_a_manifest_that_loads() {
         assert_eq!(entry.tenant(), "default");
         assert_eq!(entry.state(), State::Active);
         assert_eq!(entry.created().unwrap().to_string(), today());
-        assert_eq!(entry.token().as_str().len(), DEFAULT_LENGTH);
+        assert_eq!(entry.token().unwrap().as_str().len(), DEFAULT_LENGTH);
     }
     let all = tokens(&scratch);
     assert_eq!(
@@ -156,8 +156,8 @@ fn generate_adds_to_an_existing_manifest_without_reusing_ids() {
     let added = registry.get("decoy-003").unwrap();
     assert_eq!(added.tenant(), "payments");
     assert_eq!(added.expires().unwrap().to_string(), "2999-01-01");
-    assert!(added.token().as_str().starts_with("sk_live_"));
-    assert_eq!(added.token().as_str().len(), 32);
+    assert!(added.token().unwrap().as_str().starts_with("sk_live_"));
+    assert_eq!(added.token().unwrap().as_str().len(), 32);
 }
 
 #[test]
@@ -444,4 +444,234 @@ fn days_convert_to_calendar_dates() {
     assert_eq!(civil_date(19_782), "2024-02-29");
     assert_eq!(civil_date(19_723 + 365), "2024-12-31");
     assert!(Date::parse(&today()).is_some());
+}
+
+// hash, keygen, sign
+
+use honeyhook_core::Matcher;
+use honeyhook_core::signature::PublicKey;
+
+#[test]
+fn hash_writes_a_manifest_with_no_token_text_that_still_matches() {
+    let scratch = Scratch::new();
+    ok(&[
+        "generate",
+        "--manifest",
+        &scratch.manifest(),
+        "--count",
+        "3",
+    ]);
+    let tokens: Vec<String> = scratch
+        .registry()
+        .entries()
+        .iter()
+        .map(|e| e.token().unwrap().as_str().to_string())
+        .collect();
+
+    let hashed_path = scratch.path("hashed.json");
+    let out = ok(&[
+        "hash",
+        "--manifest",
+        &scratch.manifest(),
+        "--out",
+        &hashed_path,
+    ]);
+    assert!(out.starts_with("3 tokens hashed into"), "{out}");
+
+    let hashed_text = std::fs::read_to_string(&hashed_path).unwrap();
+    let hashed = Registry::from_manifest(hashed_text.as_bytes()).unwrap();
+    assert!(hashed.is_hashed());
+    let matcher = Matcher::for_registry(&hashed).unwrap();
+    for (index, token) in tokens.iter().enumerate() {
+        assert!(!hashed_text.contains(token));
+        assert!(!out.contains(token));
+        let verdict = matcher.scan(format!("KEY={token}").as_bytes());
+        assert_eq!(
+            verdict.hit().unwrap().token_id(),
+            format!("decoy-{:03}", index + 1)
+        );
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&hashed_path)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn hashing_twice_gives_different_salts() {
+    let scratch = Scratch::new();
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    let (one, two) = (scratch.path("one.json"), scratch.path("two.json"));
+    ok(&["hash", "--manifest", &scratch.manifest(), "--out", &one]);
+    ok(&["hash", "--manifest", &scratch.manifest(), "--out", &two]);
+    assert_ne!(std::fs::read(&one).unwrap(), std::fs::read(&two).unwrap());
+}
+
+#[test]
+fn hash_refuses_bad_input() {
+    let scratch = Scratch::new();
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    let manifest = scratch.manifest();
+    assert!(cli(&["hash", "--manifest", &manifest]).0.is_err());
+    assert!(cli(&["hash", "--out", &scratch.path("h.json")]).0.is_err());
+    let (result, _) = cli(&["hash", "--manifest", &manifest, "--out", &manifest]);
+    assert!(
+        result
+            .unwrap_err()
+            .contains("must not be the manifest itself")
+    );
+
+    // A token too short for hashed mode is refused by position, not by text.
+    let short = scratch.path("short.json");
+    std::fs::write(
+        &short,
+        r#"{"version":1,"tokens":[{"id":"s","token":"only-19-characters!"}]}"#,
+    )
+    .unwrap();
+    let (result, _) = cli(&[
+        "hash",
+        "--manifest",
+        &short,
+        "--out",
+        &scratch.path("h.json"),
+    ]);
+    let error = result.unwrap_err();
+    assert!(
+        error.contains("tokens[0]") && error.contains("at least 20"),
+        "{error}"
+    );
+    assert!(!error.contains("only-19"));
+}
+
+#[test]
+fn generate_and_verify_refuse_a_hashed_manifest() {
+    let scratch = Scratch::new();
+    ok(&[
+        "generate",
+        "--manifest",
+        &scratch.manifest(),
+        "--placements",
+        &scratch.placements(),
+        "--place",
+        "a.env",
+    ]);
+    let hashed = scratch.path("hashed.json");
+    ok(&["hash", "--manifest", &scratch.manifest(), "--out", &hashed]);
+    let before = std::fs::read(&hashed).unwrap();
+
+    let (result, _) = cli(&["generate", "--manifest", &hashed]);
+    assert!(result.unwrap_err().contains("is a hashed manifest"));
+    let (result, _) = cli(&[
+        "verify",
+        "--manifest",
+        &hashed,
+        "--placements",
+        &scratch.placements(),
+    ]);
+    assert!(result.unwrap_err().contains("needs the plaintext manifest"));
+    assert_eq!(std::fs::read(&hashed).unwrap(), before);
+}
+
+#[test]
+fn keygen_and_sign_make_a_manifest_a_server_can_check() {
+    let scratch = Scratch::new();
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    let (secret, public) = (scratch.path("signing.key"), scratch.path("signing.pub"));
+    let out = ok(&["keygen", "--secret-key", &secret, "--public-key", &public]);
+    let secret_text = std::fs::read_to_string(&secret).unwrap();
+    assert!(secret_text.starts_with("hhsk_"));
+    assert!(
+        !out.contains(secret_text.trim()),
+        "keygen never prints the secret key"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&secret).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+
+    ok(&[
+        "sign",
+        "--manifest",
+        &scratch.manifest(),
+        "--secret-key",
+        &secret,
+    ]);
+    let key = PublicKey::parse(&std::fs::read_to_string(&public).unwrap()).unwrap();
+    let manifest = std::fs::read(scratch.manifest()).unwrap();
+    let signature = std::fs::read(scratch.manifest() + ".sig").unwrap();
+    assert!(Registry::from_signed_manifest(&manifest, &signature, &key).is_ok());
+
+    // Adding a token changes the manifest, so the old signature no longer fits.
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    let manifest = std::fs::read(scratch.manifest()).unwrap();
+    assert!(Registry::from_signed_manifest(&manifest, &signature, &key).is_err());
+    ok(&[
+        "sign",
+        "--manifest",
+        &scratch.manifest(),
+        "--secret-key",
+        &secret,
+    ]);
+    let signature = std::fs::read(scratch.manifest() + ".sig").unwrap();
+    assert!(Registry::from_signed_manifest(&manifest, &signature, &key).is_ok());
+}
+
+#[test]
+fn a_hashed_manifest_can_be_signed() {
+    let scratch = Scratch::new();
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    let hashed = scratch.path("hashed.json");
+    ok(&["hash", "--manifest", &scratch.manifest(), "--out", &hashed]);
+    let (secret, public) = (scratch.path("k.key"), scratch.path("k.pub"));
+    ok(&["keygen", "--secret-key", &secret, "--public-key", &public]);
+    ok(&["sign", "--manifest", &hashed, "--secret-key", &secret]);
+    let key = PublicKey::parse(&std::fs::read_to_string(&public).unwrap()).unwrap();
+    let signature = std::fs::read(hashed.clone() + ".sig").unwrap();
+    let registry =
+        Registry::from_signed_manifest(&std::fs::read(&hashed).unwrap(), &signature, &key).unwrap();
+    assert!(registry.is_hashed());
+}
+
+#[test]
+fn keygen_does_not_overwrite_and_sign_refuses_bad_input() {
+    let scratch = Scratch::new();
+    let (secret, public) = (scratch.path("k.key"), scratch.path("k.pub"));
+    ok(&["keygen", "--secret-key", &secret, "--public-key", &public]);
+    let before = std::fs::read(&secret).unwrap();
+    let (result, _) = cli(&[
+        "keygen",
+        "--secret-key",
+        &secret,
+        "--public-key",
+        &scratch.path("other.pub"),
+    ]);
+    assert!(result.unwrap_err().contains("does not overwrite"));
+    assert_eq!(std::fs::read(&secret).unwrap(), before);
+
+    ok(&["generate", "--manifest", &scratch.manifest()]);
+    // The public key is not a signing key.
+    let (result, _) = cli(&[
+        "sign",
+        "--manifest",
+        &scratch.manifest(),
+        "--secret-key",
+        &public,
+    ]);
+    assert!(result.unwrap_err().contains("not a secret key"));
+    // A file that is not a manifest is not signed.
+    let junk = scratch.path("junk.json");
+    std::fs::write(&junk, "not a manifest").unwrap();
+    assert!(
+        cli(&["sign", "--manifest", &junk, "--secret-key", &secret])
+            .0
+            .is_err()
+    );
+    assert!(!Path::new(&(junk + ".sig")).exists());
 }

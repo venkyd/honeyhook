@@ -44,3 +44,16 @@ The same 4 MiB transcript handed to a `StreamScanner` in pieces, against one who
 
 - For the exact pass the scanner carries over 31 bytes per piece, so streaming costs a few percent at most.
 - With decoding on it carries over 36 times the longest token plus 64 bytes (1,216 bytes here) and scans that again with each piece. Pieces much larger than that cost nothing extra; pieces smaller than it cost about half the throughput.
+
+## Hashed manifests
+
+The same 4 MiB transcript and tokens of 32 characters, with the tokens loaded through a hashed manifest. Throughput in MiB/s; the plaintext exact figures from above are repeated for comparison.
+
+| Tokens  | Plaintext, exact | Hashed, exact | Hashed, all passes |
+|---------|-----------------:|--------------:|-------------------:|
+| 16      |              673 |           419 |                175 |
+| 1,000   |              607 |           390 |                142 |
+| 100,000 |               95 |            17 |                  8 |
+
+- Up to a few thousand tokens, hashed mode costs about a third of the exact pass's speed.
+- At 100,000 tokens it is about five times slower than plaintext. The tag has 20 bits, so 100,000 tokens fill a tenth of the tag space, and one window in ten needs a full HMAC. Hashed mode is meant for token sets in the thousands; a wider tag would fix this at the cost of giving away more about each token.

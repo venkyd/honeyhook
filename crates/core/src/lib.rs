@@ -32,8 +32,10 @@
 pub mod alert;
 mod decode;
 pub mod generate;
+pub mod hashed;
 pub mod matcher;
 pub mod registry;
+pub mod signature;
 pub mod stream;
 pub mod token;
 pub mod verdict;

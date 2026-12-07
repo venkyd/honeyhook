@@ -85,8 +85,10 @@ impl<'m> Hit<'m> {
         self.entry.tenant()
     }
 
-    /// The token itself, for a deny reason that echoes it. Keep it out of logs.
-    pub fn token(&self) -> &'m Token {
+    /// The token itself, for a deny reason that echoes it. Keep it out of
+    /// logs. `None` if the matcher was compiled from a hashed manifest, which
+    /// holds no token text.
+    pub fn token(&self) -> Option<&'m Token> {
         self.entry.token()
     }
 

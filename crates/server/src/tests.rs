@@ -653,3 +653,157 @@ fn the_alerts_option_parses() {
     assert!(args("--alerts https://example.com/a tokens.txt").is_err());
     assert!(args("--alerts syslog tokens.txt").is_err());
 }
+
+// Hashed manifests.
+
+use honeyhook_core::hashed::Salt;
+use honeyhook_core::signature::SecretKey;
+
+fn plain_manifest(id: &str, token: &str) -> String {
+    format!(r#"{{"version":1,"tokens":[{{"id":"{id}","token":"{token}"}}]}}"#)
+}
+
+fn hashed_manifest(id: &str, token: &str) -> String {
+    Registry::from_manifest(plain_manifest(id, token).as_bytes())
+        .unwrap()
+        .to_hashed_manifest(&Salt::new([9; 32]))
+        .unwrap()
+}
+
+#[test]
+fn a_hashed_manifest_denies_without_ever_holding_or_echoing_the_token() {
+    let manifest = hashed_manifest("decoy-1", TOKEN);
+    assert!(!manifest.contains(TOKEN));
+    let screener = Screener::from_manifest(manifest.as_bytes(), SECRET)
+        .unwrap()
+        .decoding(Passes::ALL, Limits::default());
+    assert!(screener.matcher().is_hashed());
+
+    for body in [frame(TOKEN), frame(&B64.encode(format!("KEY={TOKEN}")))] {
+        let (reply, what) = screener.decide(&body);
+        // Echo is on, but there is no token text to echo.
+        assert_eq!(reply, deny_reply("decoy-1", None));
+        assert!(!what.contains(TOKEN));
+    }
+    assert_eq!(screener.decide(&frame("clean")).0, ALLOW);
+    assert_eq!(screener.decide(&frame(&TOKEN[1..])).0, ALLOW);
+}
+
+#[test]
+fn a_served_hashed_manifest_answers_like_a_plain_one_minus_the_echo() {
+    let port = start(
+        Screener::from_manifest(hashed_manifest("decoy-1", TOKEN).as_bytes(), SECRET).unwrap(),
+    );
+    assert_eq!(
+        post(port, &frame(TOKEN)),
+        (200, deny_reply("decoy-1", None))
+    );
+    assert_eq!(post(port, &frame("clean")), (200, ALLOW.to_string()));
+}
+
+#[test]
+fn a_hashed_manifest_reloads() {
+    let first = hashed_manifest("first", TOKEN);
+    let file = TempFile::new("hashed-reload", &first);
+    let screener = Screener::from_manifest(first.as_bytes(), SECRET).unwrap();
+    let mut reloader = Reloader::new(file.path(), true, first.as_bytes());
+    file.write(&hashed_manifest("second", OTHER_TOKEN));
+    reloader.check(&screener);
+    reloader.check(&screener).unwrap();
+    assert!(denies(&screener, OTHER_TOKEN));
+    assert!(!denies(&screener, TOKEN));
+}
+
+// Signed manifests.
+
+fn signing_key() -> SecretKey {
+    SecretKey::from_seed([4; 32])
+}
+
+#[test]
+fn a_signed_manifest_loads_and_a_changed_one_does_not() {
+    let manifest = plain_manifest("decoy-1", TOKEN);
+    let secret = signing_key();
+    let signature = secret.sign(manifest.as_bytes());
+    let key = secret.public();
+    let screener =
+        Screener::from_signed_manifest(manifest.as_bytes(), signature.as_bytes(), &key, SECRET)
+            .unwrap();
+    assert!(denies(&screener, TOKEN));
+
+    // The same signature over a manifest with another token.
+    let changed = plain_manifest("decoy-1", OTHER_TOKEN);
+    let error =
+        Screener::from_signed_manifest(changed.as_bytes(), signature.as_bytes(), &key, SECRET)
+            .err()
+            .unwrap();
+    assert!(error.contains("does not match its signature"), "{error}");
+    assert!(!error.contains(OTHER_TOKEN));
+
+    // A signature by some other key.
+    let other = SecretKey::from_seed([5; 32]).sign(manifest.as_bytes());
+    assert!(
+        Screener::from_signed_manifest(manifest.as_bytes(), other.as_bytes(), &key, SECRET)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_reload_needs_a_signature_that_fits_the_new_manifest() {
+    let secret = signing_key();
+    let first = plain_manifest("first", TOKEN);
+    let first_signature = secret.sign(first.as_bytes());
+    let file = TempFile::new("signed-reload", &first);
+    let signature_file = signature_path(file.path());
+    std::fs::write(&signature_file, &first_signature).unwrap();
+    let screener = Screener::from_signed_manifest(
+        first.as_bytes(),
+        first_signature.as_bytes(),
+        &secret.public(),
+        SECRET,
+    )
+    .unwrap();
+    let mut reloader = Reloader::signed(
+        file.path(),
+        secret.public(),
+        first.as_bytes(),
+        first_signature.as_bytes(),
+    );
+    assert_eq!(reloader.check(&screener), None);
+
+    // Someone swaps the manifest but cannot sign it.
+    let second = plain_manifest("second", OTHER_TOKEN);
+    file.write(&second);
+    assert_eq!(reloader.check(&screener), None);
+    let line = reloader.check(&screener).unwrap();
+    assert!(
+        line.contains("failed") && line.contains("does not match its signature"),
+        "{line}"
+    );
+    assert!(denies(&screener, TOKEN), "the signed tokens stay in force");
+    assert!(!denies(&screener, OTHER_TOKEN));
+
+    // The owner signs the new manifest: now it loads.
+    std::fs::write(&signature_file, secret.sign(second.as_bytes())).unwrap();
+    assert_eq!(reloader.check(&screener), None);
+    let line = reloader.check(&screener).unwrap();
+    assert!(line.contains("reloaded"), "{line}");
+    assert!(denies(&screener, OTHER_TOKEN));
+
+    // A missing signature file is a failure, not a pass.
+    file.write(&plain_manifest("third", TOKEN));
+    std::fs::remove_file(&signature_file).unwrap();
+    reloader.check(&screener);
+    let line = reloader.check(&screener).unwrap();
+    assert!(line.contains("failed"), "{line}");
+    assert!(denies(&screener, OTHER_TOKEN));
+}
+
+#[test]
+fn the_manifest_key_option_parses_and_implies_a_manifest() {
+    let config = args("--manifest-key signing.pub manifest.json").unwrap();
+    assert_eq!(config.manifest_key.as_deref(), Some("signing.pub"));
+    assert!(config.manifest);
+    assert_eq!(args("manifest.json").unwrap().manifest_key, None);
+    assert!(args("--manifest-key").is_err());
+}

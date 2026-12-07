@@ -100,6 +100,7 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 | `--on-budget-exceeded allow\|deny` | What to answer when decoding hits a limit before it finishes. Required with `--passes`; there is no default. |
 | `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The decoding limits (defaults 256, 5000 and 2). |
 | `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
+| `--manifest-key <file>` | Require the manifest to be signed. The file holds the public key; the signature is read from `<tokens-file>.sig`. Implies `--manifest`. |
 | `--alerts <target>` | Write an alert, one line of OCSF JSON, for every request that is denied, would be denied in dry-run, or is not fully screened. The target is `stdout`, `file:<path>` or `http://host:port/path`; repeat for more. |
 | `--reload-secs <n>` | Look at the tokens file every n seconds and load it when it has changed, without a restart. |
 
@@ -119,6 +120,18 @@ honeyhook generate --manifest manifest.json --placements placements.json \
 # plant each token at its location, then:
 honeyhook verify --manifest manifest.json --placements placements.json
 ```
+
+Three more commands protect the manifest on its way to a server:
+
+```sh
+honeyhook hash --manifest manifest.json --out hashed.json     # a copy with no token text
+honeyhook keygen --secret-key signing.key --public-key signing.pub
+honeyhook sign --manifest hashed.json --secret-key signing.key
+honeyhook-server --manifest-key signing.pub hashed.json       # reads hashed.json.sig
+```
+
+- **A hashed manifest** holds each token's length and keyed hash in place of the token. A server loaded from it finds the same tokens, with the same decoding passes, but reading its files or memory does not reveal them. It scans at about two thirds of plaintext speed for up to a few thousand tokens, and is much slower beyond that (17 MiB/s in process at 100,000 tokens). Two more costs: a deny cannot echo the token, so a parent agent is not stopped by the echo; and tokens must be 20 characters or more. It gives away each token's length and 20 bits about it; see the `hashed` module's documentation.
+- **A signed manifest** is refused unless its signature was made by your signing key, at startup and at every reload. The server holds only the public key. A signature does not stop an older signed manifest being put back.
 
 - The **manifest** holds the tokens. It is what the server loads with `--manifest`.
 - The **placement file** says where each token is planted. It is a map of every tripwire: keep it where agents cannot read it, and never give it to a server.

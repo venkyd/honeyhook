@@ -41,6 +41,7 @@ use std::time::{Duration, Instant};
 use aho_corasick::{AhoCorasick, AhoCorasickKind};
 
 use crate::decode;
+use crate::hashed::{HashedSearch, Salt};
 use crate::registry::{Entry, Registry};
 use crate::verdict::{Hit, Pass, Verdict};
 
@@ -146,13 +147,21 @@ impl Default for Limits {
     }
 }
 
+/// How tokens are found in a text: an automaton over the tokens themselves,
+/// or a rolling hash when the registry holds only their hashes.
+#[derive(Clone)]
+enum Search {
+    Plain(AhoCorasick),
+    Hashed(HashedSearch),
+}
+
 /// A compiled search over a fixed set of tokens.
 ///
 /// A matcher owns a snapshot of the entries it was compiled from. To pick up a
 /// changed registry, compile a new matcher and swap it in.
 #[derive(Clone)]
 pub struct Matcher {
-    automaton: AhoCorasick,
+    search: Search,
     entries: Vec<Entry>,
     passes: Passes,
     limits: Limits,
@@ -166,7 +175,7 @@ impl Matcher {
     /// Compiles a matcher over every token in the registry, whatever its tenant.
     /// It runs the exact pass only until [`Matcher::with_passes`] says otherwise.
     pub fn for_registry(registry: &Registry) -> Result<Self, MatcherError> {
-        Self::compile(registry.entries().to_vec())
+        Self::compile(registry.entries().to_vec(), registry.salt())
     }
 
     /// Compiles a matcher over one tenant's tokens only.
@@ -175,28 +184,44 @@ impl Matcher {
         if entries.is_empty() {
             return Err(MatcherError::NoTokens);
         }
-        Self::compile(entries)
+        Self::compile(entries, registry.salt())
     }
 
-    fn compile(entries: Vec<Entry>) -> Result<Self, MatcherError> {
-        let lengths = || entries.iter().map(|e| e.token().as_bytes().len());
+    fn compile(entries: Vec<Entry>, salt: Option<&Salt>) -> Result<Self, MatcherError> {
+        let lengths = || entries.iter().map(Entry::token_len);
         let token_bytes: usize = lengths().sum();
         let min_token_len = lengths().min().unwrap_or(crate::token::MIN_LEN);
         let max_token_len = lengths().max().unwrap_or(crate::token::MIN_LEN);
-        let kind = if token_bytes <= DFA_TOKEN_BYTES_LIMIT {
-            AhoCorasickKind::DFA
-        } else {
-            AhoCorasickKind::ContiguousNFA
+        let search = match salt {
+            Some(salt) => {
+                let hashed = entries
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, entry)| Some((index, entry.hashed()?)));
+                Search::Hashed(HashedSearch::new(salt, hashed).ok_or(MatcherError::TooLarge)?)
+            }
+            None => {
+                let kind = if token_bytes <= DFA_TOKEN_BYTES_LIMIT {
+                    AhoCorasickKind::DFA
+                } else {
+                    AhoCorasickKind::ContiguousNFA
+                };
+                // No prefilter: the library's quick pre-scan makes base64-like and
+                // hex-like text several times slower, and transcripts are full of both.
+                let tokens = entries
+                    .iter()
+                    .filter_map(|entry| Some(entry.token()?.as_bytes()));
+                Search::Plain(
+                    AhoCorasick::builder()
+                        .kind(Some(kind))
+                        .prefilter(false)
+                        .build(tokens)
+                        .map_err(|_| MatcherError::TooLarge)?,
+                )
+            }
         };
-        // No prefilter: the library's quick pre-scan makes base64-like and
-        // hex-like text several times slower, and transcripts are full of both.
-        let automaton = AhoCorasick::builder()
-            .kind(Some(kind))
-            .prefilter(false)
-            .build(entries.iter().map(|e| e.token().as_bytes()))
-            .map_err(|_| MatcherError::TooLarge)?;
         Ok(Self {
-            automaton,
+            search,
             entries,
             passes: Passes::EXACT,
             limits: Limits::default(),
@@ -230,6 +255,12 @@ impl Matcher {
     /// How many tokens this matcher searches for.
     pub fn token_count(&self) -> usize {
         self.entries.len()
+    }
+
+    /// Whether this matcher was compiled from a hashed manifest. If so it
+    /// holds no token text, and its hits cannot give the token.
+    pub fn is_hashed(&self) -> bool {
+        matches!(self.search, Search::Hashed(_))
     }
 
     /// Length in bytes of the longest token this matcher searches for.
@@ -287,11 +318,17 @@ impl<'m> Scan<'m> {
     /// The exact pass over one text. `pass` is what produced the text, and
     /// `raw` says whether it is the request body itself.
     fn exact(&self, text: &[u8], pass: Pass, raw: bool) -> Result<(), Stop<'m>> {
-        match self.matcher.automaton.find(text) {
-            Some(found) => Err(Stop::Hit(Hit {
-                entry: &self.matcher.entries[found.pattern().as_usize()],
+        let found = match &self.matcher.search {
+            Search::Plain(automaton) => automaton
+                .find(text)
+                .map(|found| (found.pattern().as_usize(), found.start())),
+            Search::Hashed(search) => search.find(text),
+        };
+        match found {
+            Some((index, start)) => Err(Stop::Hit(Hit {
+                entry: &self.matcher.entries[index],
                 pass,
-                offset: raw.then(|| found.start()),
+                offset: raw.then_some(start),
             })),
             None => Ok(()),
         }
@@ -587,7 +624,7 @@ mod tests {
             assert_eq!(hit.offset(), Some(offset), "{body}");
             assert_eq!(hit.token_id(), "canary-1");
             assert_eq!(hit.tenant(), "default");
-            assert_eq!(hit.token().as_str(), TOKEN_A);
+            assert_eq!(hit.token().unwrap().as_str(), TOKEN_A);
             assert_eq!(hit.pass(), Pass::Exact);
         }
     }
@@ -1035,7 +1072,122 @@ mod properties {
         ])
     }
 
+    // Hashed manifests.
+
+    /// The same tokens loaded twice: as plaintext, and through a hashed manifest.
+    fn plain_and_hashed(tokens: &[&str]) -> (Matcher, Matcher) {
+        let entries: Vec<String> = tokens
+            .iter()
+            .enumerate()
+            .map(|(i, token)| format!(r#"{{"id":"t{i}","token":"{token}"}}"#))
+            .collect();
+        let manifest = format!(r#"{{"version":1,"tokens":[{}]}}"#, entries.join(","));
+        let plain = Registry::from_manifest(manifest.as_bytes()).unwrap();
+        let salt = crate::hashed::Salt::new([42; 32]);
+        let hashed_manifest = plain.to_hashed_manifest(&salt).unwrap();
+        for token in tokens {
+            assert!(
+                !hashed_manifest.contains(token),
+                "a hashed manifest holds no token text"
+            );
+        }
+        let hashed = Registry::from_manifest(hashed_manifest.as_bytes()).unwrap();
+        assert!(hashed.is_hashed() && !plain.is_hashed());
+        (
+            Matcher::for_registry(&plain).unwrap(),
+            Matcher::for_registry(&hashed).unwrap(),
+        )
+    }
+
+    const LONG_A: &str = "hh9f2c61d07ab34e5c8a1f6b3d";
+    const LONG_B: &str = "sk_live_aB3dE6gH9jK2mN5pQ8sT1vW4";
+
+    #[test]
+    fn a_hashed_matcher_finds_what_the_plain_one_finds() {
+        let (plain, hashed) = plain_and_hashed(&[LONG_A, LONG_B]);
+        for body in [
+            format!("export KEY={LONG_A}"),
+            LONG_B.to_string(),
+            format!("a {LONG_B} b {LONG_A} c"),
+            "nothing here".to_string(),
+            LONG_A[1..].to_string(),
+        ] {
+            let (p, h) = (plain.scan(body.as_bytes()), hashed.scan(body.as_bytes()));
+            assert_eq!(p.is_deny(), h.is_deny(), "{}", body.len());
+            if let (Some(p), Some(h)) = (p.hit(), h.hit()) {
+                assert_eq!(
+                    (p.token_id(), p.offset(), p.pass()),
+                    (h.token_id(), h.offset(), h.pass())
+                );
+                assert!(p.token().is_some());
+                assert!(h.token().is_none(), "a hashed matcher has no token to give");
+            }
+        }
+        assert_eq!(hashed.token_count(), 2);
+        assert_eq!(hashed.longest_token(), LONG_B.len());
+    }
+
+    #[test]
+    fn a_hashed_matcher_decodes_and_streams_like_the_plain_one() {
+        let (plain, hashed) = plain_and_hashed(&[LONG_A, LONG_B]);
+        let (plain, hashed) = (
+            plain.with_passes(Passes::ALL),
+            hashed.with_passes(Passes::ALL),
+        );
+        let line = format!("KEY={LONG_A}\n");
+        for body in [
+            encode::base64(line.as_bytes()),
+            encode::hex(line.as_bytes()),
+            encode::base64(encode::hex(line.as_bytes()).as_bytes()),
+            encode::json_html_safe(&line),
+        ] {
+            let (p, h) = (plain.scan(body.as_bytes()), hashed.scan(body.as_bytes()));
+            assert!(p.is_deny());
+            assert_eq!(p.hit().unwrap().pass(), h.hit().unwrap().pass());
+            for size in [1, 9, 100] {
+                let mut stream = hashed.stream();
+                for piece in body.as_bytes().chunks(size) {
+                    stream.push(piece);
+                }
+                assert!(stream.finish().is_deny());
+            }
+        }
+    }
+
+    #[test]
+    fn a_hashed_matcher_can_be_limited_to_a_tenant() {
+        let manifest = format!(
+            r#"{{"version":1,"tokens":[{{"id":"a","tenant":"one","token":"{LONG_A}"}},{{"id":"b","tenant":"two","token":"{LONG_B}"}}]}}"#
+        );
+        let plain = Registry::from_manifest(manifest.as_bytes()).unwrap();
+        let hashed = plain
+            .to_hashed_manifest(&crate::hashed::Salt::new([1; 32]))
+            .unwrap();
+        let hashed = Registry::from_manifest(hashed.as_bytes()).unwrap();
+        let one = Matcher::for_tenant(&hashed, "one").unwrap();
+        assert!(one.scan(LONG_A.as_bytes()).is_deny());
+        assert!(!one.scan(LONG_B.as_bytes()).is_deny());
+    }
+
     proptest! {
+        #[test]
+        fn hashed_and_plain_matchers_agree(
+            before in "[ -~\n]{0,200}",
+            after in "[ -~\n]{0,200}",
+            planted in prop::option::of(prop::sample::select(vec![LONG_A, LONG_B])),
+            cut in 0..40usize,
+        ) {
+            let (plain, hashed) = plain_and_hashed(&[LONG_A, LONG_B]);
+            // Sometimes a token with its end cut off, which must not match.
+            let token = planted.map(|t| &t[..t.len() - cut.min(3) % 2]).unwrap_or("");
+            let body = format!("{before}{token}{after}");
+            let (p, h) = (plain.scan(body.as_bytes()), hashed.scan(body.as_bytes()));
+            prop_assert_eq!(p.is_deny(), h.is_deny());
+            if let (Some(p), Some(h)) = (p.hit(), h.hit()) {
+                prop_assert_eq!((p.token_id(), p.offset()), (h.token_id(), h.offset()));
+            }
+        }
+
         #[test]
         fn agrees_with_a_naive_search(
             tokens in prop::collection::vec(token(), 1..6),
@@ -1048,7 +1200,7 @@ mod properties {
             match (matcher.scan(&body).hit(), first_end(&token_bytes, &body)) {
                 (None, None) => {}
                 (Some(hit), Some(expected_end)) => {
-                    let found = hit.token().as_bytes();
+                    let found = hit.token().unwrap().as_bytes();
                     let start = hit.offset().unwrap();
                     prop_assert_eq!(&body[start..start + found.len()], found);
                     prop_assert_eq!(start + found.len(), expected_end);

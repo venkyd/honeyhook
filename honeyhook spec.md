@@ -152,7 +152,7 @@ The core has no network code, no async runtime and no file watching, so it embed
 
 - Tenant resolution: each enforcement point maps a request to a tenant from its own config (hook server: the endpoint path or signing secret; gateway: a route or header; MCP proxy: one tenant per proxy instance). A request that maps to no tenant is checked against every tenant's set.
 
-- Hashed mode: for fixed-length tokens, stores keyed hashes and checks candidate windows with a rolling hash, so the server never holds plaintext tokens. Plaintext mode remains for variable-length tokens.
+- Hashed mode: for fixed-length tokens, stores keyed hashes and checks candidate windows with a rolling hash, so the server never holds plaintext tokens. Plaintext mode remains for variable-length tokens. As built in v0.2: see the v0.2 implementation plan, milestone 4.
 
 **Matcher**
 
@@ -807,6 +807,26 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 - Zero false positives on the benchmark's negative set.
 
 - Python and Rust score identically on the benchmark.
+
+**Working defaults taken, milestone 4**
+
+- Signature scheme: Ed25519, detached. The signature is in a second file, `<manifest>.sig`, over the manifest's exact bytes with a fixed context prefix, so the manifest stays plain JSON and needs no canonical form. The enforcement point holds only the public key (`--manifest-key`); the secret key stays with whoever runs `honeyhook sign`. Signing is opt-in.
+
+- A signature is checked before the manifest is read, at startup and at each reload. A manifest that fails leaves the previous token set in force.
+
+- Not covered: replay of an older, validly signed manifest. The manifest has no sequence number yet.
+
+- Hashed mode: a hashed manifest holds, per token, its length, a 20-bit tag and an HMAC-SHA256 under a per-manifest salt. The matcher keeps a rolling hash per token length, and computes the HMAC only for windows whose tag is listed. A match needs the full HMAC to agree, so hashed mode adds no false positives.
+
+- The salt travels in the manifest. It is not a secret key: the protection is the tokens' own randomness. This answers "how is the hash key delivered" with "it does not need to be".
+
+- Known leak, by design: each token's length and 20 bits about it. Hashed mode therefore refuses tokens under 20 characters, and at most 8 different token lengths per manifest.
+
+- A hashed server cannot echo the token in a deny reason, so the parent-agent stop that the echo gives is lost in hashed mode.
+
+- Default registry mode stays plaintext, which keeps the upstream-compatible path the default. Hashed mode is chosen by handing the server a hashed manifest.
+
+- `Entry::token()` and `Hit::token()` now return an `Option`, because a hashed registry has no token to give. This is a breaking change to the core API, made before 1.0.
 
 **Working defaults taken, milestone 3**
 

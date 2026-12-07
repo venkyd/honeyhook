@@ -31,6 +31,30 @@
 //! misspelt field cannot silently drop a token. The manifest holds no placements;
 //! those live in a separate, restricted file.
 //!
+//! # Hashed manifests
+//!
+//! A manifest with a top-level `hashed` object holds no token text. Each entry
+//! has `length`, `tag` and `hash` in place of `token`:
+//!
+//! ```json
+//! {
+//!   "version": 1,
+//!   "hashed": { "algorithm": "hmac-sha256", "salt": "<base64, 32 bytes>", "tag_bits": 20 },
+//!   "tokens": [
+//!     { "id": "env-prod-01", "length": 26, "tag": 482113, "hash": "<64 hex digits>" }
+//!   ]
+//! }
+//! ```
+//!
+//! [`Registry::to_hashed_manifest`] writes one from a plaintext registry. See
+//! the [`hashed`](crate::hashed) module for how matching works without the
+//! tokens and what such a manifest still gives away.
+//!
+//! # Signed manifests
+//!
+//! [`Registry::from_signed_manifest`] checks a detached signature before it
+//! reads the manifest. See the [`signature`](crate::signature) module.
+//!
 //! Errors and warnings name entries by position or id. They never contain token
 //! text, and never echo other input, because a manifest is a file full of secrets.
 
@@ -39,6 +63,11 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD as B64;
+
+use crate::hashed::{HashedToken, SALT_LEN, Salt, TAG_BITS};
+use crate::signature::{PublicKey, SignatureError};
 use crate::token::{Token, TokenError};
 
 /// The manifest version this build reads.
@@ -121,7 +150,14 @@ pub struct Entry {
     state: State,
     created: Option<Date>,
     expires: Option<Date>,
-    token: Token,
+    secret: Secret,
+}
+
+/// What an entry holds of its token: the token, or only its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Secret {
+    Plain(Token),
+    Hashed(HashedToken),
 }
 
 impl Entry {
@@ -150,9 +186,29 @@ impl Entry {
         self.expires
     }
 
-    /// The token itself.
-    pub fn token(&self) -> &Token {
-        &self.token
+    /// The token itself, or `None` if the registry came from a hashed
+    /// manifest and so never held it.
+    pub fn token(&self) -> Option<&Token> {
+        match &self.secret {
+            Secret::Plain(token) => Some(token),
+            Secret::Hashed(_) => None,
+        }
+    }
+
+    /// The token's hash, if the registry came from a hashed manifest.
+    pub fn hashed(&self) -> Option<&HashedToken> {
+        match &self.secret {
+            Secret::Plain(_) => None,
+            Secret::Hashed(hashed) => Some(hashed),
+        }
+    }
+
+    /// Length of the token in bytes, which is known in either mode.
+    pub fn token_len(&self) -> usize {
+        match &self.secret {
+            Secret::Plain(token) => token.as_bytes().len(),
+            Secret::Hashed(hashed) => hashed.len(),
+        }
     }
 }
 
@@ -215,6 +271,8 @@ pub enum ManifestError {
     },
     /// There are no tokens. A registry that matches nothing protects nothing.
     Empty,
+    /// The manifest's signature did not check out. Nothing was loaded.
+    Signature(SignatureError),
 }
 
 impl fmt::Display for ManifestError {
@@ -226,6 +284,7 @@ impl fmt::Display for ManifestError {
             Self::Invalid { at, problem } => write!(f, "{at}: {problem}"),
             Self::Token { at, error } => write!(f, "{at}: {error}"),
             Self::Empty => write!(f, "no tokens: a registry needs at least one"),
+            Self::Signature(error) => write!(f, "signature: {error}"),
         }
     }
 }
@@ -234,6 +293,7 @@ impl std::error::Error for ManifestError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Token { error, .. } => Some(error),
+            Self::Signature(error) => Some(error),
             _ => None,
         }
     }
@@ -251,10 +311,13 @@ fn invalid(at: impl Into<String>, problem: impl Into<String>) -> ManifestError {
 pub struct Registry {
     entries: Vec<Entry>,
     warnings: Vec<Warning>,
+    /// The salt, if the registry came from a hashed manifest.
+    salt: Option<Salt>,
 }
 
 impl Registry {
-    /// Builds a registry from the bytes of a version 1 JSON manifest.
+    /// Builds a registry from the bytes of a version 1 JSON manifest,
+    /// plaintext or hashed.
     ///
     /// See the [module documentation](self) for the format.
     pub fn from_manifest(bytes: &[u8]) -> Result<Self, ManifestError> {
@@ -265,7 +328,7 @@ impl Registry {
         let top = value
             .as_object()
             .ok_or_else(|| invalid("manifest", "must be a JSON object"))?;
-        check_fields("manifest", top, &["version", "tokens"])?;
+        check_fields("manifest", top, &["version", "hashed", "tokens"])?;
 
         if top.get("version").and_then(Value::as_u64) != Some(MANIFEST_VERSION) {
             return Err(invalid(
@@ -273,6 +336,7 @@ impl Registry {
                 format!("must be {MANIFEST_VERSION}, the only manifest version this build reads"),
             ));
         }
+        let salt = top.get("hashed").map(parse_hashed).transpose()?;
         let tokens = top
             .get("tokens")
             .and_then(Value::as_array)
@@ -280,17 +344,17 @@ impl Registry {
 
         let mut entries: Vec<Entry> = Vec::with_capacity(tokens.len());
         let mut ids: HashMap<String, usize> = HashMap::new();
-        let mut texts: HashMap<Token, usize> = HashMap::new();
+        let mut secrets: HashMap<Secret, usize> = HashMap::new();
         for (index, value) in tokens.iter().enumerate() {
             let at = format!("tokens[{index}]");
-            let entry = parse_entry(&at, value)?;
+            let entry = parse_entry(&at, value, salt.is_some())?;
             if let Some(first) = ids.insert(entry.id.clone(), index) {
                 return Err(invalid(
                     at,
                     format!("id `{}` is already used by tokens[{first}]", entry.id),
                 ));
             }
-            if let Some(first) = texts.insert(entry.token.clone(), index) {
+            if let Some(first) = secrets.insert(entry.secret.clone(), index) {
                 return Err(invalid(
                     at,
                     format!("holds the same token as tokens[{first}]"),
@@ -298,7 +362,72 @@ impl Registry {
             }
             entries.push(entry);
         }
-        Self::finish(entries, Vec::new())
+        Self::finish(entries, Vec::new(), salt)
+    }
+
+    /// As [`Registry::from_manifest`], after checking that `signature` (the
+    /// bytes of the manifest's `.sig` file) was made over exactly these
+    /// manifest bytes by the holder of `key`. If it was not, nothing is read.
+    pub fn from_signed_manifest(
+        bytes: &[u8],
+        signature: &[u8],
+        key: &PublicKey,
+    ) -> Result<Self, ManifestError> {
+        key.verify(bytes, signature)
+            .map_err(ManifestError::Signature)?;
+        Self::from_manifest(bytes)
+    }
+
+    /// Writes this registry as a hashed manifest under `salt`: the same ids,
+    /// tenants, states and dates, with each token replaced by its length, tag
+    /// and hash. The result holds no token text.
+    ///
+    /// Fails if a token is too short for hashed mode, or if the registry is
+    /// already hashed.
+    pub fn to_hashed_manifest(&self, salt: &Salt) -> Result<String, ManifestError> {
+        let mut tokens = Vec::with_capacity(self.entries.len());
+        for (index, entry) in self.entries.iter().enumerate() {
+            let at = format!("tokens[{index}]");
+            let token = entry
+                .token()
+                .ok_or_else(|| invalid(&at, "is already hashed"))?;
+            let hashed =
+                HashedToken::of(token, salt).map_err(|error| invalid(&at, error.to_string()))?;
+            let mut object = Map::new();
+            object.insert("id".into(), entry.id.clone().into());
+            object.insert("tenant".into(), entry.tenant.clone().into());
+            let state = match entry.state {
+                State::Active => "active",
+                State::Retired => "retired",
+            };
+            object.insert("state".into(), state.into());
+            if let Some(created) = entry.created {
+                object.insert("created".into(), created.to_string().into());
+            }
+            if let Some(expires) = entry.expires {
+                object.insert("expires".into(), expires.to_string().into());
+            }
+            object.insert("length".into(), hashed.len().into());
+            object.insert("tag".into(), hashed.tag().into());
+            let hex = hashed.hash().iter().fold(String::new(), |mut out, byte| {
+                use fmt::Write;
+                let _ = write!(out, "{byte:02x}");
+                out
+            });
+            object.insert("hash".into(), hex.into());
+            tokens.push(Value::Object(object));
+        }
+        let manifest = serde_json::json!({
+            "version": MANIFEST_VERSION,
+            "hashed": {
+                "algorithm": "hmac-sha256",
+                "salt": B64.encode(salt.as_bytes()),
+                "tag_bits": TAG_BITS,
+            },
+            "tokens": tokens,
+        });
+        // Pretty-printing a value built here cannot fail.
+        Ok(serde_json::to_string_pretty(&manifest).unwrap_or_default() + "\n")
     }
 
     /// Builds a registry from upstream's token list format: one token per line,
@@ -337,25 +466,58 @@ impl Registry {
                 state: State::Active,
                 created: None,
                 expires: None,
-                token,
+                secret: Secret::Plain(token),
             });
         }
-        Self::finish(entries, warnings)
+        Self::finish(entries, warnings, None)
     }
 
-    fn finish(entries: Vec<Entry>, mut warnings: Vec<Warning>) -> Result<Self, ManifestError> {
+    fn finish(
+        entries: Vec<Entry>,
+        mut warnings: Vec<Warning>,
+        salt: Option<Salt>,
+    ) -> Result<Self, ManifestError> {
         if entries.is_empty() {
             return Err(ManifestError::Empty);
         }
         warnings.extend(
             entries
                 .iter()
-                .filter(|entry| entry.token.is_short())
+                .filter(|entry| entry.token().is_some_and(Token::is_short))
                 .map(|entry| Warning::ShortToken {
                     id: entry.id.clone(),
                 }),
         );
-        Ok(Self { entries, warnings })
+        if salt.is_some() {
+            let mut lengths: Vec<usize> = entries.iter().map(Entry::token_len).collect();
+            lengths.sort_unstable();
+            lengths.dedup();
+            if lengths.len() > crate::hashed::MAX_LENGTHS {
+                return Err(invalid(
+                    "tokens",
+                    format!(
+                        "a hashed manifest may hold tokens of at most {} different lengths",
+                        crate::hashed::MAX_LENGTHS
+                    ),
+                ));
+            }
+        }
+        Ok(Self {
+            entries,
+            warnings,
+            salt,
+        })
+    }
+
+    /// The salt, if this registry came from a hashed manifest and so holds no
+    /// token text.
+    pub fn salt(&self) -> Option<&Salt> {
+        self.salt.as_ref()
+    }
+
+    /// Whether this registry came from a hashed manifest.
+    pub fn is_hashed(&self) -> bool {
+        self.salt.is_some()
     }
 
     /// Every entry, in manifest order.
@@ -396,18 +558,57 @@ impl Registry {
 }
 
 const ENTRY_FIELDS: &[&str] = &["id", "tenant", "state", "created", "expires", "token"];
+const HASHED_ENTRY_FIELDS: &[&str] = &[
+    "id", "tenant", "state", "created", "expires", "length", "tag", "hash",
+];
 
-fn parse_entry(at: &str, value: &Value) -> Result<Entry, ManifestError> {
+/// Reads the top-level `hashed` object and returns its salt.
+fn parse_hashed(value: &Value) -> Result<Salt, ManifestError> {
+    let at = "hashed";
     let object = value
         .as_object()
         .ok_or_else(|| invalid(at, "must be a JSON object"))?;
-    if object.contains_key("hash") {
+    check_fields(at, object, &["algorithm", "salt", "tag_bits"])?;
+    if object.get("algorithm").and_then(Value::as_str) != Some("hmac-sha256") {
+        return Err(invalid(at, "`algorithm` must be \"hmac-sha256\""));
+    }
+    if object.get("tag_bits").and_then(Value::as_u64) != Some(u64::from(TAG_BITS)) {
+        return Err(invalid(at, format!("`tag_bits` must be {TAG_BITS}")));
+    }
+    let salt = object
+        .get("salt")
+        .and_then(Value::as_str)
+        .and_then(|text| B64.decode(text).ok())
+        .and_then(|bytes| <[u8; SALT_LEN]>::try_from(bytes).ok())
+        .ok_or_else(|| invalid(at, format!("`salt` must be {SALT_LEN} bytes in base64")))?;
+    Ok(Salt::new(salt))
+}
+
+fn parse_entry(at: &str, value: &Value, hashed: bool) -> Result<Entry, ManifestError> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| invalid(at, "must be a JSON object"))?;
+    if hashed && object.contains_key("token") {
         return Err(invalid(
             at,
-            "has a `hash` field; hashed entries are not supported by this version",
+            "has a `token` field, but this is a hashed manifest, which holds no token text",
         ));
     }
-    check_fields(at, object, ENTRY_FIELDS)?;
+    if !hashed && object.contains_key("hash") {
+        return Err(invalid(
+            at,
+            "has a `hash` field, but the manifest has no top-level `hashed` object",
+        ));
+    }
+    check_fields(
+        at,
+        object,
+        if hashed {
+            HASHED_ENTRY_FIELDS
+        } else {
+            ENTRY_FIELDS
+        },
+    )?;
 
     let id = required_name(at, object, "id")?;
     let tenant = match object.get("tenant") {
@@ -429,14 +630,18 @@ fn parse_entry(at: &str, value: &Value) -> Result<Entry, ManifestError> {
             return Err(invalid(at, "`expires` is earlier than `created`"));
         }
     }
-    let text = object
-        .get("token")
-        .and_then(Value::as_str)
-        .ok_or_else(|| invalid(at, "`token` is required and must be a string"))?;
-    let token = Token::new(text).map_err(|error| ManifestError::Token {
-        at: at.to_string(),
-        error,
-    })?;
+    let secret = if hashed {
+        Secret::Hashed(parse_hashed_token(at, object)?)
+    } else {
+        let text = object
+            .get("token")
+            .and_then(Value::as_str)
+            .ok_or_else(|| invalid(at, "`token` is required and must be a string"))?;
+        Secret::Plain(Token::new(text).map_err(|error| ManifestError::Token {
+            at: at.to_string(),
+            error,
+        })?)
+    };
 
     Ok(Entry {
         id,
@@ -444,8 +649,42 @@ fn parse_entry(at: &str, value: &Value) -> Result<Entry, ManifestError> {
         state,
         created,
         expires,
-        token,
+        secret,
     })
+}
+
+fn parse_hashed_token(at: &str, object: &Map<String, Value>) -> Result<HashedToken, ManifestError> {
+    let number = |field: &str| {
+        object.get(field).and_then(Value::as_u64).ok_or_else(|| {
+            invalid(
+                at,
+                format!("`{field}` is required and must be a whole number"),
+            )
+        })
+    };
+    let length = usize::try_from(number("length")?).unwrap_or(usize::MAX);
+    let tag = u32::try_from(number("tag")?).unwrap_or(u32::MAX);
+    let hex = object
+        .get("hash")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut hash = [0u8; 32];
+    let well_formed = hex.len() == 64
+        && hex.bytes().all(|b| b.is_ascii_hexdigit())
+        && hash
+            .iter_mut()
+            .zip(hex.as_bytes().chunks(2))
+            .all(|(byte, pair)| {
+                std::str::from_utf8(pair)
+                    .ok()
+                    .and_then(|pair| u8::from_str_radix(pair, 16).ok())
+                    .map(|value| *byte = value)
+                    .is_some()
+            });
+    if !well_formed {
+        return Err(invalid(at, "`hash` is required and must be 64 hex digits"));
+    }
+    HashedToken::from_parts(length, tag, hash).map_err(|error| invalid(at, error.to_string()))
 }
 
 /// Rejects any field not in `allowed`, without echoing its name: a token pasted
@@ -545,7 +784,7 @@ mod tests {
         assert_eq!(entry.state(), State::Retired);
         assert_eq!(entry.created().unwrap().to_string(), "2026-12-07");
         assert_eq!(entry.expires().unwrap().to_string(), "2027-12-07");
-        assert_eq!(entry.token().as_str(), TOKEN_A);
+        assert_eq!(entry.token().unwrap().as_str(), TOKEN_A);
         assert!(registry.warnings().is_empty());
     }
 
@@ -620,10 +859,202 @@ mod tests {
         assert!(!problem.contains(TOKEN_B));
     }
 
+    // Hashed manifests.
+
+    fn hashed_manifest() -> String {
+        let plain = load(&format!(
+            r#"{{"id": "t1", "tenant": "pay", "state": "retired", "created": "2026-12-07", "token": "{TOKEN_A}"}},
+               {{"id": "t2", "token": "{TOKEN_B}"}}"#
+        ))
+        .unwrap();
+        plain.to_hashed_manifest(&Salt::new([5; SALT_LEN])).unwrap()
+    }
+
     #[test]
-    fn says_hashed_entries_are_not_supported_yet() {
+    fn a_hashed_manifest_round_trips_everything_but_the_token() {
+        let text = hashed_manifest();
+        assert!(!text.contains(TOKEN_A) && !text.contains(TOKEN_B));
+        let registry = Registry::from_manifest(text.as_bytes()).unwrap();
+        assert!(registry.is_hashed());
+        assert_eq!(registry.salt(), Some(&Salt::new([5; SALT_LEN])));
+        let entry = &registry.entries()[0];
+        assert_eq!(
+            (entry.id(), entry.tenant(), entry.state()),
+            ("t1", "pay", State::Retired)
+        );
+        assert_eq!(entry.created(), Date::parse("2026-12-07"));
+        assert_eq!(entry.token(), None);
+        assert_eq!(entry.token_len(), TOKEN_A.len());
+        assert_eq!(entry.hashed().unwrap().len(), TOKEN_A.len());
+        assert!(registry.warnings().is_empty());
+    }
+
+    #[test]
+    fn a_hashed_registry_cannot_be_hashed_again() {
+        let registry = Registry::from_manifest(hashed_manifest().as_bytes()).unwrap();
+        let (at, problem) = problem(
+            registry
+                .to_hashed_manifest(&Salt::new([6; SALT_LEN]))
+                .map(|_| registry.clone()),
+        );
+        assert_eq!(
+            (at.as_str(), problem.as_str()),
+            ("tokens[0]", "is already hashed")
+        );
+    }
+
+    #[test]
+    fn a_token_too_short_to_hash_is_refused_by_position() {
+        let plain = load(r#"{"id": "t1", "token": "only-19-characters!"}"#).unwrap();
+        let (at, problem) = problem(
+            plain
+                .to_hashed_manifest(&Salt::new([5; SALT_LEN]))
+                .map(|_| plain.clone()),
+        );
+        assert_eq!(at, "tokens[0]");
+        assert!(problem.contains("at least 20 characters"), "{problem}");
+        assert!(!problem.contains("only-19"));
+    }
+
+    #[test]
+    fn plaintext_and_hashed_entries_do_not_mix() {
         let (_, problem) = problem(load(r#"{"id": "t1", "hash": "abc"}"#));
-        assert!(problem.contains("hashed entries are not supported"));
+        assert!(
+            problem.contains("no top-level `hashed` object"),
+            "{problem}"
+        );
+
+        let hashed = hashed_manifest().replace(
+            r#""length": 26,"#,
+            &format!(r#""token": "{TOKEN_A}", "length": 26,"#),
+        );
+        let (_, problem) = super::tests::problem(Registry::from_manifest(hashed.as_bytes()));
+        assert!(problem.contains("holds no token text"), "{problem}");
+        assert!(!problem.contains(TOKEN_A));
+    }
+
+    #[test]
+    fn rejects_malformed_hashed_manifests() {
+        let good = hashed_manifest();
+        assert!(Registry::from_manifest(good.as_bytes()).is_ok());
+        let value: Value = serde_json::from_str(&good).unwrap();
+        let hash = value["tokens"][0]["hash"].as_str().unwrap().to_string();
+        let tag = value["tokens"][0]["tag"].as_u64().unwrap();
+        let cases = [
+            (
+                r#""algorithm": "hmac-sha256""#.to_string(),
+                r#""algorithm": "md5""#.to_string(),
+                "`algorithm`",
+            ),
+            (
+                r#""tag_bits": 20"#.to_string(),
+                r#""tag_bits": 8"#.to_string(),
+                "`tag_bits`",
+            ),
+            (
+                r#""salt": "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=""#.to_string(),
+                r#""salt": "BQUF""#.to_string(),
+                "`salt`",
+            ),
+            (
+                format!(r#""hash": "{hash}""#),
+                r#""hash": "abc""#.to_string(),
+                "64 hex digits",
+            ),
+            (
+                format!(r#""hash": "{hash}""#),
+                format!(r#""hash": "{}zz""#, &hash[..62]),
+                "64 hex digits",
+            ),
+            (
+                format!(r#""tag": {tag}"#),
+                r#""tag": 1048576"#.to_string(),
+                "`tag`",
+            ),
+            (
+                format!(r#""tag": {tag}"#),
+                r#""tag": "x""#.to_string(),
+                "`tag`",
+            ),
+            (
+                r#""length": 26"#.to_string(),
+                r#""length": 8"#.to_string(),
+                "at least 20",
+            ),
+            (
+                r#""length": 26"#.to_string(),
+                r#""length": 300"#.to_string(),
+                "at most 256",
+            ),
+        ];
+        for (from, to, expected) in cases {
+            assert!(good.contains(&from), "the test manifest should hold {from}");
+            let bad = good.replacen(&from, &to, 1);
+            let (_, problem) = problem(Registry::from_manifest(bad.as_bytes()));
+            assert!(problem.contains(expected), "{to}: {problem}");
+        }
+    }
+
+    #[test]
+    fn rejects_the_same_hashed_token_twice() {
+        let good = hashed_manifest();
+        let value: Value = serde_json::from_str(&good).unwrap();
+        let mut again = value.clone();
+        let mut copy = value["tokens"][0].clone();
+        copy["id"] = "t9".into();
+        again["tokens"].as_array_mut().unwrap().push(copy);
+        let (at, problem) = problem(Registry::from_manifest(again.to_string().as_bytes()));
+        assert_eq!(
+            (at.as_str(), problem.as_str()),
+            ("tokens[2]", "holds the same token as tokens[0]")
+        );
+    }
+
+    #[test]
+    fn rejects_too_many_token_lengths_in_a_hashed_manifest() {
+        let entries: Vec<String> = (0..9)
+            .map(|i| format!(r#"{{"id": "t{i}", "token": "{}"}}"#, "k".repeat(20 + i)))
+            .collect();
+        let plain = load(&entries.join(",")).unwrap();
+        let hashed = plain.to_hashed_manifest(&Salt::new([5; SALT_LEN])).unwrap();
+        let (at, problem) = problem(Registry::from_manifest(hashed.as_bytes()));
+        assert_eq!(at, "tokens");
+        assert!(problem.contains("at most 8 different lengths"), "{problem}");
+    }
+
+    // Signed manifests.
+
+    #[test]
+    fn a_signed_manifest_loads_only_with_a_good_signature() {
+        use crate::signature::{SecretKey, SignatureError};
+        let bytes = manifest(&format!(r#"{{"id": "t1", "token": "{TOKEN_A}"}}"#));
+        let secret = SecretKey::from_seed([3; 32]);
+        let signature = secret.sign(&bytes);
+        let public = secret.public();
+        assert_eq!(
+            Registry::from_signed_manifest(&bytes, signature.as_bytes(), &public)
+                .unwrap()
+                .len(),
+            1
+        );
+
+        let mut changed = bytes.clone();
+        changed.extend_from_slice(b" ");
+        let error =
+            Registry::from_signed_manifest(&changed, signature.as_bytes(), &public).unwrap_err();
+        assert_eq!(error, ManifestError::Signature(SignatureError::Mismatch));
+        assert!(!error.to_string().contains(TOKEN_A));
+
+        // The signature is checked before the manifest is read: a bad
+        // manifest with a bad signature reports the signature.
+        let error =
+            Registry::from_signed_manifest(b"not json", signature.as_bytes(), &public).unwrap_err();
+        assert_eq!(error, ManifestError::Signature(SignatureError::Mismatch));
+        // A well-signed bad manifest reports the manifest.
+        let signature = secret.sign(b"not json");
+        let error =
+            Registry::from_signed_manifest(b"not json", signature.as_bytes(), &public).unwrap_err();
+        assert!(matches!(error, ManifestError::Syntax { .. }));
     }
 
     #[test]
@@ -712,7 +1143,7 @@ mod tests {
 
         let ids: Vec<&str> = registry.entries().iter().map(Entry::id).collect();
         assert_eq!(ids, ["canary-1", "canary-2"]);
-        assert_eq!(registry.entries()[0].token().as_str(), TOKEN_A);
+        assert_eq!(registry.entries()[0].token().unwrap().as_str(), TOKEN_A);
         assert_eq!(registry.tenants(), [DEFAULT_TENANT]);
         assert!(registry.warnings().is_empty());
     }

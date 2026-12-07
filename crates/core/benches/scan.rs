@@ -14,6 +14,7 @@ use std::hint::black_box;
 use std::time::Duration;
 
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
+use honeyhook_core::hashed::Salt;
 use honeyhook_core::{Matcher, Passes, Registry};
 
 /// A small repeatable generator, so the benchmark needs no randomness crate.
@@ -174,5 +175,33 @@ fn streaming(c: &mut Criterion) {
     group.finish();
 }
 
-criterion_group!(benches, exact, decoding, streaming);
+/// The same tokens loaded through a hashed manifest, against plaintext.
+fn hashed(c: &mut Criterion) {
+    let mut group = c.benchmark_group("hashed");
+    group
+        .sample_size(10)
+        .measurement_time(Duration::from_secs(8));
+    let body = transcript(4 << 20);
+    group.throughput(Throughput::Bytes(body.len() as u64));
+    for tokens in [16, 1_000, 100_000] {
+        let mut rng = Lcg(tokens as u64);
+        let list: Vec<String> = (0..tokens).map(|_| rng.text(HEX, 32)).collect();
+        let plain = Registry::from_token_list(&list.join("\n")).unwrap();
+        let manifest = plain.to_hashed_manifest(&Salt::new([7; 32])).unwrap();
+        let registry = Registry::from_manifest(manifest.as_bytes()).unwrap();
+        for (passes_name, passes) in [("exact", Passes::EXACT), ("all", Passes::ALL)] {
+            let matcher = Matcher::for_registry(&registry)
+                .unwrap()
+                .with_passes(passes);
+            group.bench_with_input(
+                BenchmarkId::new(format!("{tokens}-tokens"), passes_name),
+                &body,
+                |b, body| b.iter(|| black_box(matcher.scan(black_box(body)))),
+            );
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, exact, decoding, streaming, hashed);
 criterion_main!(benches);

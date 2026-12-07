@@ -18,12 +18,17 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use honeyhook_core::hashed::Salt;
+use honeyhook_core::signature::SecretKey;
 use honeyhook_core::{Date, Registry, State, generate};
 use serde_json::{Map, Value, json};
 
 const USAGE: &str = "usage:
   honeyhook generate --manifest <file> [options]
   honeyhook verify   --manifest <file> --placements <file>
+  honeyhook hash     --manifest <file> --out <file>
+  honeyhook keygen   --secret-key <file> --public-key <file>
+  honeyhook sign     --manifest <file> --secret-key <file>
 
 generate: make new tokens and add them to the manifest (created if absent).
   --manifest <file>       the registry manifest to create or add to
@@ -41,7 +46,18 @@ generate: make new tokens and add them to the manifest (created if absent).
 verify: check that each placed token is still in its file.
   Exits 0 when everything matches, 1 when something has drifted.
 
-Neither command ever prints a token. generate writes them to the manifest only;
+hash: write a hashed copy of a manifest, for servers. It holds each token's
+  length and keyed hash in place of the token, so a server loaded from it can
+  find the tokens but does not hold them. Tokens must be 20 characters or more.
+  Keep the plaintext manifest for generate and verify.
+
+keygen: make a signing key pair. The secret key signs manifests and stays off
+  every server; servers get the public key.
+
+sign: sign a manifest, plaintext or hashed. Writes <manifest>.sig next to it.
+  Sign again after every change to the manifest.
+
+No command ever prints a token or a secret key. generate writes them to the manifest only;
 plant each one at its location yourself, then run verify.";
 
 const DEFAULT_LENGTH: usize = 32;
@@ -68,6 +84,9 @@ fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
     match args.next().as_deref() {
         Some("generate") => generate_command(Options::parse(args)?, out).map(|()| 0),
         Some("verify") => verify_command(Options::parse(args)?, out).map(u8::from),
+        Some("hash") => hash_command(Options::parse(args)?, out).map(|()| 0),
+        Some("keygen") => keygen_command(Options::parse(args)?, out).map(|()| 0),
+        Some("sign") => sign_command(Options::parse(args)?, out).map(|()| 0),
         _ => Err(USAGE.to_string()),
     }
 }
@@ -84,6 +103,9 @@ struct Options {
     token_prefix: Option<String>,
     length: Option<usize>,
     expires: Option<String>,
+    out: Option<PathBuf>,
+    secret_key: Option<PathBuf>,
+    public_key: Option<PathBuf>,
 }
 
 impl Options {
@@ -114,6 +136,9 @@ impl Options {
                 "--token-prefix" => options.token_prefix = Some(value()?),
                 "--length" => options.length = Some(number(value()?)?),
                 "--expires" => options.expires = Some(value()?),
+                "--out" => options.out = Some(value()?.into()),
+                "--secret-key" => options.secret_key = Some(value()?.into()),
+                "--public-key" => options.public_key = Some(value()?.into()),
                 _ => return Err(USAGE.to_string()),
             }
         }
@@ -158,6 +183,12 @@ fn generate_command(options: Options, out: &mut String) -> Result<(), String> {
         Some(bytes) => {
             let registry = Registry::from_manifest(&bytes)
                 .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            if registry.is_hashed() {
+                return Err(format!(
+                    "{} is a hashed manifest: generate adds to the plaintext manifest, then run `honeyhook hash` again",
+                    manifest_path.display()
+                ));
+            }
             let ids: HashSet<String> = registry
                 .entries()
                 .iter()
@@ -336,6 +367,12 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
     let read = |path: &Path| std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()));
     let registry = Registry::from_manifest(&read(&manifest_path)?)
         .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    if registry.is_hashed() {
+        return Err(format!(
+            "{} is a hashed manifest, which holds no tokens to look for: verify needs the plaintext manifest",
+            manifest_path.display()
+        ));
+    }
     let placements = parse_placements(&read(&placements_path)?)
         .map_err(|e| format!("{}: {e}", placements_path.display()))?;
     let base = placements_path.parent().unwrap_or(Path::new("."));
@@ -374,7 +411,8 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
             continue;
         }
         let present = match std::fs::read(base.join(location)) {
-            Ok(content) => Ok(entry.token().occurs_in(&content)),
+            // Every entry of a plaintext registry has its token.
+            Ok(content) => Ok(entry.token().is_some_and(|t| t.occurs_in(&content))),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                 Err("the file does not exist")
             }
@@ -413,6 +451,97 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
     }
     writeln!(out, "{ok} ok, {drifted} drifted, {skipped} skipped.").ok();
     Ok(drifted > 0)
+}
+
+// hash, keygen, sign
+
+/// 32 bytes from the operating system's secure random source.
+fn random_32() -> Result<[u8; 32], String> {
+    let mut bytes = [0u8; 32];
+    getrandom::fill(&mut bytes)
+        .map_err(|error| format!("the system random source failed: {error}"))?;
+    Ok(bytes)
+}
+
+fn read_file(path: &Path) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn hash_command(options: Options, out: &mut String) -> Result<(), String> {
+    let manifest_path = options.manifest.ok_or("hash needs --manifest <file>")?;
+    let out_path = options.out.ok_or("hash needs --out <file>")?;
+    if out_path == manifest_path {
+        return Err("--out must not be the manifest itself: the plaintext manifest is still needed by generate and verify".into());
+    }
+    let registry = Registry::from_manifest(&read_file(&manifest_path)?)
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let hashed = registry
+        .to_hashed_manifest(&Salt::new(random_32()?))
+        .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    write_private(&out_path, hashed.as_bytes())?;
+    let count = registry.len();
+    let plural = if count == 1 { "" } else { "s" };
+    let _ = writeln!(
+        out,
+        "{count} token{plural} hashed into {}.\nThat file holds no token text. Give it to servers in place of the plaintext manifest.\nA server loaded from it cannot echo the token in a deny reason.",
+        out_path.display()
+    );
+    Ok(())
+}
+
+fn keygen_command(options: Options, out: &mut String) -> Result<(), String> {
+    let secret_path = options
+        .secret_key
+        .ok_or("keygen needs --secret-key <file>")?;
+    let public_path = options
+        .public_key
+        .ok_or("keygen needs --public-key <file>")?;
+    for path in [&secret_path, &public_path] {
+        if path.exists() {
+            return Err(format!(
+                "{} already exists: keygen does not overwrite a key",
+                path.display()
+            ));
+        }
+    }
+    let secret = SecretKey::from_seed(random_32()?);
+    write_private(&secret_path, format!("{}\n", secret.to_text()).as_bytes())?;
+    std::fs::write(&public_path, format!("{}\n", secret.public().to_text()))
+        .map_err(|e| format!("{}: {e}", public_path.display()))?;
+    let _ = writeln!(
+        out,
+        "secret key written to {} (readable by you only): it signs manifests; keep it off every server.\npublic key written to {}: give it to servers with --manifest-key.",
+        secret_path.display(),
+        public_path.display()
+    );
+    Ok(())
+}
+
+fn sign_command(options: Options, out: &mut String) -> Result<(), String> {
+    let manifest_path = options.manifest.ok_or("sign needs --manifest <file>")?;
+    let secret_path = options.secret_key.ok_or("sign needs --secret-key <file>")?;
+    let manifest = read_file(&manifest_path)?;
+    // A manifest that does not load is not worth signing.
+    Registry::from_manifest(&manifest).map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+    let key_text = String::from_utf8(read_file(&secret_path)?)
+        .map_err(|_| format!("{}: not a secret key", secret_path.display()))?;
+    let secret = SecretKey::parse(&key_text).map_err(|_| {
+        format!(
+            "{}: not a secret key (it should start with hhsk_)",
+            secret_path.display()
+        )
+    })?;
+    let mut signature_path = manifest_path.as_os_str().to_owned();
+    signature_path.push(".sig");
+    let signature_path = PathBuf::from(signature_path);
+    std::fs::write(&signature_path, secret.sign(&manifest))
+        .map_err(|e| format!("{}: {e}", signature_path.display()))?;
+    let _ = writeln!(
+        out,
+        "signature written to {}.\nShip it with the manifest; sign again after any change.",
+        signature_path.display()
+    );
+    Ok(())
 }
 
 // Files and dates.
