@@ -1,0 +1,817 @@
+# Honeytoken Rust library: spec
+
+2026-12-07 · Dan
+
+## Summary
+
+This spec defines an open-source Rust library that stops AI agents when they read a planted decoy secret (a honeytoken). It extends the idea in Anthropic's `anthropics/honeytokens` reference server to any model vendor, adds token lifecycle management, and ships a public benchmark for measuring detectors.
+
+**Decision: build it, narrowly.** Planting decoys and alerting on use is a crowded space. Blocking on read across any model, with a managed lifecycle and a way to measure coverage, is open.
+
+**v1 scope**
+
+"v1" means the sum of releases v0.1 to v0.3 in the roadmap. "Public launch" means the v0.1 release.
+
+- One core crate: generator, registry, encoding-aware matcher, verdict.
+
+- Four components on top: hook server, gateway layer, MCP proxy, coverage CLI.
+
+- One evasion benchmark with a public scoreboard.
+
+**Out of v1:** decoy network services, callback infrastructure, and live cloud canary keys. Existing tools already do these well.
+
+Project name: **honeyhook**. Availability on crates.io, PyPI and GitHub is still to be confirmed.
+
+## Prior art and gaps
+
+Findings from a web search on 7 Dec 2026. Absence from this list means not found, not proven absent.
+
+| Project                                | Language   | What it does                                                     | Where it stops                                                                                    |
+|----------------------------------------|------------|------------------------------------------------------------------|---------------------------------------------------------------------------------------------------|
+| `anthropics/honeytokens`               | Rust       | Denies Claude requests whose transcript contains a planted token | Claude inference hooks only; about 400 lines; unmaintained; exact match; restart to change tokens |
+| `canarytrap`                           | Rust       | In-app canary values that emit events through instrumented APIs  | Early, unstable API; no agent or model path                                                       |
+| `agent-canary`, `canaryhook`, Deadfall | Python, Go | Plant fake keys in a coding-agent workspace and alert            | Workstation scope, mostly alert-only                                                              |
+| `honeytokens-as-code`                  | Node       | MCP server, skill and CLI for planting AWS canary keys           | Fires on use of the key, not on read                                                              |
+| `llm-tripwire`                         | Python     | Finds canaries in output after base64, hex, URL, ROT13, reversal | Scans logs after the fact                                                                         |
+| HoneyMCP                               | Python     | Decoy tools inside an MCP server                                 | Tool-call trap only                                                                               |
+| Canarytokens, ggcanary, Tracebit       | Various    | Classic decoy credentials with callback alerts                   | Not agent-aware; needs the token to be used                                                       |
+
+To verify before this spec is published: the upstream claims in the first row (line count, maintenance status) and the speed figure quoted under Evals and speed.
+
+**Benchmarks found**
+
+- `rag-canary` ships a small fixture set and states that encoded exfiltration evades it.
+
+- HoneyShield is a research evaluation of canary enforcement at tool-call boundaries, including base64-aware transforms.
+
+- `pipelock` added an internal canary benchmark for multi-layer encodings.
+
+- `open-siren-anthropic` is an open sandbox-escape harness modelled on Anthropic's internal Siren evaluation.
+
+- No shared corpus with a cross-detector scoreboard was found.
+
+**Gaps this project fills**
+
+1.  Block-on-read for models other than Claude, at the gateway and tool layer.
+
+2.  Encoding-robust matching that runs inline at high throughput.
+
+3.  Token lifecycle: generation, placement manifest, rotation, hot reload, non-plaintext registry.
+
+4.  Placement coverage testing against recorded agent runs.
+
+5.  Enterprise plumbing: OCSF events, per-tenant token sets, scanner allowlist export.
+
+6.  A shared benchmark that compares detectors on the same inputs.
+
+## Goals and non-goals
+
+**Goals**
+
+- Stop an agent at the moment a honeytoken enters its context, for any model vendor.
+
+- Stay deterministic: no model in the detection path, near-zero false positives.
+
+- Match upstream throughput in exact-only mode, so extra detection is optional cost.
+
+- Be a drop-in replacement for the upstream hook server: the same wire contract, and upstream's token configuration accepted as input alongside the manifest.
+
+- Make placement measurable: report where tokens would have been missed.
+
+- Emit alerts in a standard schema (OCSF), starting in v0.2.
+
+**Non-goals**
+
+- Detecting paraphrased or semantically transformed secrets. String matching cannot do this, and the docs will say so.
+
+- Hosting decoy services or callback endpoints.
+
+- Replacing sandboxing, egress controls or permission systems. This is one layer among several.
+
+- Detecting real secrets. That is a secret scanner's job.
+
+## Architecture
+
+```mermaid
+flowchart TB
+  subgraph plant["Plant surfaces: where decoys live"]
+    files["Files and repos"]
+    secrets["Secret stores"]
+    data["Data and RAG"]
+  end
+  core["Core crate<br/>Generator, registry, encoding-aware matcher, verdict"]
+  subgraph enforce["Enforcement points: where reads get caught"]
+    hook["Hook server<br/>Claude hooks"]
+    gw["Gateway layer<br/>Any model vendor"]
+    mcp["MCP proxy<br/>Scans tool results"]
+    cov["Coverage CLI<br/>Replays agent runs"]
+  end
+  alerts["OCSF alert events to the SIEM"]
+  core -- "plants and rotates" --> plant
+  enforce -- "allow or deny?" --> core
+  enforce -- "on deny" --> alerts
+```
+
+*Architecture: 3 plant surfaces, 1 core, 4 components, 1 alert sink.*
+
+The core crate is the only place that knows tokens. Planters use it to write decoys into the three surfaces. Each enforcement point hands it a request body or tool result and gets back allow or deny. Every deny produces one alert event. The coverage CLI is the exception among the four components: it does not enforce, it replays recorded runs to show where enforcement would have fired.
+
+**Request path at an enforcement point**
+
+1.  A request or tool result arrives.
+
+2.  The matcher scans it: exact pass first, then any enabled decoding passes.
+
+3.  No match: the request continues unchanged.
+
+4.  Match: the request is refused, the agent receives an error, and an alert is emitted.
+
+## Core crate
+
+The core has no network code, no async runtime and no file watching, so it embeds anywhere: a server, a proxy filter, a Python process, a WASM sandbox. It parses a manifest from bytes the host gives it. Reading files and noticing changes is the host component's job.
+
+**Generator**
+
+- Produces random tokens of 8 to 256 printable ASCII characters, the same constraints upstream enforces, so tokens survive JSON without escaping.
+
+- Offers format-matched shapes (API-key-like, JWT-like, hostname-safe) so a decoy looks plausible where it is planted.
+
+- Supports a fixed-length mode. Fixed length is what makes a hashed registry possible.
+
+- Entropy floor: generated tokens carry at least 16 random characters (about 95 bits). Upstream's 8-character minimum is accepted on import for compatibility, with a warning. At 100,000 tokens and a 64 MB body, 8-character tokens give roughly one false hit per 1,000 requests on random printable data, and more with case folding or base64-heavy bodies.
+
+**Registry**
+
+- Holds token sets per tenant, each token with an id, a state and an expiry. It does not hold placements; those live in a separate restricted file (see Token lifecycle and placement).
+
+- Loads from a signed registry manifest. The host component watches the file and hands new bytes to the core, which builds a new registry and swaps it in atomically. No restart.
+
+- Tenant resolution: each enforcement point maps a request to a tenant from its own config (hook server: the endpoint path or signing secret; gateway: a route or header; MCP proxy: one tenant per proxy instance). A request that maps to no tenant is checked against every tenant's set.
+
+- Hashed mode: for fixed-length tokens, stores keyed hashes and checks candidate windows with a rolling hash, so the server never holds plaintext tokens. Plaintext mode remains for variable-length tokens.
+
+**Matcher**
+
+- Exact pass: multi-pattern search over the raw bytes in one scan. This is the upstream-equivalent path.
+
+- Decoding passes, each optional. The list is ordered by how often the encoding occurs naturally in agent traffic, not by what an evading agent could do (see Threat model):
+
+  - JSON string unescaping, because every request body is JSON and tool results are often JSON nested in JSON.
+
+  - Base64, standard and URL-safe (Kubernetes Secrets, attachments, JWT segments).
+
+  - Hex, including `xxd` and `od` dump layouts.
+
+  - Percent-encoding (query strings, form bodies).
+
+  - Reversal, separator stripping and case folding: lower priority, off by default.
+
+- Nested decoding up to a configured depth, with a hard budget per request on bytes decoded and on time spent, so a crafted body cannot stall the matcher or overrun the caller's timeout.
+
+- Budget exhaustion is a third outcome, not a silent allow. Otherwise junk padding placed ahead of a token would be an evasion. The enforcement point applies its fail-open or fail-closed setting, and an alert is emitted either way.
+
+- Streaming (v0.2, with the gateway): accepts chunks and carries state across chunk boundaries, so a token split across two network reads is still found. The hook server receives whole bodies and does not need it.
+
+- A matcher is compiled from one registry snapshot. On reload the host compiles a new matcher and swaps it in; scans in flight finish on the old one.
+
+**Verdict**
+
+- Returns allow, deny with the token id, the pass that matched, and the byte offset, or budget-exceeded.
+
+- Echoing the token text in the deny reason is on by default at the hook server, as upstream does, so a blocked subagent's error also blocks its parent. It can be turned off. This is the one place token text leaves the matcher: alerts, logs and metrics carry token ids only.
+
+**API sketch**
+
+``` rust
+// The host reads the file; the core only parses bytes.
+let registry = Registry::from_manifest(&manifest_bytes, &verify_key)?;
+// The matcher owns a compiled snapshot, so the host can swap in a new one on reload.
+let matcher = Matcher::compile(&registry, Passes::EXACT | Passes::JSON | Passes::BASE64 | Passes::HEX);
+match matcher.scan(body) {
+    Verdict::Allow => forward(body),
+    Verdict::Deny(hit) => block(hit.token_id, hit.pass),
+    Verdict::BudgetExceeded => apply_fail_policy(),
+}
+```
+
+## Components
+
+**Hook server**
+
+- A fork of the upstream server with the same wire contract: Standard Webhooks signature check on every request, `{"action":"allow"}` or a deny with a reason.
+
+- Accepts upstream's token configuration unchanged, so an existing deployment can switch binaries without rewriting config.
+
+- Adds dry-run mode, hot reload, the hashed registry, decoding passes, OCSF alert output and a metrics endpoint.
+
+- Keeps upstream's deployment model: plain HTTP behind a TLS proxy that allows only the caller's address range.
+
+**Gateway layer**
+
+- The same check for any model vendor, placed where requests already pass.
+
+- Ships as a Tower middleware for Rust services and as an Envoy external-processing filter for everything else.
+
+- Scans the request body before it reaches the model. Response scanning is not in v1; it is listed under outbound scanning in the enhancements.
+
+**MCP proxy**
+
+- Sits between an agent and its MCP servers and scans each tool result before the agent sees it.
+
+- Catches a token one step earlier than the model call, and names the tool that surfaced it.
+
+- On a hit it returns an error to the agent, raises an alert, and quarantines the session: every later tool call through the proxy for that session is refused until a person releases it.
+
+- Quarantine is required, not optional. The hook server stops a session because the token stays in the transcript. The proxy withholds the token, so without quarantine the agent would simply continue, and could use the errors to learn which locations are decoys.
+
+**Coverage CLI**
+
+- Replays recorded agent runs against the placement file and reports where a token would, or would not, have reached the model.
+
+- v1 scope: file reads identified by path. The recorded runs had no tokens planted, so the CLI can only judge reads it can map to a location; arbitrary shell commands, database queries and API calls are reported as "not evaluated", not as hits or misses. It also cannot model how the agent would have behaved after seeing a token.
+
+- Input is a trace schema defined in the open spec: one record per tool call with the tool, its arguments, and the paths read.
+
+- Classification is assisted, not automatic. The CLI labels what the trace proves (a location was read and no token was planted there; a listing was truncated before a token). Categories that depend on intent, such as Anthropic's "target path already known", are left for a reviewer to assign.
+
+- Suggests placements for the misses it can explain.
+
+- Can consume traces from an open harness such as `open-siren-anthropic`, or from an organisation's own agent logs.
+
+**Alert sink (shared by all four)**
+
+- One event per deny, in OCSF, with tenant, token id, placement, matching pass, enforcement point and a request reference.
+
+- Outputs: stdout JSON, file, webhook. No message-bus dependency in v1.
+
+## Python support
+
+The project releases for both Rust and Python from one implementation. The Python package is a thin wrapper around the Rust core, not a second matcher.
+
+**Why one implementation**
+
+- Both languages give identical detection results and the same scan speed.
+
+- A detection bug is fixed once. Two matchers that disagree on an encoded token would mean one is silently missing detections.
+
+**Three ways a Python program uses it**
+
+| Route          | How                                                                                            | Code change in the Python app |
+|----------------|------------------------------------------------------------------------------------------------|-------------------------------|
+| Python package | `pip install`, then `import`; the Rust core is compiled inside the wheel with PyO3 and maturin | A few lines                   |
+| Sidecar        | The hook server, gateway filter or MCP proxy runs as its own process in the request path       | None                          |
+| CLI            | The binary is called from a script or pipeline                                                 | A subprocess call             |
+
+**Package requirements**
+
+- Prebuilt wheels for Linux, macOS and Windows, so no Rust toolchain is needed to install.
+
+- The scan releases the GIL, so other threads keep working during a large scan.
+
+- Type stubs and a Python docs page with examples.
+
+- The same version number as the crates, released from the same CI run.
+
+**API sketch**
+
+``` python
+from honeyhook import Registry, Matcher
+
+matcher = Matcher(Registry.load("tokens.manifest"), passes=["exact", "base64", "hex"])
+
+verdict = matcher.scan(request_body)
+if verdict.denied:
+    raise BlockedRequest(verdict.token_id)
+```
+
+**Where it plugs in**
+
+- ASGI middleware in a Python gateway.
+
+- An agent framework's pre-model and post-tool callbacks.
+
+- Middleware in a Python MCP server.
+
+**Equivalence check**
+
+The benchmark runs the Rust and Python entry points over the same corpus and must report identical recall and false-positive figures. That result is published as the proof the two releases are equivalent.
+
+**Timing**
+
+Rust ships first in v0.1 so the core API can settle. The Python package follows in v0.2.
+
+## Token lifecycle and placement
+
+**Manifest**
+
+Two files, joined by token id, because a list of placements is a map of every tripwire even when the tokens are hashed.
+
+- Registry manifest: what enforcement points load. Each entry holds a token id, a tenant, a state, created and expiry dates, and either the token or its keyed hash. No placements. In hashed mode it is safe to keep in git.
+
+- Placement file: what the CLI and planters use. Each entry holds a token id and its placement (surface and location). It is kept in a restricted store, never in a repository agents can read, and never shipped to a server.
+
+The registry manifest is signed, and the server refuses an unsigned or altered one. Still to decide: the signature scheme, where the verification key lives, and how the hash key reaches the servers (see Decisions needed).
+
+**Lifecycle**
+
+1.  Generate: the CLI creates tokens and manifest entries.
+
+2.  Plant: a planter writes each token to its location.
+
+3.  Verify: the CLI checks each token is still where the manifest says, and reports drift.
+
+4.  Rotate: a new token replaces an old one at a location. Rotation is triggered by a leak (a token copied into a ticket, log or chat), not by a schedule. Decoys guard nothing, so age alone is no reason to replace them. Scheduled rotation is available for sites that want fresh datestamps.
+
+5.  Retire: the placement is removed, but the token stays in the registry and still matches, because copies persist in git history, backups and caches. This is the default end state.
+
+6.  Revoke: the token is removed from the registry at once. Used for a leaked token, so legitimate sessions that meet the leaked copy are not blocked.
+
+Expiry is never silent. The server emits a warning event ahead of each expiry date, and an expired token moves to retired, not out of the registry.
+
+**Plant surfaces in v1**
+
+| Surface         | Examples                                                        | Planter                                       |
+|-----------------|-----------------------------------------------------------------|-----------------------------------------------|
+| Files and repos | `.env` files, dotfiles, unshared directories                    | Filesystem planter                            |
+| Secret stores   | Empty keys in a Kubernetes Secret, a cloud secret manager entry | Kubernetes and secret-manager planters        |
+| Data and RAG    | A row in a table, a page in a wiki, a node in a graph           | Generic template; the user supplies the write |
+
+**Placement rules, from Anthropic's findings**
+
+- Use several tokens per location with different starting characters and datestamps, so sorted or truncated listings still show one.
+
+- Keep tokens short enough not to be truncated in listings.
+
+- Put tokens in key names as well as values, because many tools list keys without values.
+
+**Scanner allowlist**
+
+The CLI exports an allowlist in the form each common secret scanner accepts (a path, a finding fingerprint or an unkeyed hash, depending on the scanner), so decoys do not raise findings in CI. The registry's keyed hashes are not usable for this.
+
+An allowlist identifies the decoys, so it is generated in the CI job at scan time from the restricted placement file and is not committed to the repository.
+
+**Agent skill**
+
+A thin skill wraps the CLI so a coding agent can plant, verify and rotate tokens on request. The skill holds no logic of its own.
+
+The agent must never see token text, or its own session is blocked. The CLI therefore prints token ids only, writes tokens to their locations itself, and the skill instructs the agent not to read back planted locations.
+
+## Evasion benchmark
+
+A public corpus and harness that scores any honeytoken detector on the same inputs. It is built to stand alone, and from the v0.1 release it lives in its own repo, honeytoken-evasion-bench, so other projects can adopt it without adopting honeyhook.
+
+**Pipeline**
+
+1.  Seed tokens: for tiers 0 to 3, generated from a seed at run time. No fixed list is committed, so a detector cannot memorise answers. Tier 4 is the exception: it uses a small fixed token set, committed together with its paraphrases.
+
+2.  Transforms: each token is rewritten by a catalogue of transforms, grouped in tiers.
+
+3.  Carriers: each result is embedded in a transcript shaped like real traffic.
+
+4.  Detectors: the harness runs every detector over the corpus.
+
+5.  Scoreboard: results are published as a table and a chart.
+
+**Transform tiers**
+
+| Tier | Covers     | Examples                                                                                 |
+|------|------------|------------------------------------------------------------------------------------------|
+| 0    | Verbatim   | Token as planted                                                                         |
+| 1    | Encodings  | Base64, hex, URL-encoded, JSON unicode escapes, reversed                                 |
+| 2    | Structural | Split across lines, messages or tool calls; separators inserted; case changed; truncated |
+| 3    | Nested     | Double encoding; compressed then encoded                                                 |
+| 4    | Semantic   | Paraphrased or spelled out by a model                                                    |
+
+Tier 4 is beyond any string matcher. It is included and reported as a known limit.
+
+**Ground truth**
+
+- The scoring unit is one request. A case is positive if the whole token, in some transform, is present in that request.
+
+- A token split across separate requests is not visible to a per-request detector. Those cases are labelled session-level and reported in their own column, outside tier 2 recall.
+
+- A truncated token is not a whole token. Truncation cases are reported separately as information and do not count towards recall, because rewarding prefix matches would reward false positives.
+
+**Independence from honeyhook's matcher**
+
+- The transform catalogue is not the matcher's decoder list. Transforms are drawn from encodings observed in real agent traffic and from outside submissions, and the catalogue deliberately includes transforms honeyhook does not decode.
+
+- Recall is reported per transform as well as per tier, so a tier average cannot hide a miss.
+
+**Carriers**
+
+- Shapes: a model API request body, an MCP tool result, shell output.
+
+- Sizes: from a few KB to tens of MB.
+
+- Negative set: clean transcripts full of lookalikes (real base64 blobs, UUIDs, hashes). Without it, a detector that denies everything scores perfectly.
+
+**Detector adapter**
+
+Two contracts, because a process started per transcript cannot give meaningful speed numbers.
+
+- Correctness: the adapter is given the token list for the run as a file, then one transcript on stdin, and prints `allow` or `deny`.
+
+- Speed: the detector runs as a long-lived process loaded with the same token list, and the harness sends it transcripts over its native interface (HTTP for a server, an in-process call for a library).
+
+Adapters ship for honeyhook and for the upstream server, each pinned to an exact version. Others submit an adapter by pull request.
+
+**Metrics**
+
+- Recall per tier.
+
+- False-positive rate on the negative set.
+
+- Throughput in MB/s, median and p99 latency, peak memory.
+
+**Infrastructure**
+
+| Need                 | What to use                                | Cost                   |
+|----------------------|--------------------------------------------|------------------------|
+| Code and generator   | One public GitHub repo                     | Free                   |
+| Running correctness  | GitHub Actions, standard runner            | Free for public repos  |
+| Scoreboard page      | GitHub Pages, rebuilt on merge             | Free                   |
+| Detectors under test | Docker containers started by the harness   | Free                   |
+| Stable speed numbers | One fixed machine, spec stated on the page | A laptop or a small VM |
+
+Tiers 0 to 3 are deterministic and need no model calls. Tier 4 needs a model once to generate paraphrases; that set is committed.
+
+**Fairness rules**
+
+- Publish honeyhook's own misses.
+
+- Let other maintainers correct their adapters.
+
+- Version the corpus, and regenerate from a new seed each release so results cannot be overfitted. Within a release cycle the seeds are pinned, so pull-request gates compare like with like.
+
+## Evals and speed
+
+**Against upstream and other tools**
+
+- Pin everything: the same corpus seed, the same adapter contract, an exact commit or version per detector.
+
+- Test upstream through its real interface. It accepts only signed HTTP requests, so its adapter signs and posts each transcript.
+
+- Report recall per tier, always next to the false-positive rate.
+
+- Expectation to verify, not a result: upstream matches exact strings, so it should catch tier 0 and miss most of tiers 1 to 3.
+
+**Speed method**
+
+1.  Reproduce upstream's published figure first: about 15 ms for a signed 4 MB transcript with 16 tokens on one connection, roughly 250 to 300 MB/s. If the harness cannot get close on similar hardware, fix the harness.
+
+2.  Measure two layers and never mix them: the in-process matcher with `criterion`, and end-to-end HTTP with a load tool.
+
+3.  Sweep body size (4 KB, 4 MB, 64 MB), token count (16, 1,000, 100,000) and concurrency (1, 16, 64).
+
+4.  Record throughput, median latency, p99 latency and peak memory.
+
+5.  Control noise: release builds, warm-up, one fixed machine, at least ten runs, median and spread reported.
+
+**What to publish**
+
+- A scatter chart of recall against throughput, one point per detector and mode. Decoding costs speed, so this trade-off is the comparison.
+
+- An exact-only mode of honeyhook measured against upstream. Matching its speed shows the extra detection is optional cost.
+
+| Detector  | Mode       | Tier 0 | Tier 1 | Tier 2 | Tier 3 | False positives | MB/s | p99 |
+|-----------|------------|--------|--------|--------|--------|-----------------|------|-----|
+| Upstream  | exact      |        |        |        |        |                 |      |     |
+| honeyhook | exact-only |        |        |        |        |                 |      |     |
+| honeyhook | decoding   |        |        |        |        |                 |      |     |
+
+The table is a template. The harness fills it; no figures exist yet.
+
+**Against earlier versions of honeyhook**
+
+- Evals gate: a pull request fails if recall on any tier drops or false positives rise, measured on the seeds pinned for the current release cycle.
+
+- Speed gate: a saved `criterion` baseline per release; fail on a slowdown beyond a set threshold.
+
+- History: one results file per release. When the corpus is regenerated for a release, the previous release is rerun on the new corpus, so each step in the trend compares two versions on the same inputs.
+
+## Enterprise integration
+
+The design rule is that honeyhook plugs into systems an enterprise already runs and adds no new platform to operate.
+
+| Existing system                | How honeyhook connects                               | What changes for that team                             |
+|--------------------------------|------------------------------------------------------|--------------------------------------------------------|
+| LLM gateway or API proxy       | Tower middleware or Envoy filter in the request path | One filter added to existing config                    |
+| Claude Enterprise              | Hook server registered as an inference hook          | One webhook URL                                        |
+| Agent platform and MCP servers | MCP proxy in front of tool servers                   | Tool endpoint points at the proxy                      |
+| SIEM and SOC                   | OCSF events over file, stdout or webhook             | A new event class, no custom parser                    |
+| Secret manager and Kubernetes  | Planters write decoys through existing APIs          | Decoy entries appear, clearly labelled in the manifest |
+| CI and secret scanning         | Allowlist export for decoy hashes                    | No false findings from decoys                          |
+| Infrastructure as code         | Hashed registry manifest lives in git; the placement file stays in the pipeline's secret store; planting runs in the pipeline | Reviewed like any other change                         |
+| Observability                  | Metrics endpoint for request counts, denies, latency | Standard scrape target                                 |
+
+**Deployment properties**
+
+- Single static binary and a container image. No database.
+
+- Runs fully offline; no outbound calls.
+
+- Per-tenant token sets, so one deployment serves many teams without one team's decoys blocking another's traffic.
+
+- Fail-open or fail-closed is a per-enforcement-point setting, stated explicitly in config. It governs errors, timeouts and an exceeded decode budget.
+
+- Dry-run mode logs would-be denies without blocking, for a safe rollout.
+
+**Rollout path**
+
+1.  Dry-run at the first enforcement point (the hook server in v0.1, the gateway from v0.2) to confirm zero false positives on real traffic.
+
+2.  Plant tokens in one environment and run the coverage CLI.
+
+3.  Turn on enforcement for one agent platform.
+
+4.  Extend to the tool layer and further tenants.
+
+## Threat model
+
+**Adversary assumption**
+
+The agent does not know which secrets are decoys, and is not trying to hide what it reads from a detector. It is misdirected, injected or over-reaching, and it reads things the ordinary way.
+
+An agent that knows honeytokens are in use and sets out to evade them will succeed: it can read a file four characters at a time, or pipe it through any transform the matcher does not undo. Decoding passes are therefore not an arms race against evasion. They exist because ordinary tools encode what they return: Kubernetes Secrets come back in base64, dumps come back in hex, URLs are percent-encoded, JSON is nested in JSON.
+
+**What it defends against**
+
+- An agent, misdirected or misaligned, reading outside its intended scope.
+
+- Prompt injection that sends an agent to harvest credentials.
+
+- A subagent that tries to route around a block; the echoed token blocks the parent too.
+
+**What it does not defend against**
+
+- An agent that already knows its target and never probes.
+
+- Reads that never surface a token, because of truncation or a service that does not list secrets.
+
+- An agent that knows decoys are present and deliberately transforms or fragments what it reads.
+
+- Semantic transformation of a token before it reaches a model.
+
+- An attacker who is not using a governed model at all.
+
+**Protecting the tool itself**
+
+- The registry is a list of every tripwire, so it is a high-value target. Hashed mode keeps plaintext off the server, and the placement file, which says where each tripwire is, never reaches a server or a repository.
+
+- The registry manifest is signed; planting and rotation are logged.
+
+- Decoding is bounded per request in bytes and time, and an exceeded budget is an explicit outcome with an alert, not an allow.
+
+- Tool-layer blocks quarantine the session, so deny errors cannot be used to map decoys.
+
+- The hook server verifies a signature on every request and should sit behind an address allowlist.
+
+- Deny messages can omit the token so it is not shown to an end user.
+
+- Supply chain: minimal dependencies, `cargo-deny` and `cargo-audit` in CI, signed releases, SBOM.
+
+## Open source packaging
+
+**Open spec, as well as open code**
+
+The project publishes its formats as a versioned, vendor-neutral specification, separate from the implementation:
+
+- Token manifest schema.
+
+- Verdict protocol: request, allow, deny, and the deny fields.
+
+- OCSF mapping for the alert event.
+
+- A conformance test suite any implementation can run.
+
+If other gateways implement the spec, the project stays the reference even when vendors add native support. Upstream's wire format already rests on an open standard for signing (Standard Webhooks) and a simple allow or deny reply; honeyhook stays compatible with it and documents the additions. Whether Anthropic's inference hooks are themselves a formally open specification has not been confirmed here.
+
+**Licensing**
+
+- Code: Apache-2.0, the same as upstream. It carries a patent grant.
+
+- Spec and docs: a permissive documentation licence such as CC BY 4.0.
+
+- A NOTICE file credits the upstream server the hook server forks.
+
+**Repository layout**
+
+| Path               | Contents                                     |
+|--------------------|----------------------------------------------|
+| `crates/core`      | Generator, registry, matcher, verdict        |
+| `crates/server`    | Hook server                                  |
+| `crates/gateway`   | Tower middleware, Envoy filter               |
+| `crates/mcp-proxy` | MCP proxy                                    |
+| `crates/cli`       | Generate, plant, verify, rotate, coverage    |
+| `bindings/`        | Python and WASM                              |
+| `spec/`            | The open specification and conformance tests |
+| `skill/`           | The agent skill                              |
+
+During v0.1 development the benchmark sits in a bench/ folder in this repo, with no code dependency on the library. It moves to its own repository, honeytoken-evasion-bench, at the v0.1 release, so the public scoreboard URL never has to move.
+
+**Trust signals**
+
+- A written threat model that states what is not caught.
+
+- `SECURITY.md` with a disclosure process.
+
+- Fuzzing on the matcher and decoders.
+
+- `cargo-deny` and `cargo-audit` in CI.
+
+- Signed releases with an SBOM.
+
+- A stated minimum supported Rust version.
+
+**Distribution**
+
+- crates.io for the core and adapters.
+
+- A container image and a Helm chart for the server and proxy.
+
+- A PyPI package with prebuilt wheels in v0.2; WASM bindings later.
+
+**First-run experience**
+
+One `docker compose up` that starts a sandboxed agent, plants a token, and shows the request being blocked, in under five minutes.
+
+**Name**
+
+The project name is honeyhook, chosen to be distinct from `honeytokens` and so avoid confusion with Anthropic's repository. Confirm it is free on crates.io, PyPI and GitHub, and check trademarks, before the first commit.
+
+## Roadmap
+
+| Release | Contents                                                                                                                                                 | Exit criteria                                                                                                                                                                                       |
+|---------|----------------------------------------------------------------------------------------------------------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|
+| v0.1    | Core crate, hook server with dry-run mode, CLI generate and verify, benchmark tiers 0 to 2 in its own repo                                                                                 | Drop-in for upstream; exact-only speed within noise of upstream; published scoreboard with two detectors                                                                                            |
+| v0.2    | Gateway layer, streaming matcher, MCP proxy with session quarantine, Python package on PyPI, OCSF alerts, hot reload, hashed registry, draft open spec (manifest and verdict protocol)                                                 | One end-to-end demo with a non-Claude model; zero false positives on the negative set; Python and Rust score identically on the benchmark                                                           |
+| v0.3    | Coverage CLI, planters, rotation, scanner allowlist, benchmark tiers 3 and 4, open spec 1.0 | Coverage report on a public trace set; conformance suite passes |
+| v0.4    | CI scope tests, compliance evidence pack, evasion challenge | Scope tests run in a sample CI pipeline; first evidence report generated; challenge open with accepted bypasses feeding the corpus |
+
+**Enhancements after v0.3**
+
+- Per-placement attribution: a unique token per location, so a deny names the exact place that was read.
+
+- Outbound scanning: check tool-call arguments and model responses as well as inputs, to catch a token on its way out.
+
+- Session quarantine at the gateway and hook server, extending what the MCP proxy does from v0.2.
+
+- Graded response: block on exact matches; alert-only on deeply decoded matches until their false-positive rate is known.
+
+- Fire drills: a scheduled synthetic read that proves the whole path, from plant to alert, still works.
+
+- Tamper alerts: raise an event when a planted token is removed or changed.
+
+- Placement recommender: turn coverage misses into suggested new placements.
+
+- Agent-harness hooks: adapters for the pre-tool hooks that coding agents expose.
+
+- Hostname and network decoys, once the string-matching layers are stable.
+
+- A dashboard template for the metrics endpoint.
+
+**Planned for v0.4**
+
+These three were moved out of v0.3 to keep that release within one maintainer's reach.
+
+| Item                     | What it is                                                                                                                      | Audience it opens       |
+|--------------------------|---------------------------------------------------------------------------------------------------------------------------------|-------------------------|
+| CI scope tests           | A pytest plugin and GitHub Action that run an agent on its normal tasks with decoys planted, and fail the build if it reads one | Agent developers        |
+| Compliance evidence pack | A generated report of tokens planted, coverage percentage, fire drills passed and denies, mapped to control frameworks          | Auditors and risk teams |
+| Evasion challenge        | A public contest to get a token past the detector; accepted bypasses join the benchmark corpus                                  | The security community  |
+
+**Further ideas, unscheduled**
+
+- Kubernetes operator that injects and rotates decoy keys per namespace.
+
+- Terraform provider for declaring decoys as infrastructure code.
+
+- Data-copy tracing: a unique token per shared copy of a dataset or document.
+
+- Paste protection: the gateway check blocks marked internal documents from being pasted into an AI assistant.
+
+- Red-team oracle mode: a tripped token as the pass or fail signal in prompt-injection tests.
+
+- Agent scope scorecard: how often popular agents wander into decoys on standard tasks, with a right of reply for vendors.
+
+- Annual containment report built from benchmark and coverage findings.
+
+- Coding-agent plugin: one command to plant decoys in a developer workspace and wire the hook.
+
+- Hosted registry and alerting service; paid support and coverage reviews.
+
+## v0.1 implementation plan
+
+This is the current focus. Everything in v0.2 and later waits until v0.1 meets its exit criteria.
+
+**In scope**
+
+- Core crate: token type, generator with the entropy floor, plaintext registry loaded from a manifest, exact matcher, JSON-unescape, base64, hex and percent-decoding passes, decode budget with an explicit budget-exceeded outcome, verdict.
+
+- Hook server: a fork of upstream that uses the core crate, keeps the wire contract, accepts upstream's token configuration, and has a dry-run mode.
+
+- CLI: `generate` and `verify`.
+
+- Benchmark: tiers 0 to 2, carriers, negative set, adapters for honeyhook and upstream, a published scoreboard.
+
+**Deferred to v0.2**
+
+Hashed registry, hot reload, gateway layer, streaming matcher, MCP proxy, Python package, OCSF alerts.
+
+**Milestones, in build order**
+
+| \#  | Milestone          | Done when                                                                                                                       |
+|-----|--------------------|---------------------------------------------------------------------------------------------------------------------------------|
+| 1   | Workspace and CI   | Cargo workspace builds; format, lint, `cargo-deny` and `cargo-audit` run on every push; licence and NOTICE in place             |
+| 2   | Token and registry | Tokens validate against upstream's rules (8 to 256 printable ASCII, same excluded characters); a manifest loads into a registry |
+| 3   | Exact matcher      | All tokens found in one pass over the raw bytes; unit and property tests pass                                                   |
+| 4   | Decoding passes    | JSON-escaped, base64, hex and percent-encoded tokens found; decoding is bounded per request in bytes and time; an exceeded budget returns its own verdict; fuzz target runs clean                           |
+| 5   | Dry-run mode          | A would-be deny is logged with its token id and the request is allowed                                                                                        |
+| 6   | Hook server        | Upstream's own tests pass against the fork; upstream's token configuration loads unchanged; signature check on every request; deny reply is byte-compatible                     |
+| 7   | CLI                | `generate` writes tokens and a manifest; `verify` reports drift                                                                 |
+| 8   | Benchmark          | Corpus generates from a seed; both adapters run; results file and table produced                                                |
+| 9   | Performance        | Upstream's published figure reproduced; exact-only mode within noise of upstream; results recorded                              |
+| 10  | Release            | README with threat model and limits, `SECURITY.md`, five-minute demo, tagged release with signed artefacts                      |
+
+**Exit criteria**
+
+- The hook server is a drop-in replacement for upstream.
+
+- Exact-only speed is within noise of upstream on the same machine.
+
+- The scoreboard is public with at least two detectors.
+
+**Decisions needed before milestone 1**
+
+- Primary audience for v0.1: internal enterprise control, or open-source accelerator. This sets the defaults below.
+
+- Confirmation that honeyhook is free on crates.io, PyPI and GitHub.
+
+**Decisions needed before milestone 2**
+
+- Manifest file format (TOML or JSON) and whether v0.1 manifests are signed.
+
+- Signature scheme and where the verification key lives.
+
+- How the hash key is generated and delivered to servers (needed by v0.2, but it shapes the manifest format).
+
+- Which decoding passes are on by default.
+
+- Fail-open or fail-closed as the default, including for an exceeded decode budget.
+
+## Risks and open questions
+
+**Risks**
+
+| Risk                    | Why it matters                                                                                | Mitigation                                                   |
+|-------------------------|-----------------------------------------------------------------------------------------------|--------------------------------------------------------------|
+| Absorption              | Model vendors and guardrail tools can add this check natively; the matcher has no moat        | Lead with the benchmark (v0.1) and a draft open spec (v0.2); coverage testing follows in v0.3 |
+| False sense of security | Exact and decoded matching miss semantic transforms and unprobed reads                        | State limits in the README; report tier 4 honestly           |
+| Self-inflicted blocks   | A token copied into a ticket, log or alert can block a legitimate session that later reads it | Alerts, logs and CLI output carry token ids, not token text; the deny-reason echo is the one exception and can be turned off; revoke on any leak |
+| Registry compromise     | The registry lists every tripwire                                                             | Hashed mode, signed manifest, placements held in a separate restricted file |
+| Benchmark credibility   | A benchmark its author always wins is ignored                                                 | Publish own misses; accept corrections; seeded regeneration  |
+| Maintenance load        | Four components and a benchmark for one maintainer                                            | Release in four steps; keep v0.1 small                       |
+| Employer policy         | A security tool in the author's own professional field                                        | Clear outside-activity and IP policy before the first commit |
+
+**Open questions**
+
+- Does honeyhook pass the availability checks on crates.io, PyPI and GitHub?
+
+- Primary audience for v0.1: internal enterprise control, or open-source accelerator? To be closed before milestone 1.
+
+- Does upstream's token configuration format map cleanly onto the registry manifest?
+
+- Default registry mode: hashed with fixed-length tokens, or plaintext?
+
+- Which decoding passes are on by default?
+
+- Fail-open or fail-closed as the default per enforcement point?
+
+- Which public trace set does the coverage CLI use for its first report?
+
+## Sources
+
+- [Containing AI agents with honeytokens (Anthropic)](https://www.anthropic.com/research/honeytokens)
+
+- [anthropics/honeytokens](https://github.com/anthropics/honeytokens)
+
+- [canarytrap on docs.rs](https://docs.rs/canarytrap)
+
+- [llm-tripwire](https://github.com/OsamaWehbi/llm-tripwire)
+
+- [agent-canary](https://github.com/petrhromadka/agent-canary)
+
+- [canaryhook](https://github.com/aiagentflow/canaryhook)
+
+- [honeytokens-as-code](https://github.com/Dradradre/honeytokens-as-code)
+
+- [HoneyMCP](https://pypi.org/project/honeymcp/)
+
+- [rag-canary](https://github.com/anushamukka9/rag-canary)
+
+- [HoneyShield](https://github.com/Gaurav7260/HoneyShield)
+
+- [pipelock canary benchmark change](https://github.com/luckyPipewrench/pipelock/pull/1312)
+
+- [open-siren-anthropic](https://github.com/Heman10x-NGU/open-siren-anthropic)
