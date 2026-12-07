@@ -428,7 +428,7 @@ fn verify_refuses_bad_input() {
 
 #[test]
 fn an_unknown_command_gets_the_usage() {
-    for line in [vec![], vec!["plant"], vec!["--help"]] {
+    for line in [vec![], vec!["sprout"], vec!["--help"]] {
         assert!(cli(&line).0.unwrap_err().starts_with("usage:"), "{line:?}");
     }
 }
@@ -675,3 +675,5 @@ fn keygen_does_not_overwrite_and_sign_refuses_bad_input() {
     );
     assert!(!Path::new(&(junk + ".sig")).exists());
 }
+
+mod lifecycle;

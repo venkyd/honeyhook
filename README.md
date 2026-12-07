@@ -216,7 +216,7 @@ honeyhook-server --manifest-key signing.pub hashed.json       # reads hashed.jso
 - The **placement file** says where each token is planted. It is a map of every tripwire: keep it where agents cannot read it, and never give it to a server.
 - Neither command prints a token, so both are safe to run inside an agent session that is itself being screened. Both files are written readable by their owner only.
 - `verify` exits 1 if anything has drifted: a token edited out, a file deleted, a retired token still planted, an active token with no placement.
-- Planting is manual in this version: copy each token from the manifest to its location.
+- `honeyhook plant` writes each token to its location; see [Lifecycle](#lifecycle).
 
 ## Coverage
 
@@ -247,6 +247,59 @@ and each placement's status, ending with "never approached". Coverage is placeme
 - The exit code is 0 whatever the coverage, unless `--min-coverage <percent>` is given.
 
 [demo/coverage](demo/coverage/README.md) has a small trace set and the report made from it. The set is synthetic, written for this project; no report on a public trace set exists yet.
+## Lifecycle
+
+The CLI also plants tokens and ends their lives, so nobody has to copy a token by hand.
+
+```sh
+honeyhook plant  --manifest manifest.json --placements placements.json   # write each token to its location
+honeyhook verify --manifest manifest.json --placements placements.json
+honeyhook status --manifest manifest.json --expiring-days 30             # exits 1 if a token has expired or soon will
+honeyhook rotate --manifest manifest.json --placements placements.json --reason leak decoy-001
+honeyhook retire --manifest manifest.json --placements placements.json decoy-002
+honeyhook revoke --manifest manifest.json --placements placements.json decoy-003
+```
+
+- **plant** writes each token of the placement file to its location, and does nothing where the token already is. A placement's `surface` picks the planter:
+
+  | `surface` | `location` | What is written |
+  |---|---|---|
+  | `file` | a path, relative to the placement file | a line `KEY=<token>` (`"format": "value"`, the default), `<token>=VALUE` (`"key-name"`, so the token shows where only names are listed) or the token alone (`"raw"`). Other lines are left as they are; a new file is readable by its owner only. With `--root <dir>` nothing outside that directory is written, through a symlink or otherwise. |
+  | `kubernetes` | `<namespace>/<secret name>` | a key of the Secret, through `kubectl` (`--kubectl <path>` or `HONEYHOOK_KUBECTL`), which gets the token on its standard input. A Secret the planter makes is labelled `honeyhook/decoy=true`; one it adds a key to, `honeyhook/decoy=partial`. A key that already holds something else is never overwritten. |
+  | `command` | anything | the entry's `"command": [program, argument...]` is run with the token on its standard input and `HONEYHOOK_ID`, `HONEYHOOK_LOCATION`, `HONEYHOOK_SURFACE` and `HONEYHOOK_ACTION` in its environment. This is the planter for cloud secret managers, databases and wikis. Optional `"check"` and `"remove"` commands let `verify` and `retire` work. No shell is involved, and the placement file is therefore a file of programs to run: keep it as restricted as it already has to be. |
+
+  A placement entry is `{"id", "surface", "location"}` plus, where wanted, `"key"`, `"format"`, `"value"`, `"command"`, `"check"` and `"remove"`.
+- **rotate** plants a new token (id `<old id>-r2`, then `-r3`) where the old one was. The old token becomes retired and still matches; with `--revoke` it leaves the manifest. Rotate because of a leak, not by the calendar: decoys guard nothing, so age alone is no reason.
+- **retire** takes the token out of its location and marks it retired. It stays in the manifest and still matches, because copies persist in history, backups and caches. A token the planter cannot take out (it is not on a line the planter wrote, or a `command` placement has no `remove`) keeps its placement, and `verify` goes on reporting it.
+- **revoke** removes the token from the manifest at once, so sessions that meet a leaked copy are no longer blocked once servers load the new manifest.
+- **status** lists tokens by state and warns about those that expire within `--expiring-days` (default 30) or already have. Expiry is a record: an expired token is still matched until you revoke it.
+- **A signed manifest** is never left with a stale signature: `rotate`, `retire` and `revoke` refuse to run when `<manifest>.sig` exists, unless `--key <secret key file>` is given to sign again. **A hashed manifest** holds no token text, so these commands need the plaintext manifest; run `honeyhook hash` and `sign` again afterwards.
+- **Audit log**: every plant, rotate, retire and revoke adds a JSON line to `<placement file>.log` with the time, ids, surface, location, reason (`--reason leak|schedule|other`) and result. Never token text.
+- None of these commands prints a token. What `kubectl` or a placement's command prints is not passed on.
+
+### Scanner allowlists
+
+Decoys look like secrets, so secret scanners report them. `honeyhook allowlist` writes what each scanner needs to pass over them:
+
+```sh
+honeyhook allowlist --format gitleaks --placements placements.json --root . --out "$RUNNER_TEMP/gitleaks.toml"
+gitleaks dir . --config "$RUNNER_TEMP/gitleaks.toml"
+```
+
+| `--format` | Output | Used as |
+|---|---|---|
+| `gitleaks` | a config that extends the default rules and allows the decoys' paths | `gitleaks --config <file>` |
+| `trufflehog` | one path regex a line | `trufflehog ... --exclude-paths <file>` |
+| `detect-secrets` | a baseline with each decoy's file, line and unkeyed SHA-1 (needs `--manifest`; `--baseline <yours>` adds to an existing baseline) | `detect-secrets-hook --baseline <file>` |
+| `github` | `paths-ignore` YAML | `.github/secret_scanning.yml` |
+
+**An allowlist names the decoys. Generate it in the CI job at scan time, from the restricted placement file, and never commit it.** The command warns of this on standard error and writes `--out` readable by its owner only. GitHub secret scanning is the exception that cannot be made safe: it reads `paths-ignore` only from a committed file, which shows every reader of the repository where the decoys are.
+
+Allowlists go by path, so a real secret in a file that also holds a decoy is passed over too: where a scanner runs, give decoys files of their own. Only the detect-secrets form holds anything derived from a token (its unkeyed SHA-1, which that tool requires); none holds token text.
+
+### Agent skill
+
+[skills/honeyhook/SKILL.md](skills/honeyhook/SKILL.md) tells a coding agent how to run these commands for you. It holds no logic of its own, and it tells the agent never to read a planted location or the manifest: an agent that sees token text gets its own session blocked.
 
 ## Open spec (draft)
 

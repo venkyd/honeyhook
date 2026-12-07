@@ -1,8 +1,10 @@
 // Copyright 2026 The honeyhook authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The honeyhook command-line tool: `generate` makes tokens, `verify` checks
-//! they are still where they were planted.
+//! The honeyhook command-line tool: `generate` makes tokens, `plant` writes
+//! them to their locations, `verify` checks they are still there, and `rotate`,
+//! `retire` and `revoke` end a token's life. `status` lists tokens and warns
+//! ahead of expiry; `allowlist` tells a secret scanner where the decoys are.
 //!
 //! Two files are involved. The registry manifest holds the tokens and is what
 //! an enforcement point loads. The placement file says where each token was
@@ -32,6 +34,12 @@ const USAGE: &str = "usage:
   honeyhook keygen   --secret-key <file> --public-key <file>
   honeyhook sign     --manifest <file> --secret-key <file>
   honeyhook coverage --placements <file> --trace <file-or-dir>... [options]
+  honeyhook plant    --manifest <file> --placements <file> [<id>...]
+  honeyhook rotate   --manifest <file> --placements <file> <id>...
+  honeyhook retire   --manifest <file> --placements <file> <id>...
+  honeyhook revoke   --manifest <file> --placements <file> <id>...
+  honeyhook status   --manifest <file> [--expiring-days <n>]
+  honeyhook allowlist --format <name> --placements <file> [--out <file>]
 
 generate: make new tokens and add them to the manifest (created if absent).
   --manifest <file>       the registry manifest to create or add to
@@ -46,8 +54,12 @@ generate: make new tokens and add them to the manifest (created if absent).
   --length <n>            random characters per token, 16 or more (default 32)
   --expires <YYYY-MM-DD>  expiry date to record
 
-verify: check that each placed token is still in its file.
+verify: check that each placed token is still at its location.
   Exits 0 when everything matches, 1 when something has drifted.
+  --kubectl <path>        the kubectl to read `kubernetes` placements with
+                          (default: $HONEYHOOK_KUBECTL, then kubectl)
+  A `command` placement is checked by its `check` command, and reported as
+  not verified when it has none.
 
 hash: write a hashed copy of a manifest, for servers. It holds each token's
   length and keyed hash in place of the token, so a server loaded from it can
@@ -75,11 +87,11 @@ coverage: replay recorded agent runs (docs/spec/trace-format.md) against the
   --min-coverage <pct>    exit 1 when coverage is below this percentage
   Exits 0 whatever the coverage unless --min-coverage is given.
 
-No command ever prints a token or a secret key. generate writes them to the manifest only;
-plant each one at its location yourself, then run verify.";
+No command ever prints a token or a secret key. generate writes them to the
+manifest only; plant writes each one to its location; then run verify.";
 
 const DEFAULT_LENGTH: usize = 32;
-/// The one placement surface verified in this version.
+/// The placement surface `generate` records and `verify` reads itself.
 const SURFACE_FILE: &str = "file";
 
 fn main() -> ExitCode {
@@ -106,8 +118,19 @@ fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
         Some("keygen") => keygen_command(Options::parse(args)?, out).map(|()| 0),
         Some("sign") => sign_command(Options::parse(args)?, out).map(|()| 0),
         Some("coverage") => coverage::command(args.collect(), out),
-        _ => Err(USAGE.to_string()),
+        Some("plant") => plant::plant_command(args, out),
+        Some("rotate") => rotate::rotate_command(args, out),
+        Some("retire") => rotate::retire_command(args, out),
+        Some("revoke") => rotate::revoke_command(args, out),
+        Some("status") => status::status_command(args, out),
+        Some("allowlist") => allowlist::allowlist_command(args, out),
+        _ => Err(usage()),
     }
+}
+
+/// The usage of every command.
+fn usage() -> String {
+    format!("{USAGE}\n\n{}", lifecycle::USAGE)
 }
 
 /// The options of either command.
@@ -125,6 +148,7 @@ struct Options {
     out: Option<PathBuf>,
     secret_key: Option<PathBuf>,
     public_key: Option<PathBuf>,
+    kubectl: Option<PathBuf>,
 }
 
 impl Options {
@@ -158,7 +182,8 @@ impl Options {
                 "--out" => options.out = Some(value()?.into()),
                 "--secret-key" => options.secret_key = Some(value()?.into()),
                 "--public-key" => options.public_key = Some(value()?.into()),
-                _ => return Err(USAGE.to_string()),
+                "--kubectl" => options.kubectl = Some(value()?.into()),
+                _ => return Err(usage()),
             }
         }
         Ok(options)
@@ -318,12 +343,30 @@ fn generate_command(options: Options, out: &mut String) -> Result<(), String> {
 
 // verify
 
-/// One line of the placement file.
+/// One line of the placement file. Only `id`, `surface` and `location` are
+/// required; the rest tell a planter how to write the token (see the `plant`
+/// module).
+#[derive(Default)]
 struct Placement {
     id: String,
     surface: String,
     location: String,
+    /// The name the token is stored under: a variable in a file, a key in a Secret.
+    key: Option<String>,
+    /// How the token is written: `value`, `key-name` or `raw`.
+    format: Option<String>,
+    /// What is stored against the token when the token is the key name.
+    value: Option<String>,
+    /// The `command` surface: the program that writes, and those that check and remove.
+    command: Vec<String>,
+    check: Vec<String>,
+    remove: Vec<String>,
 }
+
+/// The fields of a placement entry.
+const PLACEMENT_FIELDS: [&str; 9] = [
+    "id", "surface", "location", "key", "format", "value", "command", "check", "remove",
+];
 
 /// Reads a version 1 placement file. Like the manifest reader, it refuses
 /// unknown fields and never echoes input.
@@ -352,10 +395,11 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
             .ok_or(format!("{at}: must be a JSON object"))?;
         if object
             .keys()
-            .any(|key| !["id", "surface", "location"].contains(&key.as_str()))
+            .any(|key| !PLACEMENT_FIELDS.contains(&key.as_str()))
         {
             return Err(format!(
-                "{at}: has an unknown field; the fields are: id, surface, location"
+                "{at}: has an unknown field; the fields are: {}",
+                PLACEMENT_FIELDS.join(", ")
             ));
         }
         let field = |name: &str| {
@@ -368,10 +412,36 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
                     "{at}: `{name}` is required and must be a non-empty string"
                 ))
         };
+        let optional = |name: &str| match object.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("{at}: `{name}` must be a string")),
+        };
+        // A command is a list of arguments, never a line for a shell to split.
+        let words = |name: &str| match object.get(name) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+                .filter(|words| words.first().is_some_and(|program| !program.is_empty()))
+                .ok_or(format!(
+                    "{at}: `{name}` must be a list of strings: the program, then its arguments"
+                )),
+            Some(_) => Err(format!(
+                "{at}: `{name}` must be a list of strings: the program, then its arguments"
+            )),
+        };
         placements.push(Placement {
             id: field("id")?,
             surface: field("surface")?,
             location: field("location")?,
+            key: optional("key")?,
+            format: optional("format")?,
+            value: optional("value")?,
+            command: words("command")?,
+            check: words("check")?,
+            remove: words("remove")?,
         });
     }
     Ok(placements)
@@ -395,6 +465,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
     let placements = parse_placements(&read(&placements_path)?)
         .map_err(|e| format!("{}: {e}", placements_path.display()))?;
     let base = placements_path.parent().unwrap_or(Path::new("."));
+    let site = plant::Site::new(base, None, options.kubectl.as_deref())?;
 
     let (mut ok, mut drifted, mut skipped) = (0, 0, 0);
     let mut placed: HashSet<&str> = HashSet::new();
@@ -420,13 +491,14 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
         };
         placed.insert(entry.id());
         if placement.surface != SURFACE_FILE {
-            skipped += 1;
-            line(
-                "SKIPPED",
-                id,
-                location,
-                "only the `file` surface is checked in this version",
-            );
+            // Secret stores and user-supplied commands are read by their planters.
+            let (status, note) = plant::verify_elsewhere(&site, placement, entry);
+            match status {
+                "ok" => ok += 1,
+                "SKIPPED" => skipped += 1,
+                _ => drifted += 1,
+            }
+            line(status, id, location, &note);
             continue;
         }
         let present = match std::fs::read(base.join(location)) {
@@ -635,6 +707,12 @@ fn civil_date(days: i64) -> String {
     let year = year_of_era + era * 400 + i64::from(month <= 2);
     format!("{year:04}-{month:02}-{day:02}")
 }
+
+mod allowlist;
+mod lifecycle;
+mod plant;
+mod rotate;
+mod status;
 
 #[cfg(test)]
 mod tests;
