@@ -808,6 +808,14 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 10 (release)**
+
+- Version 0.2.0 across the workspace and the Python crate. `CHANGELOG.md` lists what was added, the one breaking API change, and the known limits.
+
+- Release archives now hold four binaries: `honeyhook-server`, `honeyhook`, `honeyhook-envoy-filter`, `honeyhook-mcp-proxy`.
+
+- Tagged `v0.2.0-rc.1` as a prerelease in the private repository. As with v0.1, the final tag, crates.io, PyPI and signed archives wait for the repositories to be made public, which is the owner's decision.
+
 **Working defaults taken, milestone 9 (draft open spec)**
 
 - Two documents in `docs/spec`: the manifest format (plaintext, hashed, signature file, keys) and the verdict protocol (verdicts, replies on each transport, reserved reference ids, MCP error codes, the OCSF alert). Marked draft 1, not stable.

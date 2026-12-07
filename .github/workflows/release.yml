@@ -1,6 +1,6 @@
 name: Release
 
-# Runs when a version tag is pushed. Builds the two binaries, writes
+# Runs when a version tag is pushed. Builds the four binaries, writes
 # checksums, and creates a GitHub release. Nothing is published to crates.io.
 
 on:
@@ -33,12 +33,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p honeyhook-server -p honeyhook-cli
+      - run: cargo build --release --locked -p honeyhook-server -p honeyhook-cli -p honeyhook-envoy-filter -p honeyhook-mcp-proxy
       - name: Package
         run: |
           name="honeyhook-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          cp target/release/honeyhook-server target/release/honeyhook LICENSE NOTICE README.md SECURITY.md "$name/"
+          cp target/release/honeyhook-server target/release/honeyhook target/release/honeyhook-envoy-filter target/release/honeyhook-mcp-proxy LICENSE NOTICE README.md SECURITY.md "$name/"
           tar -czf "$name.tar.gz" "$name"
       # Signed build provenance: proves the archive was built by this workflow
       # from this commit. Check it with `gh attestation verify`. GitHub offers

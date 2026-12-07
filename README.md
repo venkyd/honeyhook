@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** v0.1 release candidate. Pre-1.0: the library API, the manifest format and the command line may still change.
+**Status:** v0.2 release candidate. Pre-1.0: the library API, the manifest format and the command line may still change.
 
 It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens), the reference hook server for Claude Inference hooks. Run with no extra options it behaves exactly as upstream does. What it adds:
 
@@ -11,6 +11,12 @@ It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens)
 - **Tools** to generate tokens and to check they are still planted.
 - **A library**, `honeyhook-core`, so the matcher can run inside other software.
 - **A public benchmark** that scores any detector, and publishes what honeyhook misses.
+- **More places to enforce** (v0.2): a Tower middleware and an Envoy filter for model gateways, and a proxy for MCP servers that quarantines a session on a hit.
+- **A Python package** (v0.2) built from the same core.
+- **Signed and hashed manifests** (v0.2), so a server can check where its tokens came from and need not hold them.
+- **Alerts** (v0.2) in OCSF, and token reload without a restart.
+
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
 Try it in one command: [demo/](demo/README.md). The design and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
 

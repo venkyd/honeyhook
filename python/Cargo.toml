@@ -11,7 +11,7 @@ name = "honeyhook-python"
 description = "Python bindings for honeyhook: the Rust core compiled into an extension module."
 # Keep in step with [workspace.package] in ../Cargo.toml. The wheel takes its
 # version from here.
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
