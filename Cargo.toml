@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/server", "crates/cli"]
+members = ["crates/core", "crates/alert", "crates/server", "crates/cli"]
 # The fuzz targets need a nightly toolchain and are their own workspace.
 exclude = ["fuzz"]
 
@@ -16,6 +16,7 @@ publish = false
 
 [workspace.dependencies]
 honeyhook-core = { path = "crates/core" }
+honeyhook-alert = { path = "crates/alert" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

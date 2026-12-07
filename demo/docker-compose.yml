@@ -35,6 +35,7 @@ services:
       - --manifest
       - --passes=all
       - --on-budget-exceeded=deny
+      - --alerts=stdout
       - /state/manifest.json
       - 0.0.0.0:8000
 

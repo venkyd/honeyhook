@@ -1,0 +1,18 @@
+[package]
+name = "honeyhook-alert"
+description = "Writes honeyhook alerts to stdout, a file or a webhook, off the request path."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+# For signing webhook deliveries; the same crates the hook server already uses.
+base64 = "0.22"
+hmac = "0.12"
+sha2 = "0.10"
+
+[lints]
+workspace = true

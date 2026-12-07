@@ -523,3 +523,133 @@ fn the_reload_option_parses() {
     assert!(args("--reload-secs 0 tokens.txt").is_err());
     assert!(args("--reload-secs soon tokens.txt").is_err());
 }
+
+// Alerts.
+
+/// Gives `screener` an alert file, runs `requests` against it, and returns the
+/// alerts written, parsed.
+fn alerts_for(
+    name: &str,
+    mut screener: Screener,
+    requests: &[(&[u8], &str)],
+) -> Vec<serde_json::Value> {
+    let file = TempFile::new(name, "");
+    let target = Target::File(file.0.clone());
+    screener.alerts = Some(Alerts::start(vec![target], |_| {}).unwrap());
+    for (body, id) in requests {
+        screener.decide_for(body, id);
+    }
+    // Closing writes everything queued.
+    screener.alerts.take().unwrap().close();
+    let written = std::fs::read_to_string(&file.0).unwrap();
+    assert!(!written.contains(TOKEN), "an alert never holds token text");
+    written
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn a_deny_raises_one_alert_and_an_allow_raises_none() {
+    let clean = frame("nothing here");
+    let found = frame(TOKEN);
+    let events = alerts_for(
+        "deny",
+        screener(),
+        &[(&clean, "req_clean"), (&found, "req_found")],
+    );
+    assert_eq!(events.len(), 1);
+    let event = &events[0];
+    assert_eq!(event["class_uid"], 2004);
+    assert_eq!(event["disposition"], "Blocked");
+    assert_eq!(event["metadata"]["correlation_uid"], "req_found");
+    assert_eq!(event["unmapped"]["token_id"], "canary-1");
+    assert_eq!(event["unmapped"]["pass"], "exact");
+    assert_eq!(event["unmapped"]["enforcement_point"], "hook-server");
+}
+
+#[test]
+fn each_alert_has_its_own_id() {
+    let found = frame(TOKEN);
+    let events = alerts_for("ids", screener(), &[(&found, "a"), (&found, "b")]);
+    assert_eq!(events.len(), 2);
+    assert_ne!(events[0]["metadata"]["uid"], events[1]["metadata"]["uid"]);
+}
+
+#[test]
+fn dry_run_raises_an_alert_marked_as_logged_only() {
+    let mut dry = screener();
+    dry.dry_run = true;
+    let found = frame(TOKEN);
+    let events = alerts_for("dry", dry, &[(&found, "req_1")]);
+    assert_eq!(events[0]["action"], "Allowed");
+    assert_eq!(events[0]["disposition"], "Logged");
+    assert_eq!(events[0]["unmapped"]["dry_run"], true);
+}
+
+#[test]
+fn an_exceeded_budget_raises_an_alert_whichever_way_it_is_answered() {
+    let padded = frame(&B64.encode("padding ".repeat(200)));
+    for (policy, disposition) in [
+        (BudgetPolicy::Deny, "Blocked"),
+        (BudgetPolicy::Allow, "Allowed"),
+    ] {
+        let mut tight = decoding(64);
+        tight.on_budget = policy;
+        let events = alerts_for("budget", tight, &[(&padded, "req_1")]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["severity"], "Medium");
+        assert_eq!(events[0]["disposition"], disposition);
+        assert!(events[0]["unmapped"].get("token_id").is_none());
+    }
+}
+
+#[test]
+fn an_encoded_token_is_named_with_the_pass_that_found_it() {
+    let encoded = frame(&B64.encode(format!("KEY={TOKEN}")));
+    let events = alerts_for("pass", decoding(usize::MAX), &[(&encoded, "req_1")]);
+    assert_eq!(events[0]["unmapped"]["pass"], "base64");
+}
+
+#[test]
+fn a_served_request_puts_its_webhook_id_in_the_alert() {
+    let file = TempFile::new("served", "");
+    let mut screener = screener();
+    let target = Target::File(file.0.clone());
+    screener.alerts = Some(Alerts::start(vec![target], |_| {}).unwrap());
+    let port = start(screener);
+    assert_ne!(post(port, &frame(TOKEN)).1, ALLOW);
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let written = loop {
+        let written = std::fs::read_to_string(&file.0).unwrap();
+        if written.ends_with('\n') {
+            break written;
+        }
+        assert!(Instant::now() < deadline, "no alert was written");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    let event: serde_json::Value = serde_json::from_str(written.trim()).unwrap();
+    assert_eq!(event["metadata"]["correlation_uid"], "req_1");
+}
+
+#[test]
+fn the_alerts_option_parses() {
+    assert!(args("tokens.txt").unwrap().alerts.is_empty());
+    let config = args("--alerts stdout --alerts file:/tmp/a.jsonl tokens.txt").unwrap();
+    assert_eq!(
+        config.alerts,
+        vec![
+            Target::Stdout,
+            Target::File(std::path::PathBuf::from("/tmp/a.jsonl"))
+        ]
+    );
+    assert!(matches!(
+        args("--alerts http://127.0.0.1:9000/a tokens.txt")
+            .unwrap()
+            .alerts[..],
+        [Target::Webhook(_)]
+    ));
+    assert!(args("--alerts https://example.com/a tokens.txt").is_err());
+    assert!(args("--alerts syslog tokens.txt").is_err());
+}

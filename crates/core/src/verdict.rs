@@ -52,6 +52,20 @@ pub enum Pass {
     Hex,
 }
 
+impl Pass {
+    /// A short lower-case name for logs and alerts: `exact`, `json`,
+    /// `percent`, `base64` or `hex`.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Exact => "exact",
+            Self::Json => "json",
+            Self::Percent => "percent",
+            Self::Base64 => "base64",
+            Self::Hex => "hex",
+        }
+    }
+}
+
 /// A token found in a body. Borrows from the matcher that found it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hit<'m> {

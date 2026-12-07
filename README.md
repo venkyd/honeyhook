@@ -75,6 +75,7 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | Path            | Contents                                         |
 |-----------------|--------------------------------------------------|
 | `crates/core`   | Generator, registry, matcher, verdict            |
+| `crates/alert`  | Alert delivery: stdout, file, webhook            |
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify         |
 | `bench`         | Evasion benchmark and speed measurements         |
@@ -99,9 +100,12 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 | `--on-budget-exceeded allow\|deny` | What to answer when decoding hits a limit before it finishes. Required with `--passes`; there is no default. |
 | `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The decoding limits (defaults 256, 5000 and 2). |
 | `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
+| `--alerts <target>` | Write an alert, one line of OCSF JSON, for every request that is denied, would be denied in dry-run, or is not fully screened. The target is `stdout`, `file:<path>` or `http://host:port/path`; repeat for more. |
 | `--reload-secs <n>` | Look at the tokens file every n seconds and load it when it has changed, without a restart. |
 
 With `--reload-secs`, a change is loaded once two checks in a row have seen the same contents, so allow up to twice the interval. A file that does not load (a bad token, an empty or missing file) leaves the tokens already in force, and the log says so once. Replace the file by renaming a new one over it. Requests being screened during a reload finish on the token set they started with. Only the tokens file is reloaded: the signing secret and the options still need a restart.
+
+Alerts are [OCSF](https://schema.ocsf.io) Detection Finding events (class 2004, schema 1.3.0), so a SIEM that reads OCSF needs no custom parser. Each names the token by its id, the pass that found it, the request's `webhook-id` and what was done; it never holds the token. Alerts are written on their own thread and never delay a verdict: if 1,024 are waiting, further ones are dropped and the log says so. An `http://` target gets one POST per alert, tried twice, and signed the Standard Webhooks way if `HONEYHOOK_ALERT_SECRET` is set. There is no TLS client, so `https://` targets are refused: send to a collector on the same host, or write a file and ship that. To see a sample event: `cargo run -p honeyhook-core --example alert`.
 
 A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
 

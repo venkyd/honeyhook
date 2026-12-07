@@ -251,7 +251,7 @@ match matcher.scan(body) {
 
 - One event per deny, in OCSF, with tenant, token id, placement, matching pass, enforcement point and a request reference.
 
-- Outputs: stdout JSON, file, webhook. No message-bus dependency in v1.
+- Outputs: stdout JSON, file, webhook. No message-bus dependency in v1. As built in v0.2: see the v0.2 implementation plan, milestone 3, for the event shape and the webhook's limits.
 
 ## Python support
 
@@ -807,6 +807,22 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 - Zero false positives on the benchmark's negative set.
 
 - Python and Rust score identically on the benchmark.
+
+**Working defaults taken, milestone 3**
+
+- Event format: OCSF Detection Finding (class 2004), schema version 1.3.0, with the security control profile for the action and disposition. A deny is "Denied / Blocked", a dry-run hit is "Allowed / Logged", an exceeded budget follows the fail-open or fail-closed answer. Sample events pass the public OCSF validator for 1.3.0 with no errors or warnings.
+
+- honeyhook's own fields (token id, tenant, pass, enforcement point, dry-run) go under `unmapped`, which is where OCSF puts what it has no attribute for. The request's own id goes in `metadata.correlation_uid`.
+
+- Placement is not in the event. The enforcement point never holds the placement file, by design; a consumer joins on the token id.
+
+- The event is built in the core crate, which has no file or network code. Delivery is a separate crate, `honeyhook-alert`, shared by every enforcement point.
+
+- Alerts never delay a verdict. They are written by one thread from a queue of 1,024; when the queue is full, new alerts are dropped and the drop is logged.
+
+- Webhook targets are plain `http://` only, tried twice, optionally signed the Standard Webhooks way. A TLS client would be the largest dependency in the project, so `https://` is refused with a message that says what to do instead. This is a known limit.
+
+- Alerts are off unless `--alerts` is given.
 
 **Working defaults taken, milestone 2**
 

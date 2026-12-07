@@ -16,5 +16,5 @@ $compose logs --no-log-prefix plant 2>/dev/null
 # --no-deps: `plant` must not run again, or the hook would hold a stale token.
 $compose run --rm --no-deps agent 2>/dev/null
 echo
-echo "The hook's log (it never holds the token):"
+echo "The hook's log and its alerts, one OCSF event per deny (neither holds the token):"
 $compose logs --no-log-prefix hook 2>/dev/null

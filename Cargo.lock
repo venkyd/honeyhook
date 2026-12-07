@@ -239,6 +239,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "honeyhook-alert"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "hmac",
+ "sha2",
+]
+
+[[package]]
 name = "honeyhook-cli"
 version = "0.1.0"
 dependencies = [
@@ -264,8 +273,10 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "hmac",
+ "honeyhook-alert",
  "honeyhook-core",
  "httparse",
+ "serde_json",
  "sha2",
 ]
 

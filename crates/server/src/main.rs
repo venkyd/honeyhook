@@ -6,8 +6,9 @@
 // commit 0d5f487 (version 0.2.0). Changes from upstream: token validation and
 // the search moved into the honeyhook-core crate; added JSON manifest input,
 // optional decoding passes with a decode budget, a fail-open or fail-closed
-// choice for an exceeded budget, dry-run mode, and reloading the tokens file
-// without a restart. The HTTP handling and the signature check are upstream's.
+// choice for an exceeded budget, dry-run mode, reloading the tokens file
+// without a restart, and alerts. The HTTP handling and the signature check
+// are upstream's. The HTTP handling and the signature check are upstream's.
 
 //! A Claude Inference hooks endpoint that denies any request whose body
 //! contains a planted honeytoken, and allows everything else.
@@ -22,6 +23,8 @@ use std::net::TcpListener;
 use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::RwLock;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 use std::time::SystemTime;
@@ -31,6 +34,8 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use hmac::Hmac;
 use hmac::Mac;
+use honeyhook_alert::Alerts;
+use honeyhook_alert::Target;
 use honeyhook_core::Limits;
 use honeyhook_core::ManifestError;
 use honeyhook_core::Matcher;
@@ -38,6 +43,9 @@ use honeyhook_core::Pass;
 use honeyhook_core::Passes;
 use honeyhook_core::Registry;
 use honeyhook_core::Verdict;
+use honeyhook_core::alert::Alert;
+use honeyhook_core::alert::Finding;
+use honeyhook_core::alert::Outcome;
 use sha2::Digest;
 use sha2::Sha256;
 
@@ -81,6 +89,11 @@ options:
   --decode-limit-mib <n>     most bytes the decoding passes may produce per request (default 256)
   --decode-time-ms <n>       most time the decoding passes may take per request (default 5000)
   --decode-depth <n>         layers of base64 or hex decoded (default 2)
+  --alerts <target>          write an alert (one line of OCSF JSON) for every request that is
+                             denied, would be denied in dry-run, or is not fully screened.
+                             The target is stdout, file:<path>, or http://host:port/path;
+                             repeat the option for more than one. Set HONEYHOOK_ALERT_SECRET
+                             to a whsec_... secret to sign what is sent to an http target.
   --reload-secs <n>          look at the tokens file every n seconds and load it when it has
                              changed, without a restart. A file that does not load leaves the
                              tokens already in force. Replace the file by renaming a new one
@@ -108,6 +121,8 @@ struct Config {
     limits: Limits,
     /// How often to look for a changed tokens file; `None` means never.
     reload: Option<Duration>,
+    /// Where alerts are written; empty means nowhere.
+    alerts: Vec<Target>,
 }
 
 impl Config {
@@ -127,6 +142,7 @@ impl Config {
                 ..Limits::default()
             },
             reload: None,
+            alerts: Vec::new(),
         };
         let mut positional = Vec::new();
         let mut args = args.into_iter();
@@ -168,6 +184,7 @@ impl Config {
                 "--decode-time-ms" => {
                     config.limits.max_time = Some(Duration::from_millis(number(value()?)?));
                 }
+                "--alerts" => config.alerts.push(Target::parse(&value()?)?),
                 "--reload-secs" => {
                     let secs = number(value()?)?;
                     if secs == 0 {
@@ -218,17 +235,6 @@ fn parse_passes(list: &str) -> Result<Passes, String> {
     Ok(passes)
 }
 
-fn pass_name(pass: Pass) -> &'static str {
-    match pass {
-        Pass::Exact => "exact",
-        Pass::Json => "json",
-        Pass::Percent => "percent",
-        Pass::Base64 => "base64",
-        Pass::Hex => "hex",
-        _ => "other",
-    }
-}
-
 /// What every request is checked against: the signing keys, then the tokens.
 struct Screener {
     /// The compiled token set. A reload swaps in a new one; a request that is
@@ -242,6 +248,10 @@ struct Screener {
     dry_run: bool,
     /// What to answer when the decoding passes could not finish.
     on_budget: BudgetPolicy,
+    /// Where alerts go, if anywhere.
+    alerts: Option<Alerts>,
+    /// How many alerts have been raised, for their ids.
+    alert_count: AtomicU64,
 }
 
 impl Screener {
@@ -278,6 +288,8 @@ impl Screener {
             echo: true,
             dry_run: false,
             on_budget: BudgetPolicy::Deny,
+            alerts: None,
+            alert_count: AtomicU64::new(0),
         })
     }
 
@@ -313,15 +325,25 @@ impl Screener {
 
     /// Screens a verified body. Returns the reply to send and a line for the
     /// log, which says what was found and never holds a token value.
+    #[cfg(test)]
     fn decide(&self, body: &[u8]) -> (String, String) {
+        self.decide_for(body, "")
+    }
+
+    /// As `decide`, for the request whose `webhook-id` is `request_id`, which
+    /// goes into any alert raised.
+    fn decide_for(&self, body: &[u8], request_id: &str) -> (String, String) {
         let matcher = self.matcher();
-        let (reply, what) = match matcher.scan(body) {
-            Verdict::Allow => return (ALLOW.into(), ALLOW.into()),
+        let verdict = matcher.scan(body);
+        let Some(finding) = Finding::from_verdict(&verdict) else {
+            return (ALLOW.into(), ALLOW.into());
+        };
+        let (reply, what) = match verdict {
             Verdict::Deny(hit) => {
                 let quiet = deny_reply(hit.token_id(), None);
                 let what = match hit.pass() {
                     Pass::Exact => quiet,
-                    pass => format!("{quiet} pass={}", pass_name(pass)),
+                    pass => format!("{quiet} pass={}", pass.name()),
                 };
                 // The token is echoed as it was planted, whatever encoding it
                 // was found in, so that the parent agent's next request holds
@@ -337,15 +359,41 @@ impl Screener {
                     format!("{DENY_UNSCREENED} decode budget exceeded"),
                 ),
                 BudgetPolicy::Allow => {
+                    self.alert(finding, Outcome::Allowed, request_id);
                     let what = format!("{ALLOW} decode budget exceeded, not fully screened");
                     return (ALLOW.into(), what);
                 }
             },
         };
         if self.dry_run {
+            self.alert(finding, Outcome::DryRun, request_id);
             (ALLOW.into(), format!("dry-run, would have answered {what}"))
         } else {
+            self.alert(finding, Outcome::Denied, request_id);
             (reply, what)
+        }
+    }
+
+    /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
+    /// queued is dropped, and the log says so.
+    fn alert(&self, finding: Finding<'_>, outcome: Outcome, request_id: &str) {
+        let Some(alerts) = &self.alerts else {
+            return;
+        };
+        let time_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let count = self.alert_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let alert = Alert {
+            time_ms,
+            uid: &format!("hook-server-{time_ms}-{count}"),
+            enforcement_point: "hook-server",
+            request_reference: (!request_id.is_empty()).then_some(request_id),
+            finding,
+            outcome,
+        };
+        if !alerts.send(alert.to_ocsf()) {
+            log_line("alert dropped: the alert queue is full or the alert writer has stopped");
         }
     }
 
@@ -530,6 +578,23 @@ fn main() {
     screener.dry_run = config.dry_run;
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
     screener.on_budget = config.on_budget.unwrap_or(BudgetPolicy::Deny);
+    if !config.alerts.is_empty() {
+        let secret = env("ALERT_SECRET").ok();
+        let targets = config
+            .alerts
+            .iter()
+            .cloned()
+            .map(|target| match (target, &secret) {
+                (Target::Webhook(webhook), Some(secret)) => {
+                    webhook.signed_with(secret).map(Target::Webhook)
+                }
+                (target, _) => Ok(target),
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|e| fail(&format!("HONEYHOOK_ALERT_SECRET: {e}")));
+        let alerts = Alerts::start(targets, log_line).unwrap_or_else(|e| fail(&e));
+        screener.alerts = Some(alerts);
+    }
     let listener = TcpListener::bind(addr).unwrap_or_else(|e| fail(&format!("{addr}: {e}")));
     let n = screener.matcher().token_count();
     let plural = if n == 1 { "" } else { "s" };
@@ -552,6 +617,14 @@ fn main() {
         eprintln!(
             "honeyhook-server: DRY RUN: every request is allowed; would-be denies are logged"
         );
+    }
+    for target in &config.alerts {
+        let shown = match target {
+            Target::Stdout => "stdout".to_string(),
+            Target::File(path) => path.display().to_string(),
+            Target::Webhook(webhook) => webhook.address(),
+        };
+        eprintln!("honeyhook-server: alerts are written to {shown}");
     }
     if let Some(every) = config.reload {
         eprintln!(
@@ -723,7 +796,7 @@ fn answer(
             "signature or timestamp missing or wrong\ncheck that HONEYTOKENS_SECRET is the current signing secret and that this server's clock is within 5 minutes of the correct time",
         );
     }
-    let (reply, what) = screener.decide(body);
+    let (reply, what) = screener.decide_for(body, id);
     (200, reply, Some(what))
 }
 
