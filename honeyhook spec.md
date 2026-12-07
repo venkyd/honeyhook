@@ -808,6 +808,16 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 8 (equivalence and demo)**
+
+- Equivalence is checked request by request, not only by comparing totals: `bench/equivalence.py` sends the whole corpus to the Python package and to the Rust server, in exact mode and with all passes, and fails on any differing answer. The result is committed as `bench/results/latest/EQUIVALENCE.md` and CI checks it is current.
+
+- The Python entry point is not added to the main scoreboard, which stays buildable without Python wheels.
+
+- The non-Claude demo (`demo/gateway`) is an agent speaking the OpenAI chat completions format through a gateway built on the Python package, holding a hashed manifest. By default its model is a scripted stand-in, so that it runs in CI with no account; `MODEL_URL` points it at a real endpoint.
+
+- Open: the demo has not been run against a real non-Claude model. No model runtime or vendor key was available where it was built.
+
 **Working defaults taken, milestone 6 (MCP proxy)**
 
 - Binary `honeyhook-mcp-proxy`, stdio transport only, built against MCP revision 2026-07-28 with the older message shapes still handled. No async runtime and no new dependencies.

@@ -12,7 +12,8 @@ on:
       - "python/**"
       - "crates/core/**"
       - "Cargo.toml"
-      - "bench/adapters/python_package.py"
+      - "bench/**"
+      - "demo/gateway/**"
       - ".github/workflows/wheels.yml"
   pull_request:
     paths:
@@ -170,3 +171,27 @@ jobs:
           test "$(head -1 "$RUNNER_TEMP/answers.txt")" = ready
           ! grep -q error "$RUNNER_TEMP/answers.txt"
           test "$(wc -l < "$RUNNER_TEMP/answers.txt")" -eq 201
+
+  equivalence:
+    name: Python and Rust equivalence, gateway demo
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel-linux-x86_64
+          path: python/dist
+      - run: python -m pip install --no-index --find-links python/dist honeyhook
+      - run: cargo build --release --locked -p honeyhook-server
+      - name: Compare the Python package with the Rust server over the whole corpus
+        run: python bench/equivalence.py --bin honeyhook=target/release/honeyhook-server
+      # The committed result must be what this commit produces.
+      - run: git diff --exit-code bench/results
+      - name: Gateway demo with the scripted model
+        run: PYTHON=python demo/gateway/run.sh

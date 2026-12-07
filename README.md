@@ -157,6 +157,8 @@ matcher = honeyhook.Matcher(honeyhook.Registry.load("manifest.json"), "all")
 if matcher.scan(body).denied: ...
 ```
 
+The benchmark sends every request of its corpus to both the Python package and the Rust server and compares the answers: they agree on all 3,348 requests, in exact mode and with decoding ([EQUIVALENCE.md](bench/results/latest/EQUIVALENCE.md)). [demo/gateway](demo/gateway/README.md) is an agent on an OpenAI-style model API behind a gateway that uses the package; its model is a scripted stand-in unless you point it at a real one.
+
 Built and tested so far on macOS arm64 with Python 3.13 only; CI builds wheels for Linux, macOS and Windows and keeps them as workflow artifacts.
 
 ## CLI

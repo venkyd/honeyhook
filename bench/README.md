@@ -82,6 +82,16 @@ python3 -m unittest discover -s bench -p 'test_*.py'
 
 They check that the corpus is reproducible, that its ground truth is right, that the dump layouts match the real `xxd` and `hexdump`, and that the harness scores a detector whose answers are known.
 
+## Python and Rust equivalence
+
+`equivalence.py` checks that honeyhook's Python package answers every request of the corpus the way the Rust server does, in exact mode and with all decoding passes. It compares answers request by request and fails on any difference.
+
+```sh
+python3 bench/equivalence.py --bin honeyhook=target/release/honeyhook-server
+```
+
+Run it with a Python that has the `honeyhook` package installed. The result is in [results/latest/EQUIVALENCE.md](results/latest/EQUIVALENCE.md).
+
 ## Speed
 
 `speed.py` measures hook servers end to end: signed HTTP requests in, verdicts out, across token counts, request sizes and concurrency. It takes about 15 minutes and its figures depend on the machine, so CI does not run it.
