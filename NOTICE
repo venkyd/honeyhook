@@ -1,0 +1,15 @@
+honeyhook
+Copyright 2026 The honeyhook authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Upstream acknowledgement
+
+The hook server in crates/server is designed as a fork of the honeytokens
+reference server published by Anthropic:
+
+    https://github.com/anthropics/honeytokens
+
+No upstream code is included in this repository yet. When it is, this file
+will list the files derived from it together with upstream's copyright and
+licence notices, as the Apache License requires.
