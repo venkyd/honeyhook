@@ -1,0 +1,233 @@
+# honeyhook for Python
+
+Honeytokens for AI agents. Decoy secrets are planted where no agent should look, and this package tells the host to deny any request that holds one.
+
+It is a thin wrapper around the Rust core (`crates/core`), compiled into the package with PyO3. There is no matching logic in Python, so the Python and Rust releases give the same answers at the same scan speed.
+
+> **Not on PyPI yet.** `pip install honeyhook` does not install this project. Until it is published, build it from source as shown below.
+
+## Install from source
+
+Needs CPython 3.11 or later and a Rust toolchain (1.85 or later).
+
+```sh
+git clone https://github.com/venkyd/honeyhook
+cd honeyhook/python
+python3 -m venv .venv
+.venv/bin/pip install maturin
+VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release   # builds and installs into .venv
+```
+
+To build a wheel to install elsewhere:
+
+```sh
+.venv/bin/maturin build --release      # writes target/wheels/honeyhook-*.whl
+pip install target/wheels/honeyhook-*.whl
+```
+
+One wheel per platform works on every CPython from 3.11 on (it uses the stable ABI). Free-threaded CPython builds and PyPy are not supported yet.
+
+## Use
+
+```python
+from honeyhook import Matcher, Registry
+
+registry = Registry.load("tokens.manifest")          # a version 1 JSON manifest
+matcher = Matcher(registry, passes=["exact", "base64", "hex"])
+
+verdict = matcher.scan(request_body)                 # bytes, bytearray or memoryview
+if verdict.denied:
+    raise BlockedRequest(verdict.token_id)
+```
+
+### Registry
+
+| Call | Reads |
+|---|---|
+| `Registry.load(path)` | A JSON manifest file |
+| `Registry.from_manifest(data)` | The bytes of a JSON manifest |
+| `Registry.from_token_list(text)` | A plain token list: one token per line, `#` comments. Ids are `canary-1`, `canary-2`, ... |
+
+`len(registry)`, `registry.tenants`, `registry.token_ids` and `registry.warnings` describe it. Warnings are text and name tokens by id.
+
+### Matcher
+
+```python
+Matcher(registry, passes=None, *, tenant=None,
+        max_depth=None, max_decoded_bytes=None, max_time_ms=None)
+```
+
+- `passes`: any of `"exact"`, `"json"`, `"percent"`, `"base64"`, `"hex"`, or `"all"`. The exact pass always runs, and is all that runs by default. An unknown name raises `ValueError`.
+- `tenant`: match one tenant's tokens only.
+- The three limits bound the decoding work of one scan. Left out, they take the core's defaults: 2 nested layers, 256 MiB decoded, no time limit.
+
+A matcher is immutable and can be shared by any number of threads. To pick up changed tokens, build a new one and swap it in.
+
+`matcher.scan(data)` releases the GIL for the scan, so other threads keep running while a large body is checked. `bytes` is scanned in place. `bytearray` and `memoryview` are copied first, because another thread could change them while the GIL is released.
+
+### Verdict
+
+| Attribute | Meaning |
+|---|---|
+| `denied` | A token was found |
+| `allowed` | The body was fully screened and no token was found |
+| `budget_exceeded` | A decoding limit was hit, so the body was not fully screened. The host decides whether to fail open or closed |
+| `token_id`, `tenant` | Which token, or `None` |
+| `matched_pass` | `"exact"`, `"json"`, `"percent"`, `"base64"` or `"hex"`, or `None` |
+| `offset` | Byte offset of the token. Known only for the exact pass |
+
+Exactly one of the first three is true. `repr(verdict)` shows the id, never the token.
+
+`verdict.reveal_token()` returns the token text. It exists for one purpose: a deny reason that echoes the token, so that a blocked subagent's error also blocks its parent. Keep its result out of logs. It returns `None` when the registry was loaded from a hashed manifest, which holds no token text.
+
+### Streaming
+
+For a body that arrives in pieces, where a token can be split across two reads:
+
+```python
+stream = matcher.stream()
+for chunk in chunks:
+    if stream.push(chunk).denied:
+        break
+verdict = stream.finish()
+```
+
+The exact pass gives the same result as scanning the whole body, however it is split. An encoded token that straddles a chunk boundary is found if its encoded form fits in `stream.window` bytes; pass `matcher.stream(window=n)` for more. The matcher's limits apply to each chunk on its own, so bound the length of the stream yourself, and hold the bytes back until you have the verdict.
+
+### Alerts
+
+`ocsf_alert` builds the same OCSF Detection Finding event the Rust enforcement points emit, as one line of JSON. It returns `None` for an allowed verdict.
+
+```python
+from honeyhook import ocsf_alert
+
+line = ocsf_alert(verdict, uid=f"gateway-{request_id}", enforcement_point="python-gateway",
+                  outcome="denied", request_reference=request_id)
+if line is not None:
+    alert_log.write(line + "\n")
+```
+
+`outcome` is what the host did: `"denied"`, `"allowed"` (it failed open) or `"dry_run"`.
+
+### Errors
+
+```
+HoneyhookError
+├── ManifestError    a manifest or token list did not load
+└── MatcherError     a tenant has no tokens; a finished stream was pushed to
+```
+
+Wrong argument types raise `TypeError`, unknown names and negative limits raise `ValueError`, and an unreadable file raises `OSError`, as elsewhere in Python. No message holds token text.
+
+## Examples
+
+These are sketches: they show where the check goes, not a finished gateway.
+
+### ASGI middleware
+
+Screens each request body as it arrives and answers 403 before the app sees a request that holds a token. The scan runs in a worker thread, where it releases the GIL, so the event loop stays free.
+
+```python
+import asyncio
+import json
+import uuid
+
+from honeyhook import Matcher, Registry, ocsf_alert
+
+
+class HoneyhookMiddleware:
+    def __init__(self, app, matcher: Matcher, fail_closed: bool = True):
+        self.app = app
+        self.matcher = matcher
+        self.fail_closed = fail_closed
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            return await self.app(scope, receive, send)
+
+        # Hold the body back until it has been screened.
+        stream = self.matcher.stream()
+        messages = []
+        while True:
+            message = await receive()
+            messages.append(message)
+            if message["type"] != "http.request":
+                break
+            verdict = await asyncio.to_thread(stream.push, message.get("body", b""))
+            if verdict.denied or not message.get("more_body", False):
+                break
+        verdict = stream.finish()
+
+        blocked = verdict.denied or (verdict.budget_exceeded and self.fail_closed)
+        if not verdict.allowed:
+            print(ocsf_alert(verdict, uid=f"asgi-{uuid.uuid4()}", enforcement_point="asgi-middleware",
+                             outcome="denied" if blocked else "allowed"), flush=True)
+        if blocked:
+            body = json.dumps({"error": "request blocked", "token_id": verdict.token_id}).encode()
+            await send({"type": "http.response.start", "status": 403,
+                        "headers": [(b"content-type", b"application/json")]})
+            await send({"type": "http.response.body", "body": body})
+            return
+
+        replay = iter(messages)
+
+        async def replayed_receive():
+            for message in replay:
+                return message
+            return await receive()
+
+        await self.app(scope, replayed_receive, send)
+
+
+matcher = Matcher(Registry.load("tokens.manifest"), passes="all")
+# app = HoneyhookMiddleware(app, matcher)
+```
+
+### Agent framework callbacks
+
+Most agent frameworks call a hook before each model request and after each tool call. Check the outgoing prompt in the first and the tool's result in the second; the names below stand for whatever your framework calls them.
+
+```python
+from honeyhook import Matcher, Registry
+
+matcher = Matcher(Registry.load("tokens.manifest"), passes="all")
+
+
+class HoneytokenFound(Exception):
+    """Stops the agent run."""
+
+
+def check(text: str, where: str) -> None:
+    verdict = matcher.scan(text.encode())
+    if verdict.denied:
+        raise HoneytokenFound(f"{where}: token {verdict.token_id} ({verdict.matched_pass} pass)")
+    if verdict.budget_exceeded:
+        raise HoneytokenFound(f"{where}: could not be fully screened")
+
+
+def before_model_call(messages: list[dict]) -> None:
+    for message in messages:
+        check(str(message.get("content", "")), "model request")
+
+
+def after_tool_call(tool_name: str, result: str) -> str:
+    check(result, f"result of {tool_name}")
+    return result
+```
+
+## Develop
+
+```sh
+cd python
+python3 -m venv .venv
+.venv/bin/pip install maturin pytest mypy
+VIRTUAL_ENV=$PWD/.venv .venv/bin/maturin develop --release
+.venv/bin/pytest
+.venv/bin/mypy
+cargo fmt --check
+RUSTFLAGS="-D warnings" cargo clippy --all-targets -- -D warnings
+```
+
+The Rust crate here (`honeyhook-python`) is its own Cargo workspace, so `cargo test --workspace` in the repository root does not need Python. It has no Rust tests of its own: the pytest suite in `tests/` is the test of the bindings, and the core's tests cover the matching.
+
+`bench/adapters/python_package.py` plugs the installed package into the evasion benchmark, which is how the Python and Rust releases are shown to score the same.

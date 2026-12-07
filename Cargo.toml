@@ -2,7 +2,8 @@
 resolver = "3"
 members = ["crates/core", "crates/alert", "crates/server", "crates/cli", "crates/gateway"]
 # The fuzz targets need a nightly toolchain and are their own workspace.
-exclude = ["fuzz"]
+# The Python package needs a Python interpreter to build and is its own workspace.
+exclude = ["fuzz", "python"]
 
 [workspace.package]
 version = "0.1.0"

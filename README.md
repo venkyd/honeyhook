@@ -79,6 +79,7 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | `crates/server` | Hook server                                      |
 | `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
 | `crates/gateway`| Tower middleware for a model gateway             |
+| `python`        | The Python package: the same core as an extension module |
 | `bench`         | Evasion benchmark and speed measurements         |
 | `demo`          | One-command Docker demo                          |
 | `fuzz`          | Fuzz target for the matcher                      |
@@ -129,6 +130,17 @@ let app = axum::Router::new().route("/v1/messages", post(forward)).layer(layer);
 - Tested with scripted bodies and one axum example over HTTP/1; not yet in front of a real vendor.
 
 See `crates/gateway/examples/axum_gateway.rs`.
+
+## Python
+
+`python/` builds the core into a Python package (`import honeyhook`), for gateways and agent frameworks written in Python. It is the same matcher, not a port, and it releases the interpreter lock while it scans. It is not on PyPI: build it from source with maturin. See [python/README.md](python/README.md).
+
+```python
+matcher = honeyhook.Matcher(honeyhook.Registry.load("manifest.json"), "all")
+if matcher.scan(body).denied: ...
+```
+
+Built and tested so far on macOS arm64 with Python 3.13 only; CI builds wheels for Linux, macOS and Windows and keeps them as workflow artifacts.
 
 ## CLI
 

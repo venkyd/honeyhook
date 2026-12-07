@@ -808,6 +808,24 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 
 - Python and Rust score identically on the benchmark.
 
+**Working defaults taken, milestone 7 (Python package)**
+
+- PyO3 with maturin; one abi3 wheel per platform for CPython 3.11 and later. 3.11 is the first stable ABI with the buffer protocol. Free-threaded CPython and PyPy are not supported.
+
+- `python/` is its own Cargo workspace, as `fuzz/` is, so the main workspace needs no Python headers. Its version is kept in step with the workspace by hand.
+
+- Every scan releases the interpreter lock. `bytes` is scanned in place; other buffers are copied first, because another thread could change them meanwhile.
+
+- Token text is reachable only through `Verdict.reveal_token()`, for a deny reason that echoes the token. It is not in `repr`, not an attribute, and not picklable. It is `None` for a hashed registry.
+
+- A panic becomes a Python exception; this crate does not abort on panic.
+
+- Wheels are built and tested in CI and kept as workflow artifacts. Nothing is uploaded to PyPI.
+
+- Licence exception for this crate only: `target-lexicon` (Apache-2.0 WITH LLVM-exception), a build-time dependency of PyO3 that is not linked into the wheel.
+
+- Not built: an sdist, a separate docs site (the examples are in `python/README.md`), `generate` from Python.
+
 **Working defaults taken, milestone 5 (Tower middleware)**
 
 - Crate `honeyhook-gateway`. The layer takes the budget policy as a required argument, so there is no default to get wrong.

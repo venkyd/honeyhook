@@ -1,0 +1,31 @@
+honeyhook
+Copyright 2026 The honeyhook authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Upstream acknowledgement
+
+This product includes software developed by Anthropic PBC: the honeytokens
+reference server,
+
+    https://github.com/anthropics/honeytokens
+    Copyright 2026 Anthropic PBC
+    Licensed under the Apache License, Version 2.0
+
+taken at commit 0d5f487b015e1bda2c2cf1b226384908334f43a0 (version 0.2.0).
+
+Files derived from it:
+
+    crates/server/src/main.rs
+        Modified from upstream's src/main.rs. The HTTP handling and the
+        Standard Webhooks signature check are upstream's. Token validation
+        and the search were moved into crates/core, and manifest input,
+        decoding passes, the decode budget policy and dry-run mode were
+        added. The changes are summarised at the top of the file.
+
+    crates/server/src/upstream_tests.rs
+        Upstream's src/tests.rs, unmodified.
+
+The token rules in crates/core/src/token.rs and the search settings in
+crates/core/src/matcher.rs follow upstream's so that both give the same
+answer for the same input; that code was written for this project.

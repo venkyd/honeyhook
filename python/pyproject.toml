@@ -1,0 +1,45 @@
+# Copyright 2026 The honeyhook authors
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "honeyhook"
+description = "Honeytokens for AI agents: deny any request that holds a planted decoy secret. A thin wrapper around the Rust core."
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.11"
+dynamic = ["version"]
+keywords = ["honeytoken", "canary", "security", "agents"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Security",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/venkyd/honeyhook"
+
+[project.optional-dependencies]
+test = ["pytest>=8"]
+typecheck = ["mypy>=1.10"]
+
+[tool.maturin]
+python-source = "pysrc"
+module-name = "honeyhook._honeyhook"
+exclude = ["**/__pycache__/**"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.mypy]
+strict = true
+files = ["pysrc/honeyhook", "tests/typing_usage.py"]

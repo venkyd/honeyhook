@@ -1,0 +1,51 @@
+# Copyright 2026 The honeyhook authors
+# SPDX-License-Identifier: Apache-2.0
+#
+# The Python package's extension module: a thin PyO3 wrapper around
+# honeyhook-core. Built with maturin (see pyproject.toml).
+#
+# This crate is its own workspace, as fuzz/ is, so that `cargo test --workspace`
+# in the repository root needs no Python headers.
+[package]
+name = "honeyhook-python"
+description = "Python bindings for honeyhook: the Rust core compiled into an extension module."
+# Keep in step with [workspace.package] in ../Cargo.toml. The wheel takes its
+# version from here.
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/venkyd/honeyhook"
+readme = "README.md"
+publish = false
+
+[workspace]
+
+[lib]
+name = "_honeyhook"
+crate-type = ["cdylib"]
+# There are no Rust tests: an extension module cannot be linked into a test
+# binary without a Python library. The tests are the pytest suite in tests/.
+test = false
+doctest = false
+
+[dependencies]
+honeyhook-core = { path = "../crates/core" }
+# abi3-py311: one wheel per platform for CPython 3.11 and later.
+pyo3 = { version = "0.30", features = ["abi3-py311"] }
+# Lets the Python stream object own its matcher and the core's StreamScanner,
+# which borrows from that matcher, in one value.
+self_cell = "1"
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+# Unlike the server, no `panic = "abort"`: a panic here must become a Python
+# exception, not end the host's interpreter.

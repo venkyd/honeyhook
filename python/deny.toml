@@ -1,0 +1,32 @@
+# cargo-deny configuration for the Python crate, which is its own workspace.
+# Run with `cargo deny --manifest-path python/Cargo.toml check --config python/deny.toml`.
+# The same policy as ../deny.toml, plus one exception.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+# Licences compatible with shipping under Apache-2.0. Add to this list
+# deliberately, one licence at a time.
+allow = ["Apache-2.0", "MIT", "BSD-3-Clause", "ISC", "Unicode-3.0"]
+confidence-threshold = 0.9
+
+# Build-time only (through pyo3-build-config); not linked into the wheel.
+[[licenses.exceptions]]
+crate = "target-lexicon"
+allow = ["Apache-2.0 WITH LLVM-exception"]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace crates depend on each other by path while nothing is published.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
