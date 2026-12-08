@@ -15,7 +15,7 @@ honeyhook-alert.workspace = true
 # To write the strings of the deny reply; already in the tree through the core.
 serde_json = "1"
 # For the digest of the loaded tokens file.
-sha2 = "0.10"
+sha2 = "0.11"
 
 [lints]
 workspace = true
