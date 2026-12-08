@@ -4,9 +4,9 @@
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)](#build)
 
-Honeyhook is a tripwire for AI agents. When a planted fake credential appears in a request Honeyhook screens, it can block that request before it reaches the model and send a security alert.
+Honeyhook is a tripwire for AI agents. When a planted fake credential (a honeytoken) appears in a request it screens, Honeyhook can block the request before it reaches the model and send a security alert.
 
-Honeytokens for AI agents: plant decoy secrets, and block the request when a model is about to see one. In the box: a Rust core library, a command-line tool, a hook server, a gateway middleware, an Envoy filter, an MCP proxy and Python bindings.
+In the box: a Rust core library, a command-line tool, a hook server, a gateway middleware, an Envoy filter, an MCP proxy and Python bindings.
 
 - **A clear signal.** Nothing legitimate reads a decoy: 0 false alarms on 3,468 clean requests in the [benchmark](#benchmark).
 - **No AI in the detection path.** Plain text matching, so the answer is the same every time and the cost is small.
