@@ -34,7 +34,7 @@ Honeyhook extends [`anthropics/honeytokens`](https://github.com/anthropics/honey
 - **Signed and hashed manifests** (v0.2), so a server can check where its tokens came from and need not hold them.
 - **Alerts** (v0.2) in OCSF, and token reload without a restart.
 
-[Changelog](CHANGELOG.md) · [Roadmap](honeyhook%20spec.md)
+[Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [Design](docs/DESIGN.md) · [Decisions](docs/DECISIONS.md)
 
 ## How it works
 
@@ -79,9 +79,10 @@ Other things to know before relying on it:
 
 - **It sees only what Anthropic sends it.** Traffic that does not go through Inference hooks is not screened.
 - **Detection happens after the read.** The agent's tool has already read the token; the hook stops the request that carries it to the model.
+- **The agent has to meet a decoy.** An agent that already knows its target and goes straight to it reads no token. Neither does one whose listing was cut short before the token, or that asks a service which does not list secrets.
 - **The tokens file and the placement file are the map of every tripwire.** Anyone who can read them can avoid them all.
 - **Decoding has a budget.** A request that exceeds it gets the answer you chose with `--on-budget-exceeded`. Choosing `allow` means a large enough request is not fully screened.
-- **A deny echoes the token** to the agent, by design, as upstream does. Use `--no-echo-token` to turn that off.
+- **A deny echoes the token** to the agent, by design, as upstream does: the token then sits in the error a blocked subagent hands back, so its parent's next request is blocked too. Use `--no-echo-token` to turn that off.
 
 To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
@@ -105,14 +106,19 @@ Across 27 combinations of token count, request size and concurrency, honeyhook's
 | `crates/alert`  | Alert delivery: stdout, file, webhook            |
 | `crates/enforce`| What the binaries share: options, token loading, reload, deny replies |
 | `crates/server` | Hook server                                      |
-| `crates/cli`    | The `honeyhook` binary: generate, verify, hash, keygen, sign |
+| `crates/cli`    | The `honeyhook` binary: generate, plant, verify, rotate, retire, revoke, status, allowlist, coverage, hash, keygen, sign |
 | `crates/gateway`| Tower middleware for a model gateway             |
 | `crates/envoy-filter` | External-processing filter for Envoy        |
 | `crates/mcp-proxy` | Proxy for MCP servers, with session quarantine |
 | `python`        | The Python package: the same core as an extension module |
 | `bench`         | Evasion benchmark and speed measurements         |
-| `demo`          | One-command Docker demo                          |
-| `fuzz`          | Fuzz target for the matcher                      |
+| `demo`          | One-command Docker demo, gateway demo, coverage demo |
+| `fuzz`          | Fuzz targets for the matcher and the stream scanner |
+| `skills`        | Instructions for a coding agent to run the lifecycle commands |
+| `docs/DESIGN.md` | How it is put together, as built              |
+| `docs/DECISIONS.md` | Why it is built that way, by area          |
+| `docs/ROADMAP.md` | Goals, what each release shipped, what is planned |
+| `docs/spec`     | The open spec 1.0 and its conformance suite      |
 
 ## Hook server
 
@@ -220,7 +226,7 @@ matcher = honeyhook.Matcher(honeyhook.Registry.load("manifest.json"), "all")
 if matcher.scan(body).denied: ...
 ```
 
-The benchmark sends every request of its corpus to both the Python package and the Rust server and compares the answers: they agree on all 3,348 requests, in exact mode and with decoding ([EQUIVALENCE.md](bench/results/latest/EQUIVALENCE.md)). [demo/gateway](demo/gateway/README.md) is an agent on an OpenAI-style model API behind a gateway that uses the package; its model is a scripted stand-in unless you point it at a real one.
+The benchmark sends every request of its corpus to both the Python package and the Rust server and compares the answers: they agree on all 6,216 requests, in exact mode and with decoding ([EQUIVALENCE.md](bench/results/latest/EQUIVALENCE.md)). [demo/gateway](demo/gateway/README.md) is an agent on an OpenAI-style model API behind a gateway that uses the package; its model is a scripted stand-in unless you point it at a real one.
 
 Built and tested so far on macOS arm64 with Python 3.13 only; CI builds wheels for Linux, macOS and Windows and keeps them as workflow artifacts.
 

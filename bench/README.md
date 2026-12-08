@@ -127,3 +127,12 @@ python3 bench/speed.py --bin honeyhook=target/release/honeyhook-server --bin ups
 ```
 
 Results: [results/latest/SPEED.md](results/latest/SPEED.md).
+
+How speed is measured:
+
+- Two layers, never mixed: `speed.py` end to end over HTTP, and the matcher in process with `criterion` (`crates/core/benches/scan.rs`, results in [RESULTS.md](../crates/core/benches/RESULTS.md)).
+- Every detector is driven through its real interface. Upstream accepts only signed HTTP requests, so each request is signed, and it is signed before the clock starts.
+- Upstream's published configuration (a signed 4 MB request, 16 tokens, one connection) is run first and reported next to upstream's own figure. If that cannot be reproduced, the fault is in the harness.
+- The sweep is token count (16, 1,000, 100,000) by request size (4 KiB, 4 MiB, 32 MiB) by concurrency (1, 16, 64). 32 MiB is the largest size because both servers refuse bodies over 64 MiB.
+- Every request is clean, so each is scanned in full. Median and 99th-percentile latency, throughput and peak memory are recorded.
+- Compare detectors within one run on one machine, not across runs or machines.
