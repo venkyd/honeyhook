@@ -832,6 +832,96 @@ fn dry_run_passes_everything_on_and_only_reports() {
 }
 
 #[test]
+fn alerts_name_the_agent_and_the_task_from_the_options_or_the_environment() {
+    // The options, with the environment set as well: the options win.
+    let sandbox = Sandbox::new("caller-options");
+    let mut proxy = sandbox.start_with(
+        &[
+            "--agent",
+            "build-fixer",
+            "--run",
+            "run-0007",
+            "--task",
+            "nightly-triage",
+            "--alert-label",
+            "env=prod",
+        ],
+        &[
+            ("HONEYHOOK_AGENT", "from-the-environment"),
+            ("HONEYHOOK_TASK", ""),
+        ],
+    );
+    assert_eq!(code_of(&proxy.echo(1, &decoy())), CODE_TOKEN);
+    proxy.finish();
+    let alerts = sandbox.alerts();
+    assert_eq!(alerts.len(), 1);
+    let unmapped = &alerts[0]["unmapped"];
+    assert_eq!(unmapped["agent_id"], "build-fixer");
+    assert_eq!(unmapped["run_id"], "run-0007");
+    assert_eq!(unmapped["task_id"], "nightly-triage");
+    assert_eq!(unmapped["labels"], json!({"env": "prod"}));
+    assert_eq!(unmapped["session"], "it");
+    assert!(unmapped.get("session_id").is_none());
+
+    // The environment alone; an empty variable counts as not set.
+    let sandbox = Sandbox::new("caller-env");
+    let mut proxy = sandbox.start_with(
+        &["--dry-run"],
+        &[
+            ("HONEYHOOK_AGENT", "triage-bot"),
+            ("HONEYHOOK_RUN", "run-0008"),
+            ("HONEYHOOK_TASK", ""),
+        ],
+    );
+    proxy.echo(1, &decoy());
+    proxy.finish();
+    let unmapped = &sandbox.alerts()[0]["unmapped"];
+    assert_eq!(unmapped["agent_id"], "triage-bot");
+    assert_eq!(unmapped["run_id"], "run-0008");
+    assert_eq!(unmapped["dry_run"], true);
+    assert!(unmapped.get("task_id").is_none());
+    assert!(unmapped.get("labels").is_none());
+
+    // Neither: the alert has the members it had before.
+    let sandbox = Sandbox::new("caller-none");
+    let mut proxy = sandbox.start(&[]);
+    proxy.echo(1, &decoy());
+    proxy.finish();
+    let unmapped = sandbox.alerts()[0]["unmapped"].as_object().unwrap().clone();
+    let mut names: Vec<&str> = unmapped.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "dry_run",
+            "enforcement_point",
+            "mcp_message",
+            "mcp_method",
+            "pass",
+            "quarantined",
+            "session",
+            "tenant",
+            "token_id",
+            "tool_name"
+        ]
+    );
+
+    // A bad value in the environment stops the proxy before the server starts.
+    let sandbox = Sandbox::new("caller-bad");
+    let proxy = sandbox.start_with(&[], &[("HONEYHOOK_TASK", "two\nlines")]);
+    let (code, stderr) = proxy.wait();
+    assert_eq!(code, 2);
+    assert!(
+        stderr.contains("HONEYHOOK_TASK must be 1 to 256 bytes"),
+        "{stderr}"
+    );
+    assert!(
+        sandbox.server_log().is_empty(),
+        "the server was not started"
+    );
+}
+
+#[test]
 fn an_exceeded_decode_budget_follows_the_policy() {
     // With no bytes to decode into, any base64 run exceeds the budget.
     let unscreened = "QUJD".repeat(40);

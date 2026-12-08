@@ -38,6 +38,8 @@ use std::sync::atomic::Ordering;
 use honeyhook_core::Matcher;
 use honeyhook_core::Verdict;
 use honeyhook_core::alert::Alert;
+use honeyhook_core::alert::AlertContext;
+use honeyhook_core::alert::AlertLabels;
 use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
 use serde_json::Value;
@@ -297,6 +299,12 @@ pub struct Relay {
     gate: Option<Gate>,
     /// The session's name, for alerts and messages.
     session: String,
+    /// What alerts say about who the proxy serves: the agent, the run, the
+    /// task and the labels, as the operator gave them when the proxy started.
+    agent: Option<String>,
+    run: Option<String>,
+    task: Option<String>,
+    labels: AlertLabels,
     /// The server program's name and the proxy's directory, for the quarantine record.
     server: String,
     directory: String,
@@ -323,6 +331,10 @@ impl Relay {
                 .map(|gate| gate.session().to_string())
                 .unwrap_or_default(),
             gate,
+            agent: None,
+            run: None,
+            task: None,
+            labels: AlertLabels::new(),
             server: String::new(),
             directory: String::new(),
             pending: Mutex::new(HashMap::new()),
@@ -338,6 +350,25 @@ impl Relay {
     /// quarantine to take the name from.
     pub fn session(mut self, session: &str) -> Relay {
         self.session = session.to_string();
+        self
+    }
+
+    /// Says what alerts give as the agent (`unmapped.agent_id`), the run
+    /// (`unmapped.run_id`), the task (`unmapped.task_id`) and the labels
+    /// (`unmapped.labels`). These are
+    /// the operator's own words, checked when the proxy started; they are
+    /// not screened for tokens with every alert, as the session name is not.
+    pub fn caller(
+        mut self,
+        agent: Option<String>,
+        run: Option<String>,
+        task: Option<String>,
+        labels: AlertLabels,
+    ) -> Relay {
+        self.agent = agent;
+        self.run = run;
+        self.task = task;
+        self.labels = labels;
         self
     }
 
@@ -762,10 +793,18 @@ impl Relay {
 
     /// Queues an alert. The event is the core's, with the proxy's own fields
     /// added under `unmapped`: the tool, the method, the kind of message, the
-    /// session, and whether this event quarantined it.
+    /// session, and whether this event quarantined it. The agent, the run,
+    /// the task and the labels go through the core, as caller context. The session
+    /// name stays the proxy's own member, `session`: it is not the
+    /// `session_id` of a request.
     fn alert(&self, finding: Finding<'_>, outcome: Outcome, origin: &Origin, quarantines: bool) {
         let time_ms = now_ms();
         let count = self.alert_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let context = AlertContext::new()
+            .agent_id(self.agent.as_deref())
+            .run_id(self.run.as_deref())
+            .task_id(self.task.as_deref())
+            .labels(&self.labels);
         let event = Alert {
             time_ms,
             uid: &format!("mcp-proxy-{time_ms}-{count}"),
@@ -774,7 +813,7 @@ impl Relay {
             finding,
             outcome,
         }
-        .to_ocsf();
+        .to_ocsf_with_context(None, &context);
         let event = match serde_json::from_str::<Value>(&event) {
             Ok(mut value) => {
                 let unmapped = &mut value["unmapped"];

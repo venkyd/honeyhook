@@ -61,8 +61,9 @@ and after:
 The options shared with the hook server mean the same here: `--manifest`,
 `--dry-run`, `--passes`, `--on-budget-exceeded allow|deny` (required when
 `--passes` turns on decoding), `--decode-limit-mib`, `--decode-time-ms`,
-`--decode-depth`, `--alerts <target>`, `--expiry-warning-days <n>`. Run the
-proxy with no arguments for the full list. Three differences:
+`--decode-depth`, `--alerts <target>`, `--alert-label <key=value>`,
+`--expiry-warning-days <n>`. Run the proxy with no arguments for the full
+list. Three differences:
 
 - `--alerts stdout` is refused. Standard output carries the MCP messages.
 - The tokens file is read once, at start. There is no `--reload-secs`.
@@ -71,6 +72,29 @@ proxy with no arguments for the full list. Three differences:
   30; 0 turns them off), or has passed. A proxy lasts as long as its server,
   so there is no daily repeat. An expired token is still matched, as a
   retired token is.
+
+Four options say what the proxy's alerts tell a reader about whom it serves.
+All are optional, and without them the alerts are as they were.
+
+| Option | Environment | Alert member |
+|---|---|---|
+| `--agent <id>` | `HONEYHOOK_AGENT` | `unmapped.agent_id`: which agent, as you name it (`build-fixer`) |
+| `--run <id>` | `HONEYHOOK_RUN` | `unmapped.run_id`: this run of the agent |
+| `--task <id>` | `HONEYHOOK_TASK` | `unmapped.task_id`: the task the run is for |
+| `--alert-label <key=value>` | | A label under `unmapped.labels`. Repeat for up to 16 |
+
+The option wins over the variable, and an empty variable counts as not set.
+The variables let an agent harness say which run this is without rewriting
+the client configuration. Each value is 1 to 256 bytes without control
+characters; a label's key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.`
+and `-`. The proxy checks them when it starts and refuses to start if one is
+wrong. They are your own words, so they are not screened for tokens with
+every alert, as the session name is not.
+
+`unmapped.session` stays what it was: the proxy's own session name
+(`--session`), the unit of quarantine. It is not `unmapped.session_id`, which
+other enforcement points take from a request, and the proxy does not write
+that member.
 
 Logs go to stderr, with the server's own stderr, which passes through
 untouched. No log line, alert, error or quarantine record holds a token or
@@ -143,7 +167,9 @@ with `enforcement_point` `mcp-proxy` and the JSON-RPC request id as
 so the proxy adds its own fields under `unmapped` after the event is built:
 `tool_name` (for tool results), `mcp_method`, `mcp_message` (`response`,
 `notification`, `request`, `batch` or `not-json-rpc`), `session`, and
-`quarantined` (whether this event quarantined the session).
+`quarantined` (whether this event quarantined the session). `agent_id`,
+`run_id`, `task_id` and `labels`, when given, go through the core like any
+enforcement point's.
 
 ### Lines that are not JSON
 

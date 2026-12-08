@@ -13,12 +13,15 @@ use honeyhook_core::Limits;
 use honeyhook_core::Matcher;
 use honeyhook_core::Passes;
 use honeyhook_core::Registry;
+use honeyhook_core::alert::AlertLabels;
 use serde_json::Value;
 use serde_json::json;
 
 use crate::Admin;
 use crate::Config;
 use crate::Invocation;
+use crate::context_value;
+use crate::or_env;
 use crate::relay::BudgetPolicy;
 use crate::relay::CODE_QUARANTINED;
 use crate::relay::CODE_TOKEN;
@@ -1138,4 +1141,109 @@ fn the_expiry_warning_option_parses() {
     let config = Config::parse(args("tokens.txt -- server --expiry-warning-days 7")).unwrap();
     assert_eq!(config.common.expiry_warning_days, 30);
     assert!(crate::USAGE.contains("--expiry-warning-days <n>"));
+}
+
+// What alerts say about who the proxy serves.
+
+#[test]
+fn the_agent_the_task_and_labels_go_into_every_alert() {
+    let mut bench = Bench::new();
+    let mut labels = AlertLabels::new();
+    labels.set("env", "prod").unwrap();
+    bench.relay = bench.relay.caller(
+        Some("build-fixer".to_string()),
+        Some("run-0007".to_string()),
+        Some("nightly-triage".to_string()),
+        labels,
+    );
+    bench.call(1, "read_file");
+    bench.server(text_result(json!(1), TOKEN));
+    let alerts = bench.alerts();
+    assert_eq!(
+        alerts[0]["unmapped"],
+        json!({
+            "enforcement_point": "mcp-proxy",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+            "mcp_method": "tools/call",
+            "mcp_message": "response",
+            "tool_name": "read_file",
+            // The proxy's own session name, not a request's session id.
+            "session": "unit",
+            "quarantined": true,
+            "agent_id": "build-fixer",
+            "run_id": "run-0007",
+            "task_id": "nightly-triage",
+            "labels": {"env": "prod"},
+        })
+    );
+    assert!(alerts[0]["unmapped"].get("session_id").is_none());
+    assert!(!bench.shown().contains(TOKEN));
+}
+
+#[test]
+fn the_caller_options_parse_and_are_checked_at_start() {
+    let config = Config::parse(args("tokens.txt -- server")).unwrap();
+    assert_eq!((config.agent, config.run, config.task), (None, None, None));
+    assert!(config.labels.is_empty());
+
+    let config = Config::parse(args(
+        "--agent build-fixer --run run-0007 --task=nightly-triage --alert-label env=prod \
+         --alert-label team=payments tokens.txt -- server --agent other",
+    ))
+    .unwrap();
+    assert_eq!(config.agent.as_deref(), Some("build-fixer"));
+    assert_eq!(config.run.as_deref(), Some("run-0007"));
+    assert_eq!(config.task.as_deref(), Some("nightly-triage"));
+    assert_eq!(
+        config.labels.iter().collect::<Vec<_>>(),
+        [("env", "prod"), ("team", "payments")]
+    );
+
+    let long = "a".repeat(257);
+    for (bad, says) in [
+        (
+            format!("--agent {long} tokens.txt -- server"),
+            "--agent must be 1 to 256 bytes",
+        ),
+        (
+            "--task= tokens.txt -- server".to_string(),
+            "--task must be 1 to 256 bytes",
+        ),
+        (
+            "--run= tokens.txt -- server".to_string(),
+            "--run must be 1 to 256 bytes",
+        ),
+        (
+            "--alert-label Env=prod tokens.txt -- server".to_string(),
+            "--alert-label: a label key",
+        ),
+        (
+            "--alert-label env tokens.txt -- server".to_string(),
+            "--alert-label needs key=value",
+        ),
+    ] {
+        let error = Config::parse(args(&bad)).unwrap_err();
+        assert!(error.starts_with(says), "{error}");
+        assert!(!error.contains(&long));
+    }
+    let control = vec!["--agent".to_string(), "two\nlines".to_string()];
+    assert!(Config::parse(control).is_err());
+    assert_eq!(
+        context_value("HONEYHOOK_AGENT", "ok".into()).as_deref(),
+        Ok("ok")
+    );
+    assert!(
+        context_value("HONEYHOOK_AGENT", "a\tb".into())
+            .unwrap_err()
+            .starts_with("HONEYHOOK_AGENT must be")
+    );
+    // An option wins over the environment, which is then not looked at.
+    assert_eq!(
+        or_env(Some("given".into()), "HONEYHOOK_NO_SUCH_VARIABLE"),
+        Ok(Some("given".into()))
+    );
+    assert_eq!(or_env(None, "HONEYHOOK_NO_SUCH_VARIABLE"), Ok(None));
 }

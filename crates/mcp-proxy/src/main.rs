@@ -43,10 +43,14 @@ use std::time::Instant;
 use honeyhook_alert::Alerts;
 use honeyhook_alert::Target;
 use honeyhook_core::Passes;
+use honeyhook_core::alert::AlertLabels;
+use honeyhook_core::alert::CONTEXT_VALUE_MAX_BYTES;
+use honeyhook_core::alert::context_value_fits;
 use honeyhook_enforce::ExpiryWatch;
 use honeyhook_enforce::Flag;
 use honeyhook_enforce::LoadError;
 use honeyhook_enforce::Options;
+use honeyhook_enforce::add_alert_label;
 use honeyhook_enforce::compile;
 use honeyhook_enforce::signature_path;
 
@@ -103,6 +107,16 @@ options:
   --session <name>           the session this proxy belongs to. Proxies with the same state
                              directory and session name are quarantined and released together.
                              Default: derived from the directory the proxy is started in.
+  --agent <id>               the agent this proxy serves, as alerts should name it
+                             (unmapped.agent_id). Default: $HONEYHOOK_AGENT, else not said.
+  --run <id>                 the id of this run of the agent (unmapped.run_id).
+                             Default: $HONEYHOOK_RUN, else not said.
+  --task <id>                the id of the task the run is for (unmapped.task_id).
+                             Default: $HONEYHOOK_TASK, else not said.
+                             Each is 1 to 256 bytes without control characters.
+  --alert-label <key=value>  add a label to every alert, under unmapped.labels: env=prod, say.
+                             Repeat the option for more, up to 16. A key is 1 to 64 characters
+                             from a-z, 0-9, _, . and -; a value is at most 256 bytes.
   --by <who>                 (release) who is releasing, for the record (default: $SUDO_USER or $USER)
                              Run release as the user the proxy runs as, not as root.
   --yes                      (release) do not ask for confirmation at the terminal
@@ -122,6 +136,13 @@ struct Config {
     common: Options,
     state_dir: Option<PathBuf>,
     session: Option<String>,
+    /// `--agent`, `--run` and `--task`: what alerts say about who the
+    /// proxy serves.
+    agent: Option<String>,
+    run: Option<String>,
+    task: Option<String>,
+    /// `--alert-label`: the labels every alert carries.
+    labels: AlertLabels,
 }
 
 /// The command line of `status` and `release`, parsed.
@@ -181,6 +202,10 @@ impl Config {
             common: Options::new(),
             state_dir: None,
             session: None,
+            agent: None,
+            run: None,
+            task: None,
+            labels: AlertLabels::new(),
         };
         let mut positional = Vec::new();
         let mut args = args.into_iter();
@@ -209,6 +234,10 @@ impl Config {
                 "--reload-secs" => return Err(USAGE.into()),
                 "--state-dir" => config.state_dir = Some(PathBuf::from(flag.value()?)),
                 "--session" => config.session = Some(session_name(flag.value()?)?),
+                "--agent" => config.agent = Some(context_value("--agent", flag.value()?)?),
+                "--run" => config.run = Some(context_value("--run", flag.value()?)?),
+                "--task" => config.task = Some(context_value("--task", flag.value()?)?),
+                "--alert-label" => add_alert_label(&mut config.labels, &flag.value()?)?,
                 _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
@@ -230,6 +259,33 @@ impl Config {
 fn session_name(name: String) -> Result<String, String> {
     state::check_session(&name).map_err(|e| format!("--session: {e}"))?;
     Ok(name)
+}
+
+/// A value for an alert's caller context, from the command line or the
+/// environment. `source` is the option or variable it came from. The value
+/// is the operator's own, so it is checked once, here, and not screened for
+/// tokens with every alert.
+fn context_value(source: &str, value: String) -> Result<String, String> {
+    if context_value_fits(&value) {
+        Ok(value)
+    } else {
+        Err(format!(
+            "{source} must be 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and hold no control character"
+        ))
+    }
+}
+
+/// The value given with an option, else the environment variable's. An
+/// empty variable counts as not set.
+fn or_env(given: Option<String>, variable: &str) -> Result<Option<String>, String> {
+    if given.is_some() {
+        return Ok(given);
+    }
+    match std::env::var(variable) {
+        Ok(value) if !value.is_empty() => context_value(variable, value).map(Some),
+        Ok(_) | Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(_)) => Err(format!("{variable} must be UTF-8")),
+    }
 }
 
 /// The state directory: the one named, else the environment's, else the
@@ -424,6 +480,11 @@ fn proxy(config: Config) -> Result<i32, String> {
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
     let on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
 
+    // Checked before the server is started, so a bad value stops the proxy.
+    let agent = or_env(config.agent.clone(), "HONEYHOOK_AGENT")?;
+    let run = or_env(config.run.clone(), "HONEYHOOK_RUN")?;
+    let task = or_env(config.task.clone(), "HONEYHOOK_TASK")?;
+
     let directory = std::env::current_dir().unwrap_or_default();
     let session = config
         .session
@@ -478,6 +539,7 @@ fn proxy(config: Config) -> Result<i32, String> {
     let relay = Arc::new(
         Relay::new(matcher, on_budget, gate)
             .session(&session)
+            .caller(agent, run, task, config.labels.clone())
             .described(&server, &directory.to_string_lossy())
             .alerts(emit)
             .logs(log_line),
