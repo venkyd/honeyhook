@@ -998,6 +998,16 @@ Started after v0.2 reached its second release candidate. As before, the public s
 
 Milestones 1 to 3 do not depend on each other and are built in parallel. Milestone 4 follows them, since it fixes the formats they add.
 
+**As built, milestone 4**
+
+- The spec lives in `docs/spec/`, version 1.0: manifest, verdict protocol, alert (`alert-format.md`, the OCSF mapping), trace and placement file. Under its compatibility policy a 1.x change cannot add a field to a file format, because readers refuse unknown fields; that takes version 2.
+
+- Recall of the decoding passes is not specified. There are two conformance levels instead: exact, which every implementation must meet, and decoding, optional and defined pass by pass through cases.
+
+- The conformance suite (410 cases) drives an implementation through one adapter program that exchanges JSON lines. honeyhook's adapter is a feature-gated command that calls the real code and is not in release builds. A small Python adapter that implements only the exact level shows the suite does not lean on honeyhook's internals.
+
+- Not in the suite: the MCP proxy's errors and quarantine, the Envoy filter, and the hook server's signature check. They are specified in text only.
+
 **Working defaults taken, v0.3 planning**
 
 - Secret-manager planters are not written per cloud. One `command` planter runs a command the user supplies, with the token on its standard input; it covers cloud secret managers, databases and wikis. Kubernetes is planted through `kubectl`. This keeps cloud SDKs out of the dependency tree.

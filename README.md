@@ -305,9 +305,9 @@ Allowlists go by path, so a real secret in a file that also holds a decoy is pas
 
 [skills/honeyhook/SKILL.md](skills/honeyhook/SKILL.md) tells a coding agent how to run these commands for you. It holds no logic of its own, and it tells the agent never to read a planted location or the manifest: an agent that sees token text gets its own session blocked.
 
-## Open spec (draft)
+## Open spec
 
-[docs/spec](docs/spec/README.md) describes the manifest format (plaintext, hashed, signed) and the verdict protocol (what each enforcement point answers, and the alert it raises), with test vectors, so that other tools can interoperate. It is a first draft and may change before 1.0.
+[docs/spec](docs/spec/README.md) is version 1.0 of an open specification: the manifest (plaintext, hashed, signed), the verdict protocol (what each enforcement point answers), the alert, the trace format and the placement file. [docs/spec/conformance](docs/spec/conformance/README.md) is a suite of 410 cases that any implementation can run through a small adapter; honeyhook passes all of it. No implementation outside this project exists yet.
 
 ## Benchmark
 
