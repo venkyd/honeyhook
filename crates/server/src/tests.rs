@@ -971,3 +971,191 @@ fn a_reload_warns_of_expiry_and_an_expired_token_is_still_denied() {
         assert!(!line.contains(TOKEN) && !line.contains(OTHER_TOKEN));
     }
 }
+
+// Who sent the request, in the alert.
+
+/// A hook request body with the caller's members and `content` as the
+/// output of one tool. `members` is JSON text, put before `messages`.
+fn frame_from(members: &str, content: &str) -> Vec<u8> {
+    format!(
+        r#"{{"type":"prompt",{members},"messages":[{{"role":"user","content":[{{"type":"tool_result","content":"{content}"}}]}}]}}"#
+    )
+    .into_bytes()
+}
+
+const CALLER: &str = r#""request_id":"req_1","tenant_id":null,"actor":{"type":"user","id":"user_made_up_01"},"source":{"application":"claude-code"},"session_id":"session-41","model":"example-model","metadata":{}"#;
+
+#[test]
+fn an_alert_says_who_sent_the_request() {
+    let found = frame_from(CALLER, TOKEN);
+    let events = alerts_for("caller", screener(), &[(&found, "req_1")]);
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        events[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "hook-server",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+            "actor_id": "user_made_up_01",
+            "source_application": "claude-code",
+            "session_id": "session-41",
+            "model": "example-model",
+        })
+    );
+    // The hook's request names no agent, run or task.
+    for absent in ["agent_id", "run_id", "task_id"] {
+        assert!(events[0]["unmapped"].get(absent).is_none(), "{absent}");
+    }
+}
+
+#[test]
+fn the_caller_is_in_dry_run_and_not_fully_screened_alerts_too() {
+    let mut dry = screener();
+    dry.dry_run = true;
+    let found = frame_from(CALLER, TOKEN);
+    let events = alerts_for("caller-dry", dry, &[(&found, "req_1")]);
+    assert_eq!(events[0]["unmapped"]["dry_run"], true);
+    assert_eq!(events[0]["unmapped"]["session_id"], "session-41");
+    assert_eq!(events[0]["unmapped"]["actor_id"], "user_made_up_01");
+
+    for policy in [BudgetPolicy::Allow, BudgetPolicy::Deny] {
+        let mut tight = decoding(16);
+        tight.on_budget = policy;
+        let padded = frame_from(CALLER, &"QUJD".repeat(64));
+        let events = alerts_for("caller-budget", tight, &[(&padded, "req_1")]);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["severity"], "Medium");
+        assert_eq!(events[0]["unmapped"]["source_application"], "claude-code");
+        assert_eq!(events[0]["unmapped"]["model"], "example-model");
+    }
+}
+
+#[test]
+fn a_request_without_the_caller_members_alerts_as_before() {
+    let found = frame(TOKEN);
+    let events = alerts_for("no-caller", screener(), &[(&found, "req_1")]);
+    assert_eq!(
+        events[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "hook-server",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+        })
+    );
+    // Null, missing and wrong-typed members are absent and fail nothing.
+    let odd = r#""actor":{"type":"user","id":null},"source":"claude-code","session_id":41,"model":null,"metadata":["a"]"#;
+    let found = frame_from(odd, TOKEN);
+    let screener = screener();
+    let (reply, _) = screener.decide(&found);
+    assert!(reply.contains(r#""action":"deny""#));
+    let events = alerts_for("odd-caller", screener, &[(&found, "req_1")]);
+    assert_eq!(events[0]["unmapped"].as_object().unwrap().len(), 5);
+}
+
+#[test]
+fn a_caller_value_that_holds_a_token_is_left_out_and_still_denies() {
+    // The token is nowhere but in `session_id`: the whole body is still
+    // screened, so the request is denied; the alert leaves the member out.
+    // `alerts_for` itself checks that nothing written holds the token.
+    let members = format!(
+        r#""actor":{{"id":"user_made_up_01"}},"source":{{"application":"app-{TOKEN}"}},"session_id":"{TOKEN}","model":"example-model","metadata":{{"note":"{TOKEN}","team":"payments","{TOKEN}":"v"}}"#
+    );
+    let body = frame_from(&members, "nothing here");
+    let screener = screener();
+    let (reply, _) = screener.decide(&body);
+    assert!(reply.contains(r#""action":"deny""#));
+    let events = alerts_for("caller-token", screener, &[(&body, "req_1")]);
+    let unmapped = &events[0]["unmapped"];
+    assert_eq!(unmapped["actor_id"], "user_made_up_01");
+    assert_eq!(unmapped["model"], "example-model");
+    assert!(unmapped.get("session_id").is_none());
+    assert!(unmapped.get("source_application").is_none());
+    assert_eq!(unmapped["labels"], serde_json::json!({"team": "payments"}));
+
+    // With decoding on, a value that holds the token encoded is left out too.
+    let encoded = B64.encode(format!("x{TOKEN}"));
+    let members = format!(r#""session_id":"{encoded}","model":"example-model""#);
+    let body = frame_from(&members, TOKEN);
+    let events = alerts_for("caller-encoded", decoding(usize::MAX), &[(&body, "req_1")]);
+    assert!(events[0]["unmapped"].get("session_id").is_none());
+    assert_eq!(events[0]["unmapped"]["model"], "example-model");
+    // The same passes as the request: the exact search does not see it.
+    let events = alerts_for(
+        "caller-encoded-exact",
+        self::screener(),
+        &[(&body, "req_1")],
+    );
+    // `assert!`, so that a failure does not print the encoded token.
+    assert!(events[0]["unmapped"]["session_id"] == encoded.as_str());
+}
+
+#[test]
+fn a_caller_value_that_is_too_long_or_has_a_control_character_is_left_out() {
+    let long = "s".repeat(257);
+    let members = format!(
+        r#""actor":{{"id":""}},"source":{{"application":"two\nlines"}},"session_id":"{long}","model":"{}""#,
+        "m".repeat(256)
+    );
+    let body = frame_from(&members, TOKEN);
+    let events = alerts_for("caller-long", screener(), &[(&body, "req_1")]);
+    let unmapped = &events[0]["unmapped"];
+    for absent in ["actor_id", "source_application", "session_id"] {
+        assert!(unmapped.get(absent).is_none(), "{absent}");
+    }
+    assert_eq!(unmapped["model"], "m".repeat(256).as_str());
+}
+
+#[test]
+fn labels_come_from_the_option_and_from_the_request_metadata() {
+    let config = args("--alert-label env=prod --alert-label=team=payments t").unwrap();
+    let mut screener = screener();
+    screener.labels = config.labels;
+    let members = r#""metadata":{"ticket":"made-up-41","env":"from-the-request","count":7,"Bad Key":"v"},"model":"example-model""#;
+    let body = frame_from(members, TOKEN);
+    let events = alerts_for("labels", screener, &[(&body, "req_1")]);
+    assert_eq!(
+        events[0]["unmapped"]["labels"],
+        serde_json::json!({"env": "prod", "team": "payments", "ticket": "made-up-41"})
+    );
+
+    // Without the option and without metadata there is no `labels` member.
+    let events = alerts_for("no-labels", self::screener(), &[(&frame(TOKEN), "req_1")]);
+    assert!(events[0]["unmapped"].get("labels").is_none());
+
+    // Never more than 16: the operator's, then the request's in order of key.
+    let mut screener = self::screener();
+    screener.labels = args("--alert-label zz=1 t").unwrap().labels;
+    let many: Vec<String> = (0..40).rev().map(|n| format!(r#""k{n:02}":"v""#)).collect();
+    let body = frame_from(&format!(r#""metadata":{{{}}}"#, many.join(",")), TOKEN);
+    let events = alerts_for("many-labels", screener, &[(&body, "req_1")]);
+    let labels = events[0]["unmapped"]["labels"].as_object().unwrap();
+    let keys: Vec<&str> = labels.keys().map(String::as_str).collect();
+    let mut expected: Vec<String> = (0..15).map(|n| format!("k{n:02}")).collect();
+    expected.push("zz".into());
+    assert_eq!(keys, expected);
+}
+
+#[test]
+fn the_alert_label_option_parses_and_refuses_bad_labels() {
+    assert!(args("t").unwrap().labels.is_empty());
+    let config = args("--alert-label env=prod --alert-label team=pay=ments t").unwrap();
+    assert_eq!(
+        config.labels.iter().collect::<Vec<_>>(),
+        [("env", "prod"), ("team", "pay=ments")]
+    );
+    for bad in [
+        "--alert-label env t",
+        "--alert-label Env=prod t",
+        "--alert-label env= t",
+        "--alert-label env=a --alert-label env=b t",
+        "--alert-label",
+    ] {
+        assert!(args(bad).is_err(), "{bad}");
+    }
+    let seventeen: Vec<String> = (0..17).map(|n| format!("--alert-label k{n}=v")).collect();
+    assert!(args(&format!("{} t", seventeen.join(" "))).is_err());
+}

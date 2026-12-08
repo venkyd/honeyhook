@@ -21,9 +21,9 @@ base64 = "0.23"
 hmac = "0.12"
 httparse = "1"
 sha2 = "0.10"
-
-[dev-dependencies]
-# To read back the alerts the tests write.
+# To read who sent a request out of its body, for the alert, without building
+# the body as a tree. Both are already in the tree through the core.
+serde = { version = "1", default-features = false, features = ["std"] }
 serde_json = "1"
 
 [lints]

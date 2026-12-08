@@ -23,6 +23,8 @@
 //! line, environment variables, tokens file and replies. See `USAGE` for what
 //! it adds.
 
+mod caller;
+
 use std::io::Read;
 use std::io::Write;
 use std::net::TcpListener;
@@ -39,6 +41,7 @@ use std::time::UNIX_EPOCH;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use caller::Caller;
 use hmac::Hmac;
 use hmac::Mac;
 use honeyhook_alert::Alerts;
@@ -50,8 +53,11 @@ use honeyhook_core::Passes;
 use honeyhook_core::Registry;
 use honeyhook_core::Verdict;
 use honeyhook_core::alert::Alert;
+use honeyhook_core::alert::AlertContext;
+use honeyhook_core::alert::AlertLabels;
 use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
+use honeyhook_core::alert::screen_context_value;
 use honeyhook_enforce::BudgetPolicy;
 use honeyhook_enforce::DENY_UNSCREENED;
 use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
@@ -62,6 +68,7 @@ use honeyhook_enforce::Options;
 use honeyhook_enforce::Reloadable;
 use honeyhook_enforce::Reloader;
 use honeyhook_enforce::UNSCREENED_REASON;
+use honeyhook_enforce::add_alert_label;
 use honeyhook_enforce::compile;
 use honeyhook_enforce::deny_reply;
 use honeyhook_enforce::refusal_reply;
@@ -126,6 +133,13 @@ options:
                              The target is stdout, file:<path>, or http://host:port/path;
                              repeat the option for more than one. Set HONEYHOOK_ALERT_SECRET
                              to a whsec_... secret to sign what is sent to an http target.
+  --alert-label <key=value>  add a label to every alert, under unmapped.labels: env=prod, say.
+                             Repeat the option for more, up to 16. A key is 1 to 64 characters
+                             from a-z, 0-9, _, . and -; a value is at most 256 bytes.
+                             An alert also says who sent the request (account id, application,
+                             session id, model) and carries the request's metadata as labels,
+                             when the request has them; a label given here wins over one
+                             from the request with the same key.
   --reload-secs <n>          look at the tokens file every n seconds and load it when it has
                              changed, without a restart. A file that does not load leaves the
                              tokens already in force. Replace the file by renaming a new one
@@ -144,6 +158,8 @@ struct Config {
     echo: bool,
     audit_reference_ids: bool,
     verdict_timeout: Option<Duration>,
+    /// `--alert-label`: the labels every alert carries.
+    labels: AlertLabels,
     /// The options this server shares with the other enforcement points.
     common: Options,
 }
@@ -158,6 +174,7 @@ impl Config {
             echo: true,
             audit_reference_ids: false,
             verdict_timeout: None,
+            labels: AlertLabels::new(),
             common: Options::new(),
         };
         config.common.limits.max_time = Some(HOOK_DECODE_TIME);
@@ -179,6 +196,7 @@ impl Config {
                     }
                     config.verdict_timeout = Some(Duration::from_millis(millis));
                 }
+                "--alert-label" => add_alert_label(&mut config.labels, &flag.value()?)?,
                 _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
@@ -210,6 +228,8 @@ struct Screener {
     on_budget: BudgetPolicy,
     /// Where alerts go, if anywhere.
     alerts: Option<Alerts>,
+    /// The labels every alert carries (`--alert-label`).
+    labels: AlertLabels,
     /// How many alerts have been raised, for their ids.
     alert_count: AtomicU64,
 }
@@ -240,6 +260,7 @@ impl Screener {
             dry_run: false,
             on_budget: BudgetPolicy::Deny,
             alerts: None,
+            labels: AlertLabels::new(),
             alert_count: AtomicU64::new(0),
         })
     }
@@ -324,27 +345,53 @@ impl Screener {
                     (reply, what)
                 }
                 BudgetPolicy::Allow => {
-                    self.alert(finding, Outcome::Allowed, request_id, reference, &matcher);
+                    self.alert(
+                        finding,
+                        Outcome::Allowed,
+                        body,
+                        request_id,
+                        reference,
+                        &matcher,
+                    );
                     let what = format!("{ALLOW} screening budget exceeded, not fully screened");
                     return (ALLOW.into(), what);
                 }
             },
         };
         if self.dry_run {
-            self.alert(finding, Outcome::DryRun, request_id, reference, &matcher);
+            self.alert(
+                finding,
+                Outcome::DryRun,
+                body,
+                request_id,
+                reference,
+                &matcher,
+            );
             (ALLOW.into(), format!("dry-run, would have answered {what}"))
         } else {
-            self.alert(finding, Outcome::Denied, request_id, reference, &matcher);
+            self.alert(
+                finding,
+                Outcome::Denied,
+                body,
+                request_id,
+                reference,
+                &matcher,
+            );
             (reply, what)
         }
     }
 
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
     /// queued is dropped, and the log says so.
+    ///
+    /// Who sent the request is read out of `body` here and nowhere else, so
+    /// a request that raises no alert does not pay for it. Each value is
+    /// screened with the matcher that screened the body before it is used.
     fn alert(
         &self,
         finding: Finding<'_>,
         outcome: Outcome,
+        body: &[u8],
         request_id: &str,
         reference: Option<&str>,
         matcher: &Matcher,
@@ -356,6 +403,30 @@ impl Screener {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         let count = self.alert_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let caller = Caller::of(body);
+        let screened = |value: &Option<String>| {
+            let value = value.as_deref()?;
+            screen_context_value(matcher, value).map(str::to_owned)
+        };
+        let (actor_id, source_application, session_id, model) = (
+            screened(&caller.actor_id),
+            screened(&caller.source_application),
+            screened(&caller.session_id),
+            screened(&caller.model),
+        );
+        // The operator's labels, then the request's `metadata` in what room
+        // they leave.
+        let mut labels = self.labels.clone();
+        for (key, value) in &caller.metadata {
+            labels.offer(matcher, key, value);
+        }
+        // The hook's request names no agent, run or task, so the alert has none.
+        let context = AlertContext::new()
+            .labels(&labels)
+            .actor_id(actor_id.as_deref())
+            .source_application(source_application.as_deref())
+            .session_id(session_id.as_deref())
+            .model(model.as_deref());
         let alert = Alert {
             time_ms,
             uid: &format!("hook-server-{time_ms}-{count}"),
@@ -367,7 +438,7 @@ impl Screener {
             finding,
             outcome,
         };
-        if !alerts.send(alert.to_ocsf_with_verdict_reference(reference)) {
+        if !alerts.send(alert.to_ocsf_with_context(reference, &context)) {
             log_line("alert dropped by at least one target: queue full or writer stopped");
         }
     }
@@ -477,6 +548,7 @@ fn main() {
     screener.echo = config.echo;
     screener.audit_reference_ids = config.audit_reference_ids;
     screener.verdict_timeout = config.verdict_timeout;
+    screener.labels = config.labels.clone();
     screener.dry_run = common.dry_run;
     screener.on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
     if !common.alerts.is_empty() {
