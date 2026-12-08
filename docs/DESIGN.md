@@ -108,6 +108,8 @@ The hook server and the Envoy filter write expiry warnings: a log line for each 
 
 ## Token lifecycle
 
+See the [CLI guide](CLI.md#lifecycle) for commands and examples.
+
 1. `honeyhook generate` makes tokens and records them in a manifest, and where they are to be planted in a placement file.
 2. `honeyhook plant` writes each token to its location. A placement's `surface` picks the planter: `file` (a line in a file), `kubernetes` (a key of a Secret, through `kubectl`) or `command` (a program named in the placement entry, which covers cloud secret managers, databases and wikis). A token leaves the CLI only into the planted file or on the standard input of `kubectl` or of that program, never in an argument or an environment variable, and what a child process prints is not passed on. A child that has not finished within `--timeout` is stopped.
 3. `honeyhook verify` checks each token is still where it was planted, on all three surfaces; a `command` placement needs a `check` command for that.
