@@ -812,6 +812,229 @@ async fn caller_context_is_in_dry_run_and_unscreened_alerts_and_bad_labels_are_r
     );
 }
 
+/// The caller-context members an alert's `unmapped` object has.
+fn members_in(unmapped: &Value) -> Vec<&'static str> {
+    [
+        "actor_id",
+        "source_application",
+        "session_id",
+        "model",
+        "agent_id",
+        "run_id",
+        "task_id",
+    ]
+    .into_iter()
+    .filter(|name| unmapped.get(name).is_some())
+    .collect()
+}
+
+#[tokio::test]
+async fn what_an_alert_takes_from_headers_is_screened_with_the_request_s_own_matcher_too() {
+    let name = HeaderName::from_static;
+    let matcher = |tokens: &str, passes: Passes| {
+        let registry = Registry::from_token_list(tokens).unwrap();
+        Matcher::for_registry(&registry)
+            .unwrap()
+            .with_passes(passes)
+    };
+    // Nothing makes the matcher for every tenant cover a tenant's own:
+    // 1. it searches exactly, the tenant's matcher decodes too;
+    // 2. it does not have the tenant's token at all.
+    // In both the request holds the token in the form its own matcher
+    // finds, in the body and in every header the alert reads.
+    let cases = [
+        (
+            "passes",
+            matcher(TOKEN_A, Passes::EXACT),
+            matcher(TOKEN_A, Passes::ALL),
+            TOKEN_A_BASE64,
+        ),
+        (
+            "tokens",
+            matcher(TOKEN_B, Passes::EXACT),
+            matcher(TOKEN_A, Passes::EXACT),
+            TOKEN_A,
+        ),
+    ];
+    for (case, all, own, carried) in cases {
+        let (alerts, path) = alert_file(&format!("own-matcher-{case}"));
+        let set = MatcherSet::new(all).with_tenant("payments", own);
+        let service = ScreenLayer::new(MatcherHandle::new(set), BudgetPolicy::Deny)
+            .alerts(Arc::clone(&alerts))
+            .tenant_header(name("x-tenant"))
+            .actor_header(name("x-actor"))
+            .session_header(name("x-session"))
+            .alert_label_header("note", name("x-note"))
+            .unwrap()
+            .alert_label_header("team", name("x-team"))
+            .unwrap()
+            .layer(Recorder::default());
+        let mut request = post(TestBody::of(&[carried.as_bytes()]));
+        for (header, value) in [
+            ("x-tenant", "payments"),
+            ("x-actor", carried),
+            ("x-session", "session-41"),
+            ("x-note", carried),
+            ("x-team", "payments"),
+            ("x-request-id", carried),
+        ] {
+            request
+                .headers_mut()
+                .insert(header, HeaderValue::from_str(value).unwrap());
+        }
+        let (status, _) = send(&service, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{case}");
+        drop(service);
+        let text = written(alerts, path);
+        // Booleans, so that a failure prints no token text.
+        assert!(!text.contains(carried), "{case}: the alert holds the token");
+        let events = events(&text);
+        assert!(events.len() == 1, "{case}");
+        let unmapped = &events[0]["unmapped"];
+        assert!(members_in(unmapped) == ["session_id"], "{case}: the member");
+        assert!(
+            unmapped["labels"] == serde_json::json!({"team": "payments"}),
+            "{case}: the label"
+        );
+        assert!(
+            events[0]["metadata"].get("correlation_uid").is_none(),
+            "{case}: the reference"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_header_with_another_tenant_s_token_or_a_piece_of_one_is_left_out() {
+    let name = HeaderName::from_static;
+    let manifest = format!(
+        r#"{{"version":1,"tokens":[
+            {{"id":"pay-1","tenant":"payments","token":"{TOKEN_A}"}},
+            {{"id":"search-1","tenant":"search","token":"{TOKEN_B}"}}
+        ]}}"#
+    );
+    let registry = Registry::from_manifest(manifest.as_bytes()).unwrap();
+    let set = MatcherSet::from_registry(&registry, Passes::EXACT, Limits::default()).unwrap();
+    let (alerts, path) = alert_file("other-tenant");
+    let service = ScreenLayer::new(MatcherHandle::new(set), BudgetPolicy::Deny)
+        .alerts(Arc::clone(&alerts))
+        .tenant_header(name("x-tenant"))
+        .actor_header(name("x-actor"))
+        .session_header(name("x-session"))
+        .model_header(name("x-model"))
+        .agent_header(name("x-agent"))
+        .alert_label("env", "prod")
+        .unwrap()
+        .alert_label_header("note", name("x-note"))
+        .unwrap()
+        .layer(Recorder::default());
+    let (first, second) = TOKEN_B.split_at(TOKEN_B.len() / 2);
+    let requests = [
+        // The other tenant's whole token in one header.
+        vec![("x-actor", TOKEN_B), ("x-session", "session-41")],
+        // That token cut in two, in headers written one after the other.
+        vec![
+            ("x-actor", "user_made_up_01"),
+            ("x-session", first),
+            ("x-model", second),
+        ],
+        // The same two pieces with another value between them.
+        vec![
+            ("x-session", first),
+            ("x-model", "example-model"),
+            ("x-agent", second),
+        ],
+        // The second piece in a label: `note` is written before its value.
+        vec![("x-session", first), ("x-note", second)],
+    ];
+    for headers in requests {
+        let mut request = post(TestBody::of(&[TOKEN_A.as_bytes()]));
+        request
+            .headers_mut()
+            .insert("x-tenant", HeaderValue::from_static("payments"));
+        for (header, value) in headers {
+            request
+                .headers_mut()
+                .insert(header, HeaderValue::from_str(value).unwrap());
+        }
+        let (status, reply) = send(&service, request).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(reference_id(&reply), "pay-1");
+    }
+    drop(service);
+    let text = written(alerts, path);
+    assert!(!text.contains(TOKEN_B) && !text.contains(TOKEN_A));
+    let events = events(&text);
+    assert!(events.len() == 4);
+    let unmapped = |index: usize| &events[index]["unmapped"];
+    assert!(
+        members_in(unmapped(0)) == ["session_id"],
+        "another tenant's token"
+    );
+    // Joined, the values hold the token: everything from the request goes,
+    // and the label the operator set stays.
+    assert!(members_in(unmapped(1)).is_empty(), "a token in two headers");
+    assert!(unmapped(1)["labels"] == serde_json::json!({"env": "prod"}));
+    assert!(
+        members_in(unmapped(2)) == ["session_id", "model", "agent_id"],
+        "pieces that do not meet"
+    );
+    assert!(
+        members_in(unmapped(3)) == ["session_id"],
+        "a piece in a label"
+    );
+    assert!(unmapped(3)["labels"].as_object().unwrap().len() == 2);
+}
+
+#[tokio::test]
+async fn caller_context_is_in_budget_oversized_and_unreadable_alerts() {
+    let name = HeaderName::from_static;
+    let registry = Registry::from_token_list(TOKEN_A).unwrap();
+    let limits = Limits {
+        max_depth: 2,
+        max_decoded_bytes: 1024,
+        max_time: None,
+    };
+    let set = MatcherSet::from_registry(&registry, Passes::ALL, limits).unwrap();
+    let (alerts, path) = alert_file("context-unscreened");
+    let service = ScreenLayer::new(MatcherHandle::new(set), BudgetPolicy::Deny)
+        .max_body_bytes(8192)
+        .alerts(Arc::clone(&alerts))
+        .session_header(name("x-session"))
+        .alert_label_header("ticket", name("x-ticket"))
+        .unwrap()
+        .layer(Recorder::default());
+    let with_context = |body: TestBody| {
+        let mut request = post(body);
+        let headers = request.headers_mut();
+        headers.insert("x-session", HeaderValue::from_static("session-41"));
+        headers.insert("x-ticket", HeaderValue::from_static("made-up-41"));
+        request
+    };
+    // Over the decode budget, over the size limit, and a body that fails.
+    let over_budget = "BwcH".repeat(1000);
+    let oversized = vec![b'a'; 9000];
+    let bodies = [
+        (TestBody::of(&[over_budget.as_bytes()]), "budget-exceeded"),
+        (TestBody::of(&[&oversized]), "body-too-large"),
+        (
+            TestBody::steps(vec![Step::Data(Bytes::from_static(b"start")), Step::Fail]),
+            "body-unreadable",
+        ),
+    ];
+    for (body, expected) in bodies {
+        let (_, reply) = send(&service, with_context(body)).await;
+        assert_eq!(reference_id(&reply), expected);
+    }
+    drop(service);
+    let events = events(&written(alerts, path));
+    assert_eq!(events.len(), 3);
+    for event in &events {
+        assert_eq!(event["severity"], "Medium");
+        assert_eq!(event["unmapped"]["session_id"], "session-41");
+        assert_eq!(event["unmapped"]["labels"]["ticket"], "made-up-41");
+    }
+}
+
 #[tokio::test]
 async fn the_tenant_header_chooses_whose_tokens_are_checked() {
     let manifest = format!(

@@ -99,11 +99,23 @@
 //! is set by default, and the alert is then what it was without them.
 //!
 //! A header's value is used only if the request has the header exactly
-//! once, the value is UTF-8, it is 1 to 256 bytes without control
-//! characters, and the matcher finds no token in it (it is screened as the
-//! request reference is, against every tenant's tokens). Otherwise the
-//! member is left out; a value is never cut short. The headers are read
-//! only when an alert is written.
+//! once, the value is UTF-8, it is 1 to 256 bytes without control or
+//! invisible format characters, and no matcher finds anything in it.
+//! Otherwise the member is left out; a value is never cut short. The headers
+//! are read only when an alert is written.
+//!
+//! These values, and the request reference, are screened twice when the two
+//! differ: with the matcher for every tenant's tokens, and with the matcher
+//! the request's own body was screened with, which a [`MatcherSet`] lets
+//! have other tokens, passes or limits. Both must allow the value. The
+//! values that pass are then screened once more joined together, so that a
+//! token cut in pieces across several headers is not written in pieces: if
+//! that finds anything, the alert carries none of them.
+//!
+//! "Anything" includes running out of decode budget. With small
+//! [`Limits`](honeyhook_core::Limits), a clean value that looks like base64
+//! or hex (a 48-character hexadecimal trace id, say) can itself exceed the
+//! budget when it is screened, and is then left out.
 //!
 //! Whoever sets these headers decides what the alert says. They describe
 //! the caller; they do not authenticate it. Use headers that the gateway's
@@ -361,8 +373,9 @@ impl ScreenLayer {
     }
 
     /// Sets the request header whose value goes into an alert as the
-    /// request's reference. A value that is not printable ASCII, or that
-    /// itself holds a token, is left out.
+    /// request's reference. A value that is not printable ASCII, or in
+    /// which the matcher for every tenant or the request's own matcher finds
+    /// anything, is left out.
     pub fn request_id_header(mut self, name: HeaderName) -> Self {
         self.settings.request_id_header = name;
         self
@@ -441,8 +454,9 @@ impl ScreenLayer {
     /// Unlike the other settings this can fail, because a label has rules
     /// and a mistake in one should stop the program at start: the key is 1
     /// to 64 characters from `a-z`, `0-9`, `_`, `.` and `-` and starts with
-    /// a letter or a digit; the value is 1 to 256 bytes without control
-    /// characters; a key is set once; and there are at most 16.
+    /// a letter or a digit; the value is 1 to 256 bytes without control or
+    /// invisible format characters; a key is set once; and there are at
+    /// most 16.
     pub fn alert_label(mut self, key: &str, value: &str) -> Result<Self, AlertLabelError> {
         self.settings.labels.set(key, value)?;
         Ok(self)
@@ -603,17 +617,11 @@ where
     // matcher in memory.
     let (decision, ended) = {
         let set = settings.matchers.current();
-        // A reference that holds a token would put the token in the alert.
-        let reference = parts
-            .headers
-            .get(&settings.request_id_header)
-            .and_then(|value| value.to_str().ok())
-            .filter(|value| !value.is_empty())
-            .filter(|value| matches!(set.all().scan(value.as_bytes()), Verdict::Allow));
+        let matcher = set.matcher_for(tenant(&settings, &parts.headers));
         let origin = Origin {
-            reference,
             headers: &parts.headers,
             all: set.all(),
+            own: matcher,
         };
         let origin = &origin;
         if has_content_coding(&parts.headers) {
@@ -621,7 +629,6 @@ where
             // is passed on as it arrives.
             (settings.unscreened(Unscreened::Encoded, origin), false)
         } else {
-            let matcher = set.matcher_for(tenant(&settings, &parts.headers));
             match read(matcher, settings.max_body_bytes, body.as_mut(), &mut held).await {
                 Read::Failed => (settings.unscreened(Unscreened::Unreadable, origin), false),
                 Read::Done {
@@ -644,15 +651,17 @@ where
     }
 }
 
-/// What an alert says about where a request came from.
+/// Where an alert finds what it says about the request it came from, and
+/// what that is screened with. Nothing is read or screened until an alert
+/// is written.
 struct Origin<'a> {
-    /// The request's reference, already screened.
-    reference: Option<&'a str>,
-    /// The request's headers, from which the caller context is read if an
-    /// alert is written.
+    /// The request's headers.
     headers: &'a HeaderMap,
-    /// The matcher for every tenant's tokens, which screens what is read.
+    /// The matcher for every tenant's tokens.
     all: &'a Matcher,
+    /// The matcher the request's own body is screened with. Nothing makes
+    /// it a part of `all`: it can have other tokens, passes and limits.
+    own: &'a Matcher,
 }
 
 impl<'a> Origin<'a> {
@@ -667,10 +676,31 @@ impl<'a> Origin<'a> {
         std::str::from_utf8(value.as_bytes()).ok()
     }
 
-    /// The value of the header `name`, if one is named, as caller context
-    /// that is safe to put in an alert.
-    fn context(&self, name: Option<&HeaderName>) -> Option<&'a str> {
-        screen_context_value(self.all, self.header(name?)?)
+    /// The value of the header `name`, if one is named. Not yet screened.
+    fn named(&self, name: Option<&HeaderName>) -> Option<&'a str> {
+        self.header(name?)
+    }
+
+    /// The matchers that must each allow whatever the alert takes from the
+    /// request: the one for every tenant and the request's own, once if they
+    /// are the same matcher.
+    fn matchers(&self) -> impl Iterator<Item = &'a Matcher> {
+        let own = (!std::ptr::eq(self.all, self.own)).then_some(self.own);
+        std::iter::once(self.all).chain(own)
+    }
+
+    /// The request's reference: the first value of the header `name`, if it
+    /// is printable ASCII and no matcher finds anything in it. A reference
+    /// that holds a token would put the token in the alert.
+    fn reference(&self, name: &HeaderName) -> Option<&'a str> {
+        self.headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .filter(|value| !value.is_empty())
+            .filter(|value| {
+                self.matchers()
+                    .all(|matcher| matches!(matcher.scan(value.as_bytes()), Verdict::Allow))
+            })
     }
 }
 
@@ -944,26 +974,39 @@ impl Settings {
             time_ms,
             uid: &format!("{ENFORCEMENT_POINT}-{time_ms}-{count}"),
             enforcement_point: ENFORCEMENT_POINT,
-            request_reference: origin.reference,
+            // Read and screened only here, as the caller context is, so a
+            // request that raises no alert does not pay.
+            request_reference: origin.reference(&self.request_id_header),
             finding,
             outcome,
         };
-        // Read only here, so a request that raises no alert does not pay.
         let mut labels = self.labels.clone();
         for (key, name) in &self.label_headers {
-            if let Some(value) = origin.header(name) {
+            // Every matcher must allow the value: the first through `offer`,
+            // which looks at the key too, and any other here.
+            let clean = |value: &&str| {
+                origin
+                    .matchers()
+                    .skip(1)
+                    .all(|matcher| screen_context_value(matcher, value).is_some())
+            };
+            if let Some(value) = origin.header(name).filter(clean) {
                 labels.offer(origin.all, key, value);
             }
         }
-        let context = AlertContext::new()
-            .actor_id(origin.context(self.actor_header.as_ref()))
-            .source_application(origin.context(self.source_application_header.as_ref()))
-            .session_id(origin.context(self.session_header.as_ref()))
-            .model(origin.context(self.model_header.as_ref()))
-            .agent_id(origin.context(self.agent_header.as_ref()))
-            .run_id(origin.context(self.run_header.as_ref()))
-            .task_id(origin.context(self.task_header.as_ref()))
+        let mut context = AlertContext::new()
+            .actor_id(origin.named(self.actor_header.as_ref()))
+            .source_application(origin.named(self.source_application_header.as_ref()))
+            .session_id(origin.named(self.session_header.as_ref()))
+            .model(origin.named(self.model_header.as_ref()))
+            .agent_id(origin.named(self.agent_header.as_ref()))
+            .run_id(origin.named(self.run_header.as_ref()))
+            .task_id(origin.named(self.task_header.as_ref()))
             .labels(&labels);
+        // Each value alone, then all of them joined, with each matcher.
+        for matcher in origin.matchers() {
+            context = context.screened(matcher);
+        }
         if !alerts.send(alert.to_ocsf_with_context(None, &context)) {
             self.log("alert dropped: the alert queue is full or the alert writer has stopped");
         }
