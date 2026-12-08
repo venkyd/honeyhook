@@ -1,8 +1,6 @@
 # honeyhook
 
-honeyhook catches an AI agent reading something it had no reason to touch.
-
-You plant decoy secrets (honeytokens) in places no task needs: a fake key in an old config file, a made-up credential in a Kubernetes Secret. Nothing legitimate ever reads them. honeyhook then watches the traffic going to the model, and when a decoy's text turns up in a request, it blocks that request before the model sees it and sends an alert to your security team.
+honeyhook is a tripwire for AI agents. It tells you, and stops the request, the moment an agent picks up something it had no reason to touch.
 
 [Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
@@ -10,9 +8,21 @@ You plant decoy secrets (honeytokens) in places no task needs: a fake key in an 
 
 ## Why
 
-Agents are given wide access so that they can be useful, and it is hard to know what they read. An agent can wander outside its task, follow an instruction injected into a web page or a document, or sweep up a credentials file while exploring. Permission systems limit what it can reach; they do not tell you when it reached for something it should not have.
+**You hired a very fast assistant and gave it the keys.** An AI agent is useful because it can open your files, run your commands and read your systems. It works at a speed nobody can watch.
 
-A decoy does. Because no task needs it, a decoy in a model request is a clear signal with almost no false alarms, and the check is plain string matching: there is no model in the detection path, so the answer is the same every time.
+**Today you have locks and cameras.** Permissions are the locks: they decide which rooms the agent may enter. Logs are the cameras: they record everything, and nobody has time to watch the tape. Neither one tells you the thing you most want to know: *did it just go somewhere it should not have?*
+
+**Shops solved this long ago.** They do not watch every customer. They put a tag on the goods, and an alarm rings at the door only when a tag leaves without being paid for.
+
+**honeyhook does the same for agents, in three steps.**
+
+1. **Tag.** Plant a few fake secrets (decoys) where no real task ever needs to look: a made-up key in an old config file, a pretend password in a store of real ones.
+2. **Watch the door.** Everything an agent reads has to go to the model before the agent can act on it. honeyhook sits at that door.
+3. **Ring.** If a decoy's text is in the request, the agent read something it should not have. honeyhook blocks the request before the model sees it and alerts your security team.
+
+**Why this works.** Nothing legitimate reads a decoy, so the alarm stays silent in normal work and means something when it rings. The check is plain text matching, with no AI in it, so it gives the same answer every time, costs almost nothing, and works the same whichever company's model is behind the door.
+
+**What it is not.** A tag at the door does not stop a thief who knows about tags and removes them. honeyhook catches the agent that wanders, over-reaches or is tricked by an injected instruction. It does not catch one that deliberately disguises what it read. [The figures are below.](#what-it-catches-and-what-it-misses)
 
 ## Where it helps
 
