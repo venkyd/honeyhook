@@ -50,6 +50,11 @@ jobs:
           name: alerts-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alerts.jsonl
           if-no-files-found: ignore
+      # The analyst's view without a Splunk: a table on the run's summary
+      # page, with the link back to this attempt.
+      - name: Show the alert on the run's summary page
+        if: always()
+        run: python demo/ci-attribution/summary.py "$RUNNER_TEMP/alerts.jsonl" >> "$GITHUB_STEP_SUMMARY"
       # Only when the repository has both secrets; otherwise the alert is in
       # the job log and the artifact. If Splunk cannot be reached the step
       # is marked failed and the job goes on to its own, purposeful failure.

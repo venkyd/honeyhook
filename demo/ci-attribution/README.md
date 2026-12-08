@@ -62,6 +62,7 @@ The values follow the alert spec's rules for [caller context](../../docs/spec/al
 
 [`.github/workflows/demo-ci-attribution.yml`](../../.github/workflows/demo-ci-attribution.yml) is started by hand (Actions, "demo-ci-attribution", "Run workflow"). It runs `run.sh` with the job's real values, keeps `alerts.jsonl` as the artifact `alerts-attempt-N`, and then **fails on purpose**: a red run is the demo working.
 
+- The run's summary page shows the alert as a table: repository, workflow, job, run, attempt, agent, decoy, and a link to the attempt. That is the analyst's view with no Splunk at all.
 - The alert's `run_id` is the run's ID, and `run_url` opens the failed attempt.
 - "Re-run failed jobs" gives a second alert with the same `run_id` and `run_attempt` raised to 2.
 
