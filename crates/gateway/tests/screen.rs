@@ -19,7 +19,7 @@ use bytes::Bytes;
 use honeyhook_alert::{Alerts, Target};
 use honeyhook_core::{Limits, Matcher, Passes, Registry};
 use honeyhook_gateway::{
-    BudgetPolicy, MatcherHandle, MatcherSet, Screen, ScreenLayer, ScreenedBody,
+    AlertLabelError, BudgetPolicy, MatcherHandle, MatcherSet, Screen, ScreenLayer, ScreenedBody,
 };
 use http::{HeaderMap, HeaderName, HeaderValue, Request, Response, StatusCode};
 use http_body::{Body, Frame};
@@ -598,6 +598,218 @@ async fn an_alert_names_the_token_by_id_and_carries_the_request_reference() {
     uids.sort_unstable();
     uids.dedup();
     assert_eq!(uids.len(), 4);
+}
+
+#[tokio::test]
+async fn an_alert_says_who_made_the_request_when_headers_are_named_for_it() {
+    let (alerts, path) = alert_file("context");
+    let recorder = Recorder::default();
+    let name = HeaderName::from_static;
+    let service = layer(Passes::ALL, BudgetPolicy::Deny)
+        .alerts(Arc::clone(&alerts))
+        .actor_header(name("x-actor"))
+        .source_application_header(name("x-app"))
+        .session_header(name("x-session"))
+        .model_header(name("x-model"))
+        .agent_header(name("x-agent"))
+        .run_header(name("x-run"))
+        .task_header(name("x-task"))
+        .alert_label("env", "prod")
+        .unwrap()
+        .alert_label("team", "payments")
+        .unwrap()
+        .alert_label_header("ticket", name("x-ticket"))
+        .unwrap()
+        .alert_label_header("team", name("x-team"))
+        .unwrap()
+        .layer(recorder.clone());
+
+    let request = |headers: &[(&'static str, &[u8])], body: &str| {
+        let mut request = post(TestBody::of(&[body.as_bytes()]));
+        for (header, value) in headers {
+            request
+                .headers_mut()
+                .append(*header, HeaderValue::from_bytes(value).unwrap());
+        }
+        request
+    };
+    let plain = format!("KEY={TOKEN_A}");
+    let long = "s".repeat(257);
+    let holds_token = format!("session-{TOKEN_A}");
+
+    // 1: every header, once.
+    send(
+        &service,
+        request(
+            &[
+                ("x-actor", b"user_made_up_01"),
+                ("x-app", b"claude-code"),
+                ("x-agent", b"build-fixer"),
+                ("x-run", b"run-0007"),
+                ("x-session", b"session-41"),
+                ("x-task", b"nightly-triage"),
+                ("x-model", b"example-model"),
+                ("x-ticket", b"made-up-41"),
+                ("x-team", b"from-the-request"),
+            ],
+            &plain,
+        ),
+    )
+    .await;
+    // 2: values that may not be used: a token, plain and encoded; too long;
+    // repeated; not UTF-8; empty; a control character. The model is fine.
+    send(
+        &service,
+        request(
+            &[
+                ("x-actor", holds_token.as_bytes()),
+                ("x-agent", TOKEN_A_BASE64.as_bytes()),
+                ("x-session", long.as_bytes()),
+                ("x-task", b"one"),
+                ("x-task", b"two"),
+                ("x-model", "mod\u{e8}le-7".as_bytes()),
+                ("x-ticket", &[0xff, 0xfe]),
+            ],
+            &plain,
+        ),
+    )
+    .await;
+    send(
+        &service,
+        request(
+            &[
+                ("x-actor", b""),
+                ("x-app", b"a\tb"),
+                ("x-run", TOKEN_A.as_bytes()),
+                ("x-ticket", TOKEN_A.as_bytes()),
+            ],
+            &plain,
+        ),
+    )
+    .await;
+    // 4: a clean request with the headers raises no alert.
+    let (status, _) = send(
+        &service,
+        request(&[("x-actor", b"user_made_up_01")], "clean"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    drop(service);
+    let text = written(alerts, path);
+    assert!(!text.contains(TOKEN_A), "an alert holds the token");
+    assert!(
+        !text.contains(TOKEN_A_BASE64),
+        "an alert holds the encoded token"
+    );
+    let events = events(&text);
+    assert_eq!(events.len(), 3);
+    assert_eq!(
+        events[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "gateway",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+            "actor_id": "user_made_up_01",
+            "source_application": "claude-code",
+            "session_id": "session-41",
+            "model": "example-model",
+            "agent_id": "build-fixer",
+            "run_id": "run-0007",
+            "task_id": "nightly-triage",
+            // The label set in code wins over the header's.
+            "labels": {"env": "prod", "team": "payments", "ticket": "made-up-41"},
+        })
+    );
+    let fixed = serde_json::json!({"env": "prod", "team": "payments"});
+    let unmapped = events[1]["unmapped"].as_object().unwrap();
+    assert_eq!(unmapped["model"], "mod\u{e8}le-7");
+    assert_eq!(unmapped["labels"], fixed);
+    assert_eq!(unmapped.len(), 7, "five members, the model and the labels");
+    let unmapped = events[2]["unmapped"].as_object().unwrap();
+    assert_eq!(unmapped["labels"], fixed);
+    assert_eq!(unmapped.len(), 6);
+}
+
+#[tokio::test]
+async fn caller_context_is_in_dry_run_and_unscreened_alerts_and_bad_labels_are_refused() {
+    let (alerts, path) = alert_file("context-dry");
+    let recorder = Recorder::default();
+    let name = HeaderName::from_static;
+    let service = layer(Passes::EXACT, BudgetPolicy::Allow)
+        .alerts(Arc::clone(&alerts))
+        .dry_run(true)
+        .session_header(name("x-session"))
+        .layer(recorder.clone());
+    let mut found = post(TestBody::of(&[TOKEN_A.as_bytes()]));
+    found
+        .headers_mut()
+        .insert("x-session", HeaderValue::from_static("session-41"));
+    let mut encoded = post(TestBody::of(&[b"compressed"]));
+    encoded
+        .headers_mut()
+        .insert("x-session", HeaderValue::from_static("session-42"));
+    encoded
+        .headers_mut()
+        .insert("content-encoding", HeaderValue::from_static("gzip"));
+    send(&service, found).await;
+    send(&service, encoded).await;
+    drop(service);
+    let events = events(&written(alerts, path));
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["unmapped"]["dry_run"], true);
+    assert_eq!(events[0]["unmapped"]["session_id"], "session-41");
+    assert_eq!(events[1]["severity"], "Medium");
+    assert_eq!(events[1]["unmapped"]["session_id"], "session-42");
+
+    let base = || layer(Passes::EXACT, BudgetPolicy::Deny);
+    assert_eq!(
+        base().alert_label("Env", "prod").unwrap_err(),
+        AlertLabelError::Key
+    );
+    assert_eq!(
+        base().alert_label("env", "").unwrap_err(),
+        AlertLabelError::Value
+    );
+    assert_eq!(
+        base()
+            .alert_label("env", "a")
+            .unwrap()
+            .alert_label("env", "b")
+            .unwrap_err(),
+        AlertLabelError::Duplicate
+    );
+    assert_eq!(
+        base()
+            .alert_label_header("no spaces", name("x-a"))
+            .unwrap_err(),
+        AlertLabelError::Key
+    );
+    assert_eq!(
+        base()
+            .alert_label_header("a", name("x-a"))
+            .unwrap()
+            .alert_label_header("a", name("x-b"))
+            .unwrap_err(),
+        AlertLabelError::Duplicate
+    );
+    let mut many = base();
+    for n in 0..16 {
+        many = many.alert_label(&format!("k{n}"), "v").unwrap();
+        many = many
+            .alert_label_header(&format!("h{n}"), name("x-a"))
+            .unwrap();
+    }
+    assert_eq!(
+        many.clone().alert_label("more", "v").unwrap_err(),
+        AlertLabelError::TooMany
+    );
+    assert_eq!(
+        many.alert_label_header("more", name("x-a")).unwrap_err(),
+        AlertLabelError::TooMany
+    );
 }
 
 #[tokio::test]

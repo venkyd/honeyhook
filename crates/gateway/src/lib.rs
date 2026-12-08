@@ -82,6 +82,34 @@
 //! against. Use a header that the gateway's own trusted front end sets or
 //! overwrites, never one a client can send unchanged.
 //!
+//! # Who made the request
+//!
+//! An alert can say who and what made the request, when the gateway's own
+//! front end puts that in request headers. Name the headers with
+//! [`ScreenLayer::actor_header`],
+//! [`ScreenLayer::source_application_header`],
+//! [`ScreenLayer::session_header`], [`ScreenLayer::model_header`],
+//! [`ScreenLayer::agent_header`], [`ScreenLayer::run_header`] and
+//! [`ScreenLayer::task_header`]; their values become the alert's
+//! `unmapped.actor_id`, `source_application`, `session_id`, `model`,
+//! `agent_id`, `run_id` and `task_id`.
+//! [`ScreenLayer::alert_label`] adds a fixed label to every alert, and
+//! [`ScreenLayer::alert_label_header`] one whose value is read from a
+//! header; labels are written as the object `unmapped.labels`. None of these
+//! is set by default, and the alert is then what it was without them.
+//!
+//! A header's value is used only if the request has the header exactly
+//! once, the value is UTF-8, it is 1 to 256 bytes without control
+//! characters, and the matcher finds no token in it (it is screened as the
+//! request reference is, against every tenant's tokens). Otherwise the
+//! member is left out; a value is never cut short. The headers are read
+//! only when an alert is written.
+//!
+//! Whoever sets these headers decides what the alert says. They describe
+//! the caller; they do not authenticate it. Use headers that the gateway's
+//! own trusted front end sets or overwrites, and treat a header a client
+//! can send unchanged as that client's own claim.
+//!
 //! # Where the scanning runs
 //!
 //! Scanning is CPU work and it runs inline, on the task that polls the
@@ -123,7 +151,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
 use honeyhook_alert::Alerts;
-use honeyhook_core::alert::{Alert, Finding, Outcome};
+use honeyhook_core::alert::{
+    Alert, AlertContext, AlertLabels, Finding, MAX_LABELS, Outcome, label_key_fits,
+    screen_context_value,
+};
 use honeyhook_core::{Matcher, Pass, Verdict};
 use honeyhook_enforce::{BUDGET_EXCEEDED, UNSCREENED_REASON, deny_reply, refusal_reply};
 use http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE};
@@ -132,6 +163,7 @@ use http_body::{Body, Frame};
 use tower::{Layer, Service};
 
 pub use body::{ResponseBody, ScreenedBody};
+pub use honeyhook_core::alert::AlertLabelError;
 pub use matchers::{MatcherHandle, MatcherSet};
 
 /// The largest body screened unless [`ScreenLayer::max_body_bytes`] says
@@ -199,6 +231,18 @@ struct Settings {
     alerts: Option<Arc<Alerts>>,
     request_id_header: HeaderName,
     tenant_header: Option<HeaderName>,
+    /// The headers an alert's caller context is read from.
+    actor_header: Option<HeaderName>,
+    source_application_header: Option<HeaderName>,
+    session_header: Option<HeaderName>,
+    model_header: Option<HeaderName>,
+    agent_header: Option<HeaderName>,
+    run_header: Option<HeaderName>,
+    task_header: Option<HeaderName>,
+    /// The labels every alert carries.
+    labels: AlertLabels,
+    /// Labels whose value is read from a request header: key, then header.
+    label_headers: Vec<(String, HeaderName)>,
     report: Option<Report>,
     /// Numbers the alerts, so each has its own id.
     alert_count: Arc<AtomicU64>,
@@ -214,6 +258,15 @@ impl fmt::Debug for Settings {
             .field("alerts", &self.alerts.is_some())
             .field("request_id_header", &self.request_id_header)
             .field("tenant_header", &self.tenant_header)
+            .field("actor_header", &self.actor_header)
+            .field("source_application_header", &self.source_application_header)
+            .field("session_header", &self.session_header)
+            .field("model_header", &self.model_header)
+            .field("agent_header", &self.agent_header)
+            .field("run_header", &self.run_header)
+            .field("task_header", &self.task_header)
+            .field("labels", &self.labels)
+            .field("label_headers", &self.label_headers)
             .finish_non_exhaustive()
     }
 }
@@ -232,7 +285,8 @@ impl ScreenLayer {
     ///
     /// Everything else has a default: bodies up to
     /// [`DEFAULT_MAX_BODY_BYTES`], no dry run, no token in the deny reply, no
-    /// alerts, the request reference from `x-request-id`, no tenant header.
+    /// alerts, the request reference from `x-request-id`, no tenant header,
+    /// and no caller context or labels in alerts.
     pub fn new(matchers: MatcherHandle, on_budget_exceeded: BudgetPolicy) -> Self {
         Self {
             settings: Settings {
@@ -244,6 +298,15 @@ impl ScreenLayer {
                 alerts: None,
                 request_id_header: HeaderName::from_static(DEFAULT_REQUEST_ID_HEADER),
                 tenant_header: None,
+                actor_header: None,
+                source_application_header: None,
+                session_header: None,
+                model_header: None,
+                agent_header: None,
+                run_header: None,
+                task_header: None,
+                labels: AlertLabels::new(),
+                label_headers: Vec::new(),
                 report: None,
                 alert_count: Arc::new(AtomicU64::new(0)),
             },
@@ -310,6 +373,109 @@ impl ScreenLayer {
     pub fn tenant_header(mut self, name: HeaderName) -> Self {
         self.settings.tenant_header = Some(name);
         self
+    }
+
+    /// Sets the request header whose value goes into an alert as the account
+    /// that made the request, an opaque id (`unmapped.actor_id`). See
+    /// [Who made the request](crate#who-made-the-request) for when a value
+    /// is used and who may be trusted to set it: the header describes the
+    /// caller and does not authenticate it.
+    pub fn actor_header(mut self, name: HeaderName) -> Self {
+        self.settings.actor_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the
+    /// product or application the request came through, as it names itself
+    /// (`unmapped.source_application`). The same rules as
+    /// [`actor_header`](Self::actor_header).
+    pub fn source_application_header(mut self, name: HeaderName) -> Self {
+        self.settings.source_application_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the agent
+    /// that made the request, as the host names it (`unmapped.agent_id`).
+    /// The same rules as [`actor_header`](Self::actor_header).
+    pub fn agent_header(mut self, name: HeaderName) -> Self {
+        self.settings.agent_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the id of
+    /// one run of the agent (`unmapped.run_id`). The same rules as
+    /// [`actor_header`](Self::actor_header).
+    pub fn run_header(mut self, name: HeaderName) -> Self {
+        self.settings.run_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the id of
+    /// the conversation or session the request belongs to
+    /// (`unmapped.session_id`). The same rules as
+    /// [`actor_header`](Self::actor_header).
+    pub fn session_header(mut self, name: HeaderName) -> Self {
+        self.settings.session_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the id of
+    /// the task the run is for (`unmapped.task_id`). The same
+    /// rules as [`actor_header`](Self::actor_header).
+    pub fn task_header(mut self, name: HeaderName) -> Self {
+        self.settings.task_header = Some(name);
+        self
+    }
+
+    /// Sets the request header whose value goes into an alert as the model
+    /// the request was going to (`unmapped.model`). The same rules as
+    /// [`actor_header`](Self::actor_header).
+    pub fn model_header(mut self, name: HeaderName) -> Self {
+        self.settings.model_header = Some(name);
+        self
+    }
+
+    /// Adds a label that every alert carries, under `unmapped.labels`:
+    /// `env` and `prod`, say. An alert carries at most 16 labels.
+    ///
+    /// Unlike the other settings this can fail, because a label has rules
+    /// and a mistake in one should stop the program at start: the key is 1
+    /// to 64 characters from `a-z`, `0-9`, `_`, `.` and `-` and starts with
+    /// a letter or a digit; the value is 1 to 256 bytes without control
+    /// characters; a key is set once; and there are at most 16.
+    pub fn alert_label(mut self, key: &str, value: &str) -> Result<Self, AlertLabelError> {
+        self.settings.labels.set(key, value)?;
+        Ok(self)
+    }
+
+    /// Adds a label whose value is read from the request header `name`,
+    /// under the same rules as [`actor_header`](Self::actor_header): the
+    /// header describes the caller and does not authenticate it. A request
+    /// whose header cannot be used gets no such label.
+    ///
+    /// Labels set with [`alert_label`](Self::alert_label) are always
+    /// written, and win over a header's label with the same key. Labels from
+    /// headers fill the room that is left of the 16, in order of key.
+    ///
+    /// Fails if the key breaks the rule for a key, has been given a header
+    /// already, or there are 16 such labels.
+    pub fn alert_label_header(
+        mut self,
+        key: &str,
+        name: HeaderName,
+    ) -> Result<Self, AlertLabelError> {
+        let headers = &mut self.settings.label_headers;
+        if !label_key_fits(key) {
+            return Err(AlertLabelError::Key);
+        }
+        if headers.iter().any(|(known, _)| known == key) {
+            return Err(AlertLabelError::Duplicate);
+        }
+        if headers.len() >= MAX_LABELS {
+            return Err(AlertLabelError::TooMany);
+        }
+        headers.push((key.to_owned(), name));
+        Ok(self)
     }
 
     /// Calls `report` with one line for each request that was not simply
@@ -444,22 +610,25 @@ where
             .and_then(|value| value.to_str().ok())
             .filter(|value| !value.is_empty())
             .filter(|value| matches!(set.all().scan(value.as_bytes()), Verdict::Allow));
+        let origin = Origin {
+            reference,
+            headers: &parts.headers,
+            all: set.all(),
+        };
+        let origin = &origin;
         if has_content_coding(&parts.headers) {
             // Nothing is read: if the request goes through, the whole body
             // is passed on as it arrives.
-            (settings.unscreened(Unscreened::Encoded, reference), false)
+            (settings.unscreened(Unscreened::Encoded, origin), false)
         } else {
             let matcher = set.matcher_for(tenant(&settings, &parts.headers));
             match read(matcher, settings.max_body_bytes, body.as_mut(), &mut held).await {
-                Read::Failed => (
-                    settings.unscreened(Unscreened::Unreadable, reference),
-                    false,
-                ),
+                Read::Failed => (settings.unscreened(Unscreened::Unreadable, origin), false),
                 Read::Done {
                     verdict,
                     ended,
                     oversized,
-                } => (settings.decide(verdict, oversized, reference), ended),
+                } => (settings.decide(verdict, oversized, origin), ended),
             }
         }
     };
@@ -472,6 +641,36 @@ where
             let response = inner.call(request).await?;
             Ok(response.map(ResponseBody::inner))
         }
+    }
+}
+
+/// What an alert says about where a request came from.
+struct Origin<'a> {
+    /// The request's reference, already screened.
+    reference: Option<&'a str>,
+    /// The request's headers, from which the caller context is read if an
+    /// alert is written.
+    headers: &'a HeaderMap,
+    /// The matcher for every tenant's tokens, which screens what is read.
+    all: &'a Matcher,
+}
+
+impl<'a> Origin<'a> {
+    /// The value of the header `name`, if the request has it exactly once
+    /// and it is UTF-8. Not yet screened.
+    fn header(&self, name: &HeaderName) -> Option<&'a str> {
+        let mut values = self.headers.get_all(name).iter();
+        let value = values.next()?;
+        if values.next().is_some() {
+            return None;
+        }
+        std::str::from_utf8(value.as_bytes()).ok()
+    }
+
+    /// The value of the header `name`, if one is named, as caller context
+    /// that is safe to put in an alert.
+    fn context(&self, name: Option<&HeaderName>) -> Option<&'a str> {
+        screen_context_value(self.all, self.header(name?)?)
     }
 }
 
@@ -642,7 +841,7 @@ fn yield_now() -> impl Future<Output = ()> {
 impl Settings {
     /// Turns a verdict into what to do, and raises the alert and the log line
     /// that go with it.
-    fn decide(&self, verdict: Verdict<'_>, oversized: bool, reference: Option<&str>) -> Decision {
+    fn decide(&self, verdict: Verdict<'_>, oversized: bool, origin: &Origin<'_>) -> Decision {
         let (finding, status, reply, what) = match verdict {
             Verdict::Deny(hit) => {
                 let what = match hit.pass() {
@@ -664,15 +863,15 @@ impl Settings {
             Verdict::Allow if !oversized => return Decision::Forward,
             // Over the size limit, out of decode budget, or a verdict this
             // build does not know: either way not fully screened.
-            _ if oversized => return self.unscreened(Unscreened::Oversized, reference),
-            _ => return self.unscreened(Unscreened::Budget, reference),
+            _ if oversized => return self.unscreened(Unscreened::Oversized, origin),
+            _ => return self.unscreened(Unscreened::Budget, origin),
         };
-        self.enforce(finding, status, reply, &what, reference)
+        self.enforce(finding, status, reply, &what, origin)
     }
 
     /// What to do with a request that was not fully screened and in which no
     /// token was found, with the alert and the log line that go with it.
-    fn unscreened(&self, cause: Unscreened, reference: Option<&str>) -> Decision {
+    fn unscreened(&self, cause: Unscreened, origin: &Origin<'_>) -> Decision {
         // None of these lines repeats anything the request said.
         let (status, reply, what) = match cause {
             Unscreened::Budget => (
@@ -696,18 +895,18 @@ impl Settings {
             // Refused whatever the policy and the mode: there is no complete
             // body to pass on.
             Unscreened::Unreadable => {
-                self.alert(Finding::NotFullyScreened, Outcome::Denied, reference);
+                self.alert(Finding::NotFullyScreened, Outcome::Denied, origin);
                 self.log("refused: the request body could not be read");
                 let reply = refusal_reply(UNREADABLE_REASON, "body-unreadable");
                 return Decision::Refuse(StatusCode::BAD_REQUEST, reply);
             }
         };
         if self.on_budget == BudgetPolicy::Allow {
-            self.alert(Finding::NotFullyScreened, Outcome::Allowed, reference);
+            self.alert(Finding::NotFullyScreened, Outcome::Allowed, origin);
             self.log(&format!("allowed: {what}"));
             return Decision::Forward;
         }
-        self.enforce(Finding::NotFullyScreened, status, reply, &what, reference)
+        self.enforce(Finding::NotFullyScreened, status, reply, &what, origin)
     }
 
     /// Refuses the request, or in dry-run mode lets it through, and raises
@@ -718,14 +917,14 @@ impl Settings {
         status: StatusCode,
         reply: String,
         what: &str,
-        reference: Option<&str>,
+        origin: &Origin<'_>,
     ) -> Decision {
         if self.dry_run {
-            self.alert(finding, Outcome::DryRun, reference);
+            self.alert(finding, Outcome::DryRun, origin);
             self.log(&format!("dry-run, would have refused: {what}"));
             Decision::Forward
         } else {
-            self.alert(finding, Outcome::Denied, reference);
+            self.alert(finding, Outcome::Denied, origin);
             self.log(&format!("refused: {what}"));
             Decision::Refuse(status, reply)
         }
@@ -733,7 +932,7 @@ impl Settings {
 
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot
     /// be queued is dropped, and the log says so.
-    fn alert(&self, finding: Finding<'_>, outcome: Outcome, reference: Option<&str>) {
+    fn alert(&self, finding: Finding<'_>, outcome: Outcome, origin: &Origin<'_>) {
         let Some(alerts) = &self.alerts else {
             return;
         };
@@ -745,11 +944,27 @@ impl Settings {
             time_ms,
             uid: &format!("{ENFORCEMENT_POINT}-{time_ms}-{count}"),
             enforcement_point: ENFORCEMENT_POINT,
-            request_reference: reference,
+            request_reference: origin.reference,
             finding,
             outcome,
         };
-        if !alerts.send(alert.to_ocsf()) {
+        // Read only here, so a request that raises no alert does not pay.
+        let mut labels = self.labels.clone();
+        for (key, name) in &self.label_headers {
+            if let Some(value) = origin.header(name) {
+                labels.offer(origin.all, key, value);
+            }
+        }
+        let context = AlertContext::new()
+            .actor_id(origin.context(self.actor_header.as_ref()))
+            .source_application(origin.context(self.source_application_header.as_ref()))
+            .session_id(origin.context(self.session_header.as_ref()))
+            .model(origin.context(self.model_header.as_ref()))
+            .agent_id(origin.context(self.agent_header.as_ref()))
+            .run_id(origin.context(self.run_header.as_ref()))
+            .task_id(origin.context(self.task_header.as_ref()))
+            .labels(&labels);
+        if !alerts.send(alert.to_ocsf_with_context(None, &context)) {
             self.log("alert dropped: the alert queue is full or the alert writer has stopped");
         }
     }

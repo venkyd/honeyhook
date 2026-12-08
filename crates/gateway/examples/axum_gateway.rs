@@ -11,11 +11,12 @@
 //! curl -i -d '{"messages":"hello"}' http://127.0.0.1:3000/v1/messages
 //!
 //! # Denied with 403: the body holds the decoy below.
-//! curl -i -H 'x-request-id: req-1' \
+//! curl -i -H 'x-request-id: req-1' -H 'x-agent-id: build-fixer' \
 //!   -d '{"messages":"KEY=hh9f2c61d07ab34e5c8a1f6b3d"}' http://127.0.0.1:3000/v1/messages
 //! ```
 //!
-//! The alert for the denied request is printed on standard output.
+//! The alert for the denied request is printed on standard output. It names
+//! the agent the `x-agent-id` header gives, and carries the label set below.
 
 use std::sync::Arc;
 
@@ -25,6 +26,7 @@ use bytes::Bytes;
 use honeyhook_alert::{Alerts, Target};
 use honeyhook_core::{Limits, Passes, Registry};
 use honeyhook_gateway::{BudgetPolicy, MatcherHandle, MatcherSet, ScreenLayer};
+use http::HeaderName;
 
 /// A decoy for this example only. A real deployment loads its tokens from a
 /// file that is kept out of the repository.
@@ -54,6 +56,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let screen = ScreenLayer::new(matchers, BudgetPolicy::Deny)
         .max_body_bytes(8 * 1024 * 1024)
         .alerts(alerts)
+        // What the alert says about the caller. A real gateway names a header
+        // that its own front end sets: a client's own header is only a claim.
+        .agent_header(HeaderName::from_static("x-agent-id"))
+        .alert_label("env", "example")?
         .report(|line| eprintln!("honeyhook: {line}"));
 
     let app = Router::new()
