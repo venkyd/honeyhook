@@ -157,7 +157,8 @@ struct Admin {
 /// What the program was asked to do.
 #[derive(Debug, PartialEq, Eq)]
 enum Invocation {
-    Proxy(Config),
+    // Boxed: a Config is several times the size of an Admin.
+    Proxy(Box<Config>),
     Status(Admin),
     Release(Admin),
 }
@@ -169,7 +170,7 @@ impl Invocation {
         match args.first().map(String::as_str) {
             Some("status") => Admin::parse(&args[1..], false).map(Invocation::Status),
             Some("release") => Admin::parse(&args[1..], true).map(Invocation::Release),
-            _ => Config::parse(args).map(Invocation::Proxy),
+            _ => Config::parse(args).map(|config| Invocation::Proxy(Box::new(config))),
         }
     }
 }
@@ -317,7 +318,7 @@ fn main() {
     let invocation =
         Invocation::parse(std::env::args().skip(1).collect()).unwrap_or_else(|e| fail(&e));
     let code = match invocation {
-        Invocation::Proxy(config) => proxy(config),
+        Invocation::Proxy(config) => proxy(*config),
         Invocation::Status(admin) => status(admin),
         Invocation::Release(admin) => release(admin),
     };
