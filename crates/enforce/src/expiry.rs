@@ -117,7 +117,9 @@ impl ExpiryWatch {
             let Some(expiry) = Expiry::of(dated.expires, today, self.within_days) else {
                 continue;
             };
-            if self.said.insert(dated.clone()) {
+            // Checked first, so a token already warned about costs no copy.
+            if !self.said.contains(dated) {
+                self.said.insert(dated.clone());
                 lines.push(line(dated, expiry));
             }
         }
