@@ -1,0 +1,504 @@
+{
+  "spec": "1.0",
+  "area": "deny-reply",
+  "about": "The deny reply body and, for HTTP, the status that goes with it: verdict-protocol.md, \"Answers, by transport\". The policy for a body that cannot be fully screened is deny throughout. `condition` names a state the adapter must bring its implementation into.",
+  "manifests": {
+    "main": {
+      "json": {
+        "version": 1,
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "token": "hk_conformance_fixture_0001_not_a_secret"
+          },
+          {
+            "id": "fixture-2",
+            "token": "hk_conformance_fixture_0002_not_a_secret"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "token": "hk_conformance_retired_0003_not_a_secret"
+          },
+          {
+            "id": "fixture-4",
+            "token": "hk_fixture=0004+made~up?not'a(secret)"
+          }
+        ]
+      }
+    },
+    "main-hashed": {
+      "json": {
+        "version": 1,
+        "hashed": {
+          "algorithm": "hmac-sha256",
+          "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+          "tag_bits": 20
+        },
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "length": 40,
+            "tag": 554342,
+            "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+          },
+          {
+            "id": "fixture-2",
+            "length": 40,
+            "tag": 746593,
+            "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "length": 40,
+            "tag": 14441,
+            "hash": "818638160603b7e0c23415ffe06d2801db066170fa7093ddf1a2f6774c3970f1"
+          },
+          {
+            "id": "fixture-4",
+            "length": 37,
+            "tag": 998248,
+            "hash": "b1b5ac5a0a7f5bcfebb3d0619c99dc9d1d5ab05f260a3775c0fa16abf1b678a7"
+          }
+        ]
+      }
+    }
+  },
+  "groups": [
+    {
+      "group": "hook",
+      "needs": [
+        "deny-reply-hook"
+      ],
+      "about": "The inference hook: the body sent with status 200.",
+      "request": {
+        "op": "deny-reply",
+        "transport": "hook",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "no-token",
+          "about": "Nothing to refuse.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "token-found",
+          "about": "The reply names the token by id and does not hold it.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "token-found-echo",
+          "about": "With echoing on, the reason ends with the token.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "echo": true
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked: hk_conformance_fixture_0001_not_a_secret"
+            }
+          }
+        },
+        {
+          "name": "echo-off-stated",
+          "about": "Echoing off, said outright.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0002_not_a_secret"
+            },
+            "echo": false
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-2",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "echo-as-planted",
+          "about": "The token is found in base64 and echoed as it was planted, not as it was encoded.",
+          "request": {
+            "body": {
+              "text": "S0VZPWhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMV9ub3RfYV9zZWNyZXQ="
+            },
+            "echo": true,
+            "passes": [
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked: hk_conformance_fixture_0001_not_a_secret"
+            }
+          }
+        },
+        {
+          "name": "echo-special-characters",
+          "about": "A token with = + ' in it goes into the reason as it is.",
+          "request": {
+            "body": {
+              "text": "X=hk_fixture=0004+made~up?not'a(secret)"
+            },
+            "echo": true
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-4",
+              "deny_reason": "This request contains a string your organization has blocked: hk_fixture=0004+made~up?not'a(secret)"
+            }
+          }
+        },
+        {
+          "name": "hashed-manifest-echo",
+          "about": "A hashed manifest holds no token text, so there is none to echo.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "echo": true,
+            "manifest": "main-hashed"
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret"
+          ]
+        },
+        {
+          "name": "retired-token",
+          "about": "A retired token is refused like any other.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_retired_0003_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-3",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "not-fully-screened",
+          "about": "A decoding limit was reached and the policy is deny. The wording of the reason is the implementation's own.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "condition": "budget-exceeded"
+          },
+          "expect": {
+            "result": "deny",
+            "body": {
+              "action": "deny",
+              "reference_id": "budget-exceeded"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "group": "http",
+      "needs": [
+        "deny-reply-http"
+      ],
+      "about": "The HTTP gateway: status and body.",
+      "request": {
+        "op": "deny-reply",
+        "transport": "http",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "no-token",
+          "about": "Nothing to refuse.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "token-found",
+          "about": "The reply names the token by id and does not hold it.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "token-found-echo",
+          "about": "With echoing on, the reason ends with the token.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "echo": true
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked: hk_conformance_fixture_0001_not_a_secret"
+            }
+          }
+        },
+        {
+          "name": "echo-off-stated",
+          "about": "Echoing off, said outright.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0002_not_a_secret"
+            },
+            "echo": false
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-2",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "echo-as-planted",
+          "about": "The token is found in base64 and echoed as it was planted, not as it was encoded.",
+          "request": {
+            "body": {
+              "text": "S0VZPWhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMV9ub3RfYV9zZWNyZXQ="
+            },
+            "echo": true,
+            "passes": [
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked: hk_conformance_fixture_0001_not_a_secret"
+            }
+          }
+        },
+        {
+          "name": "echo-special-characters",
+          "about": "A token with = + ' in it goes into the reason as it is.",
+          "request": {
+            "body": {
+              "text": "X=hk_fixture=0004+made~up?not'a(secret)"
+            },
+            "echo": true
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-4",
+              "deny_reason": "This request contains a string your organization has blocked: hk_fixture=0004+made~up?not'a(secret)"
+            }
+          }
+        },
+        {
+          "name": "hashed-manifest-echo",
+          "about": "A hashed manifest holds no token text, so there is none to echo.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "echo": true,
+            "manifest": "main-hashed"
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret"
+          ]
+        },
+        {
+          "name": "retired-token",
+          "about": "A retired token is refused like any other.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_retired_0003_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-3",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "not-fully-screened",
+          "about": "A decoding limit was reached and the policy is deny. The wording of the reason is the implementation's own.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "condition": "budget-exceeded"
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "budget-exceeded"
+            }
+          }
+        },
+        {
+          "name": "tenant-own-token",
+          "about": "A request for one tenant.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "deny",
+            "status": 403,
+            "body": {
+              "action": "deny",
+              "reference_id": "fixture-1",
+              "deny_reason": "This request contains a string your organization has blocked."
+            }
+          }
+        },
+        {
+          "name": "tenant-anothers-token",
+          "about": "Another tenant's token is not this request's.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0002_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "body-too-large",
+          "about": "A body over the size limit, policy deny: status 413.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "condition": "body-too-large"
+          },
+          "expect": {
+            "result": "deny",
+            "status": 413,
+            "body": {
+              "action": "deny",
+              "reference_id": "body-too-large"
+            }
+          }
+        },
+        {
+          "name": "body-encoded",
+          "about": "A body with a content-encoding, policy deny: status 415.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "condition": "body-encoded"
+          },
+          "expect": {
+            "result": "deny",
+            "status": 415,
+            "body": {
+              "action": "deny",
+              "reference_id": "body-encoded"
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

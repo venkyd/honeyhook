@@ -14,4 +14,10 @@ regexes = [
     '''whsec_ZGVtby1vbmx5LW5vdC1hLXJlYWwtc2VjcmV0''',
     '''s3cr3t-decoy-valu''',
     '''bXktc2VjcmV0LWtleQ==''',
+    # Made-up values in the CLI's lifecycle tests.
+    '''jF8sK2mQ9xLpW4vZ7nB3cT6yR1hD5gA0''',
+    '''hk_test_Zk3mQ9xLpW4vZ7nB3cT6yR1hD5gA''',
+    # The public key of the spec's test vectors (docs/spec/vectors/public-key.txt),
+    # as the conformance cases give it under "key". A public key, of a published seed.
+    '''iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w''',
 ]

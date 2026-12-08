@@ -105,6 +105,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6"
 
 [[package]]
+name = "base64"
+version = "0.23.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5"
+
+[[package]]
 name = "bitflags"
 version = "2.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -227,7 +233,7 @@ dependencies = [
  "ciborium",
  "clap",
  "criterion-plot",
- "itertools 0.13.0",
+ "itertools",
  "num-traits",
  "oorandom",
  "regex",
@@ -244,7 +250,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9b1bcc0dc7dfae599d84ad0b1a55f80cde8af3725da8313b528da95ef783e338"
 dependencies = [
  "cast",
- "itertools 0.13.0",
+ "itertools",
 ]
 
 [[package]]
@@ -485,28 +491,36 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-alert"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "hmac",
  "sha2 0.10.9",
 ]
 
 [[package]]
 name = "honeyhook-cli"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
+ "base64 0.23.1",
+ "bytes",
  "getrandom 0.4.3",
  "honeyhook-core",
+ "honeyhook-enforce",
+ "honeyhook-gateway",
+ "http",
+ "http-body",
  "serde_json",
+ "sha1",
+ "tower",
 ]
 
 [[package]]
 name = "honeyhook-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "aho-corasick",
- "base64",
+ "base64 0.23.1",
  "criterion",
  "ed25519-dalek",
  "hmac",
@@ -518,7 +532,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-enforce"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -528,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-envoy-filter"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -545,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-gateway"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "axum",
  "bytes",
@@ -563,7 +577,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-mcp-proxy"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -573,9 +587,9 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-server"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
- "base64",
+ "base64 0.23.1",
  "hmac",
  "honeyhook-alert",
  "honeyhook-core",
@@ -684,15 +698,6 @@ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
 dependencies = [
  "equivalent",
  "hashbrown",
-]
-
-[[package]]
-name = "itertools"
-version = "0.10.5"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b0fd2260e829bddf4cb6ea802289de2f86d6a7a690192fbe91b3f46e0f2c8473"
-dependencies = [
- "either",
 ]
 
 [[package]]
@@ -848,7 +853,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ad9c5423459fa2f729b8d9235fab810aa29628b171467744fc86d21460ad70d"
 dependencies = [
  "anyhow",
- "itertools 0.10.5",
+ "itertools",
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -1019,6 +1024,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha1"
+version = "0.10.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a978451301f4db1d02937a4ab3ccce137717b81826e79b7d49ffe3244a13c3b8"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "digest 0.10.7",
+]
+
+[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1170,7 +1186,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fec7c61a0695dc1887c1b53952990f3ad2e3a31453e1f49f10e75424943a93ec"
 dependencies = [
  "async-trait",
- "base64",
+ "base64 0.22.1",
  "bytes",
  "http",
  "http-body",

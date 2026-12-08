@@ -17,8 +17,16 @@ honeyhook-envoy-filter [options] <tokens-file> [listen-address]
 
 The listen address defaults to `127.0.0.1:9001`. The tokens file, `--manifest`,
 `--manifest-key`, `--dry-run`, `--passes`, `--on-budget-exceeded`, the
-`--decode-*` limits, `--alerts` and `--reload-secs` mean what they mean for
-`honeyhook-server`. Run it with no arguments for the full list.
+`--decode-*` limits, `--alerts`, `--reload-secs` and `--expiry-warning-days`
+mean what they mean for `honeyhook-server`. Run it with no arguments for the
+full list.
+
+`--expiry-warning-days <n>` (default 30; 0 turns it off) writes one line to
+the log for every active token whose expiry date is `n` days away or less, or
+has passed: at start, after a reload, and once a day while the filter runs.
+The line names the token's id, its tenant, the date and the days left, never
+the token. An expired token is still matched, as a retired token is; the
+warning changes nothing about what is stopped, and it is not an alert.
 
 With `--manifest-key <file>` the manifest must be signed: `<file>` holds the
 public key (`hhpk_...`) and the signature is read from `<tokens-file>.sig`

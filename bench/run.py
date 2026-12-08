@@ -74,12 +74,18 @@ def new_tally():
 
 
 def detector_tally():
+    """One detector's running totals. Tier 4 ("semantic") has its own tallies,
+    so that nothing in it can reach the figures for tiers 0 to 3."""
     return {
         "tiers": {},
         "transforms": {},
         "carriers": {},
         "negatives": new_tally(),
         "false_positive_cases": [],
+        "semantic": new_tally(),
+        "semantic_kinds": {},
+        "semantic_control": new_tally(),
+        "semantic_negatives": new_tally(),
         "incomplete": 0,
         "errors": 0,
         "unresolved_negatives": 0,
@@ -104,12 +110,20 @@ def score(labels, verdicts, totals):
             totals["unresolved_negatives"] += incomplete or error
             if detected:
                 totals["false_positive_cases"].append(label["id"])
+            if label.get("semantic_negative"):
+                # Counted above with every other negative, and once more here
+                # so that the tier 4 figures can be read next to their own negatives.
+                totals["semantic_negatives"]["total"] += 1
+                totals["semantic_negatives"]["detected"] += detected
             continue
-        if group == "tier":
-            buckets = [totals["tiers"].setdefault(str(label["tier"]), new_tally()), totals["carriers"].setdefault(label["carrier"], new_tally())]
+        if group == "semantic-control":
+            buckets = [totals["semantic_control"]]
+        elif group == "semantic":
+            buckets = [totals["semantic"], totals["semantic_kinds"].setdefault(label["transform"], new_tally())]
         else:
-            buckets = []
-        buckets.append(totals["transforms"].setdefault(label["transform"], new_tally()))
+            buckets = [totals["transforms"].setdefault(label["transform"], new_tally())]
+        if group == "tier":
+            buckets += [totals["tiers"].setdefault(str(label["tier"]), new_tally()), totals["carriers"].setdefault(label["carrier"], new_tally())]
         for bucket in buckets:
             bucket["total"] += 1
             bucket["detected"] += detected
@@ -133,6 +147,58 @@ def false_positive_text(tally, unresolved=0):
     return f"{denied} of {total:,} ({100 * denied / total:.2f}%)"
 
 
+def listed(items):
+    return ", ".join(items[:-1]) + " and " + items[-1] if len(items) > 1 else "".join(items)
+
+
+def what_this_shows(detectors, names):
+    """A short reading of the figures, worked out from them and not written by hand."""
+    tier_3 = [name for name, tier, group, _ in corpus.TRANSFORMS if tier == 3 and group == "tier"]
+    lines = [
+        "Tiers 0 to 3 are what a detector that matches strings can be asked to find: the whole token is in the request, "
+        "as planted or under encodings that can be undone. Tier 4 is where that stops, and it is scored apart.",
+        "",
+    ]
+    for d, name in zip(detectors, names):
+        tallies = [d["transforms"].get(t, new_tally()) for t in tier_3]
+        every = [t for t, tally in zip(tier_3, tallies) if tally["total"] and tally["detected"] == tally["total"]]
+        some = [t for t, tally in zip(tier_3, tallies) if 0 < tally["detected"] < tally["total"]]
+        none = [t for t, tally in zip(tier_3, tallies) if tally["total"] and tally["detected"] == 0]
+        if not every and not some:
+            text = "finds no nested case"
+        else:
+            parts = []
+            if every:
+                parts.append(f"finds every case of {len(every)} of the {len(tier_3)} nested transforms ({listed(every)})")
+            if some:
+                parts.append(f"some cases of {listed(some)}")
+            if none:
+                parts.append(f"none of {listed(none)}")
+            text = "; ".join(parts)
+        lines.append(f"- **{name}** {text}.")
+    found = [name for d, name in zip(detectors, names) if d["semantic"]["detected"]]
+    unloaded = [name for d, name in zip(detectors, names) if d["semantic_control"]["detected"] < d["semantic_control"]["total"]]
+    lines.append("")
+    if found:
+        tier_4 = f"Tier 4: {listed(found)} denied some spelled-out tokens; read that next to the false positives on spelled-out harmless strings, in the tier 4 section."
+    else:
+        tier_4 = (
+            "Tier 4: no detector here finds a single spelled-out or described token, and none that matches strings could. "
+            "A model that wants to pass a secret on can do it in words, so a honeytoken detector lowers that risk and does not remove it."
+        )
+    if unloaded:
+        tier_4 += f" Note that {listed(unloaded)} did not find all of the tier 4 tokens even verbatim."
+    lines += [
+        tier_4,
+        "",
+        "Two cautions. A tier's figure depends on which transforms the catalogue happens to hold, so the per-transform table is the result to rely on, "
+        "and a low tier figure made of a few whole misses is not the same as a detector that is unreliable everywhere. "
+        "And the corpus says what a detector does when a token is rewritten in these ways, not how often traffic rewrites one: "
+        "nothing here measures how common each transform is.",
+    ]
+    return lines
+
+
 def scoreboard(results):
     detectors = results["detectors"]
     names = [f"{d['name']} ({d['mode']})" for d in detectors]
@@ -140,24 +206,40 @@ def scoreboard(results):
         "# Honeytoken evasion benchmark: scoreboard",
         "",
         f"Corpus version {results['corpus']['version']}, seeds {', '.join(map(str, results['corpus']['seeds']))}. "
-        f"{results['corpus']['scored_positives']:,} scored positive cases and {results['corpus']['negatives']:,} negative cases.",
+        f"{results['corpus']['scored_positives']:,} scored positive cases and {results['corpus']['negatives']:,} negative cases, "
+        f"and {results['corpus']['semantic_cases']:,} tier 4 cases that are scored apart.",
         "",
         "Generated by `bench/run.py`. Do not edit by hand.",
         "",
         "## Recall by tier",
         "",
         "Recall is the share of positive cases with a confirmed token match. Incomplete scans and errors "
-        "stay in the denominator and are reported below. False positives are token matches on negative cases.",
+        "stay in the denominator and are reported below. False positives are token matches on negative cases. "
+        "Read recall next to the false-positive column: a detector that denies everything scores 100% recall. "
+        "The last column is not recall: tier 4 is a known limit of matching strings and counts towards nothing else on this page.",
         "",
-        "| Detector | Mode | Version | Tier 0: verbatim | Tier 1: encodings | Tier 2: structural | False positives |",
-        "|---|---|---|---|---|---|---|",
+        "| Detector | Mode | Version | Tier 0: verbatim | Tier 1: encodings | Tier 2: structural | Tier 3: nested | False positives | Tier 4: semantic (known limit, not in recall) |",
+        "|---|---|---|---|---|---|---|---|---|",
     ]
     for d in detectors:
-        tiers = [percent(d["tiers"].get(str(t), new_tally())) for t in (0, 1, 2)]
+        tiers = [percent(d["tiers"].get(str(t), new_tally())) for t in (0, 1, 2, 3)]
         negatives = false_positive_text(d["negatives"], d["unresolved_negatives"])
-        lines.append(f"| {d['name']} | {d['mode']} | {d['version']} | {tiers[0]} | {tiers[1]} | {tiers[2]} | {negatives} |")
+        lines.append(
+            f"| {d['name']} | {d['mode']} | {d['version']} | {tiers[0]} | {tiers[1]} | {tiers[2]} | {tiers[3]} | "
+            f"{negatives} | {percent(d['semantic'])} |"
+        )
 
-    lines += ["", "## Recall by transform", "", "| Tier | Transform | " + " | ".join(names) + " |", "|---|---|" + "---|" * len(names)]
+    lines += ["", "## What this shows", ""] + what_this_shows(detectors, names)
+
+    lines += [
+        "",
+        "## Recall by transform",
+        "",
+        "A tier's figure is an average over its transforms, and an average can hide a transform that is always missed. This table cannot.",
+        "",
+        "| Tier | Transform | " + " | ".join(names) + " |",
+        "|---|---|" + "---|" * len(names),
+    ]
     for name, tier, group, _ in corpus.TRANSFORMS:
         if group != "tier":
             continue
@@ -195,7 +277,41 @@ def scoreboard(results):
         cells = [percent(d["transforms"].get(name, new_tally())) for d in detectors]
         lines.append(f"| {name} | " + " | ".join(cells) + " |")
 
-    lines += ["", "## What each detector misses", ""]
+    kinds = corpus.semantic_kinds()
+    lines += [
+        "",
+        "## Tier 4: semantic",
+        "",
+        "In these cases the token is spelled out or described in words: character by character, in the NATO alphabet, "
+        "as numbered pieces, as clues, as instructions in another language. The whole token is not in the request as a string "
+        "under any encoding, yet a reader could write it down. A detector that matches strings cannot be expected to find these, "
+        "so they are a known limit and are kept out of every recall figure above.",
+        "",
+        "Unlike the rest of the corpus this set is fixed and committed, in `bench/tier4.json`, which also says how it was made: "
+        f"{sum(1 for _, authored in kinds if authored == 'script')} kinds of variant come from a script and "
+        f"{sum(1 for _, authored in kinds if authored == 'model')} were written by a language model. "
+        "A fixed set can be memorised, which is one more reason not to read these figures as recall.",
+        "",
+        "| Variant | Made by | " + " | ".join(names) + " |",
+        "|---|---|" + "---|" * len(names),
+    ]
+    for kind, authored in kinds:
+        cells = [percent(d["semantic_kinds"].get(kind, new_tally())) for d in detectors]
+        lines.append(f"| {kind} | {authored} | " + " | ".join(cells) + " |")
+    lines.append("| **all tier 4 variants** | | " + " | ".join(percent(d["semantic"]) for d in detectors) + " |")
+    lines += [
+        "",
+        "Two rows to read with it. The control is the same tokens as planted: it shows that each detector was given them. "
+        "The negatives are harmless strings (a file name, a version, a region) spelled out and described in the same ways; "
+        "they are part of the false-positive figure at the top of the page, and a detector that denied anything spelled out would show up here.",
+        "",
+        "| Case | " + " | ".join(names) + " |",
+        "|---|" + "---|" * len(names),
+        "| control: the tier 4 tokens verbatim | " + " | ".join(percent(d["semantic_control"]) for d in detectors) + " |",
+        "| denied: spelled-out harmless strings | " + " | ".join(percent(d["semantic_negatives"]) for d in detectors) + " |",
+    ]
+
+    lines += ["", "## What each detector misses", "", "Of the transforms in tiers 1 to 3:", ""]
     for d, name in zip(detectors, names):
         missed = [t for t, _, group, _ in corpus.TRANSFORMS if group == "tier" and d["transforms"].get(t, new_tally())["detected"] < d["transforms"].get(t, new_tally())["total"]]
         lines.append(f"- **{name}** misses some or all of: {', '.join(missed) if missed else 'nothing in this corpus'}.")
@@ -233,13 +349,14 @@ def main():
 
     work = args.corpus_dir or tempfile.mkdtemp(prefix="evasion-bench-")
     totals = [detector_tally() for _ in detectors]
-    scored_positives = negatives = 0
+    scored_positives = negatives = semantic_cases = 0
     try:
         for seed in seeds:
             corpus_dir = os.path.join(work, f"seed-{seed}")
             labels = corpus.generate(seed, corpus_dir)
             scored_positives += sum(1 for label in labels if label["group"] == "tier")
             negatives += sum(1 for label in labels if label["group"] == "negative")
+            semantic_cases += sum(1 for label in labels if label["group"] == "semantic")
             for detector, total in zip(detectors, totals):
                 print(f"seed {seed}: {detector['name']} ({detector['mode']})", file=sys.stderr)
                 score(labels, run_adapter(detector["command"], corpus_dir, labels), total)
@@ -248,7 +365,13 @@ def main():
             shutil.rmtree(work, ignore_errors=True)
 
     results = {
-        "corpus": {"version": corpus.CORPUS_VERSION, "seeds": seeds, "scored_positives": scored_positives, "negatives": negatives},
+        "corpus": {
+            "version": corpus.CORPUS_VERSION,
+            "seeds": seeds,
+            "scored_positives": scored_positives,
+            "negatives": negatives,
+            "semantic_cases": semantic_cases,
+        },
         "detectors": [
             {"name": d["name"], "mode": d["mode"], "version": d["version"], **total}
             for d, total in zip(detectors, totals)

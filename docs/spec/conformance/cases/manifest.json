@@ -1,0 +1,2773 @@
+{
+  "spec": "1.0",
+  "area": "manifest",
+  "about": "Loading a manifest: manifest-format.md. A reply to a manifest that is refused must not repeat anything the manifest held.",
+  "groups": [
+    {
+      "group": "plaintext-valid",
+      "level": "exact",
+      "needs": [
+        "manifest"
+      ],
+      "about": "Plaintext manifests a reader must load, and what it must make of them.",
+      "request": {
+        "op": "load-manifest"
+      },
+      "cases": [
+        {
+          "name": "minimal",
+          "about": "Only id and token. tenant and state take their defaults.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "every-field",
+          "about": "Every entry field present.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": "payments",
+                    "state": "active",
+                    "created": "2026-12-07",
+                    "expires": "2027-12-07"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "payments",
+                "state": "active",
+                "created": "2026-12-07",
+                "expires": "2027-12-07"
+              }
+            ]
+          }
+        },
+        {
+          "name": "retired",
+          "about": "A retired entry loads.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "state": "retired"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "retired"
+              }
+            ]
+          }
+        },
+        {
+          "name": "spec-vector",
+          "about": "The manifest of docs/spec/vectors.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "vector-1",
+                "tenant": "payments",
+                "state": "active",
+                "created": "2026-12-07",
+                "expires": "2027-12-07"
+              },
+              {
+                "id": "vector-2",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "several-tenants",
+          "about": "Entries keep manifest order.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "fixture-1",
+                    "tenant": "payments",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  },
+                  {
+                    "id": "fixture-2",
+                    "token": "hk_conformance_fixture_0002_not_a_secret"
+                  },
+                  {
+                    "id": "fixture-3",
+                    "tenant": "payments",
+                    "state": "retired",
+                    "created": "2024-01-01",
+                    "expires": "2024-06-30",
+                    "token": "hk_conformance_retired_0003_not_a_secret"
+                  },
+                  {
+                    "id": "fixture-4",
+                    "token": "hk_fixture=0004+made~up?not'a(secret)"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "fixture-1",
+                "tenant": "payments",
+                "state": "active"
+              },
+              {
+                "id": "fixture-2",
+                "tenant": "default",
+                "state": "active"
+              },
+              {
+                "id": "fixture-3",
+                "tenant": "payments",
+                "state": "retired",
+                "created": "2024-01-01",
+                "expires": "2024-06-30"
+              },
+              {
+                "id": "fixture-4",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token-of-8-bytes",
+          "about": "The shortest token. A reader should warn, and must load it.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_fx_08"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "token-of-256-bytes",
+          "about": "The longest token.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_se"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "id-of-64-characters",
+          "about": "The longest id, using every kind of character an id may hold.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "A.b_c-0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "A.b_c-0xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "expires-on-the-day-created",
+          "about": "expires may equal created.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-12-07",
+                    "expires": "2026-12-07"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active",
+                "created": "2026-12-07",
+                "expires": "2026-12-07"
+              }
+            ]
+          }
+        },
+        {
+          "name": "leap-day",
+          "about": "29 February of a leap year is a date.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2028-02-29"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active",
+                "created": "2028-02-29"
+              }
+            ]
+          }
+        },
+        {
+          "name": "expired-long-ago",
+          "about": "An expiry date in the past does not stop a manifest loading.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "expires": "2001-01-01"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active",
+                "expires": "2001-01-01"
+              }
+            ]
+          }
+        },
+        {
+          "name": "same-id-shape-as-tenant",
+          "about": "An id and a tenant may be the same word.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "payments",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": "payments"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "payments",
+                "tenant": "payments",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "whitespace-around",
+          "about": "White space around the document is JSON's own.",
+          "request": {
+            "manifest": {
+              "text": "\n  {\"version\": 1, \"tokens\": [{\"id\": \"a\", \"token\": \"hk_conformance_fixture_0001_not_a_secret\"}]}\n\n"
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": false,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "group": "plaintext-invalid",
+      "level": "exact",
+      "needs": [
+        "manifest"
+      ],
+      "about": "Plaintext manifests a reader must refuse.",
+      "request": {
+        "op": "load-manifest"
+      },
+      "cases": [
+        {
+          "name": "not-json",
+          "about": "Not JSON.",
+          "request": {
+            "manifest": {
+              "text": "version: 1"
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "empty-file",
+          "about": "An empty file.",
+          "request": {
+            "manifest": {
+              "text": ""
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "top-level-array",
+          "about": "The document must be an object.",
+          "request": {
+            "manifest": {
+              "json": [
+                {
+                  "version": 1,
+                  "tokens": [
+                    {
+                      "id": "a",
+                      "token": "hk_conformance_fixture_0001_not_a_secret"
+                    }
+                  ]
+                }
+              ]
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "two-documents",
+          "about": "At most one object.",
+          "request": {
+            "manifest": {
+              "text": "{\"version\": 1, \"tokens\": [{\"id\": \"a\", \"token\": \"hk_conformance_fixture_0001_not_a_secret\"}]}\n{\"version\": 1, \"tokens\": [{\"id\": \"a\", \"token\": \"hk_conformance_fixture_0001_not_a_secret\"}]}"
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "truncated",
+          "about": "A document cut short.",
+          "request": {
+            "manifest": {
+              "text": "{\"version\": 1, \"tokens\": [{\"id\": \"a\", \"token\": \"hk_conformance_fixture_0001_not_a_secret\"}"
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "version-missing",
+          "about": "version is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "version-2",
+          "about": "Any version but 1 is refused.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 2,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "version-0",
+          "about": "Any version but 1 is refused.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 0,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "version-as-text",
+          "about": "version is a number.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": "1",
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tokens-missing",
+          "about": "tokens is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tokens-empty",
+          "about": "tokens must not be empty.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": []
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tokens-not-an-array",
+          "about": "tokens is an array.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": {
+                  "a": {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                }
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "entry-not-an-object",
+          "about": "An entry is an object.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  "hk_conformance_fixture_0001_not_a_secret"
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "unknown-top-level-field",
+          "about": "Unknown fields are refused, not ignored.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ],
+                "comment": "made up"
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "unknown-entry-field",
+          "about": "Unknown fields are refused, not ignored.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "note": "made up"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "misspelt-field",
+          "about": "A misspelt field is an unknown field.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tennant": "payments"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-missing",
+          "about": "id is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-empty",
+          "about": "An id has 1 to 64 characters.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-of-65-characters",
+          "about": "An id has 1 to 64 characters.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-with-space",
+          "about": "An id holds A-Z a-z 0-9 . _ - only.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "env prod",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-with-slash",
+          "about": "An id holds A-Z a-z 0-9 . _ - only.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "env/prod",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-not-ascii",
+          "about": "An id holds A-Z a-z 0-9 . _ - only.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "caf\u00e9",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "id-a-number",
+          "about": "An id is a string.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": 7,
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tenant-empty",
+          "about": "A tenant follows the rules of an id.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": ""
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tenant-with-colon",
+          "about": "A tenant follows the rules of an id.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": "team:a"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "tenant-null",
+          "about": "A tenant that is present is a string.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": null
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "state-revoked",
+          "about": "state is active or retired. A revoked token is taken out of the manifest.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "state": "revoked"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "state-in-capitals",
+          "about": "state is in lower case.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "state": "Active"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-month-13",
+          "about": "Not a date.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-13-01"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-30-february",
+          "about": "Not a date.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-02-30"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-29-february-2027",
+          "about": "2027 is not a leap year.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2027-02-29"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-29-february-2100",
+          "about": "2100 is not a leap year.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2100-02-29"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-day-0",
+          "about": "Not a date.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-01-00"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-without-zeros",
+          "about": "A date is YYYY-MM-DD, ten characters.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-1-5"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-with-time",
+          "about": "A date is YYYY-MM-DD, ten characters.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-12-07T00:00:00Z"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "created-a-number",
+          "about": "A date is a string.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": 20261207
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "expires-not-a-date",
+          "about": "Not a date.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "expires": "next year"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "expires-before-created",
+          "about": "expires must not be earlier than created.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "created": "2026-12-07",
+                    "expires": "2026-12-06"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-missing",
+          "about": "token is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-a-number",
+          "about": "token is a string.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": 1234567890
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-of-7-bytes",
+          "about": "A token has 8 to 256 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_fx_7"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-of-257-bytes",
+          "about": "A token has 8 to 256 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_sex"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-space",
+          "about": "A space is not a visible character.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-tab",
+          "about": "A control character.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made\tup_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-quote",
+          "about": "The double quote is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made\"up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-backslash",
+          "about": "The backslash is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made\\up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-slash",
+          "about": "The slash is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made/up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-less-than",
+          "about": "< is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made<up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-greater-than",
+          "about": "> is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made>up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-ampersand",
+          "about": "& is excluded.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made&up_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-not-ascii",
+          "about": "A token is ASCII.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made_\u00fcp_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "token-with-delete",
+          "about": "0x7F is not a visible character.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_made\u007fup_fixture_token"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "duplicate-id",
+          "about": "An id is unique in the manifest, whatever the tenants.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "tenant": "one"
+                  },
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0002_not_a_secret",
+                    "tenant": "two"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "duplicate-token",
+          "about": "The same token text twice is an error.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  },
+                  {
+                    "id": "b",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "hash-in-a-plaintext-manifest",
+          "about": "The two forms must not be mixed.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret",
+                    "hash": "0000000000000000000000000000000000000000000000000000000000000000"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        },
+        {
+          "name": "hashed-entry-without-hashed-object",
+          "about": "An entry in the hashed form in a manifest with no top-level hashed object.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": []
+        }
+      ]
+    },
+    {
+      "group": "hashed-valid",
+      "level": "exact",
+      "needs": [
+        "manifest-hashed"
+      ],
+      "about": "Hashed manifests a reader must load.",
+      "request": {
+        "op": "load-manifest"
+      },
+      "cases": [
+        {
+          "name": "spec-vector",
+          "about": "The hashed manifest of docs/spec/vectors.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/hashed-manifest.json"
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": true,
+            "tokens": [
+              {
+                "id": "vector-1",
+                "tenant": "payments",
+                "state": "active",
+                "created": "2026-12-07",
+                "expires": "2027-12-07"
+              },
+              {
+                "id": "vector-2",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "minimal",
+          "about": "Only id, length, tag and hash.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": true,
+            "tokens": [
+              {
+                "id": "a",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "every-field",
+          "about": "A hashed entry keeps tenant, state and dates.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "fixture-1",
+                    "tenant": "payments",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  },
+                  {
+                    "id": "fixture-2",
+                    "length": 40,
+                    "tag": 746593,
+                    "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3"
+                  },
+                  {
+                    "id": "fixture-3",
+                    "tenant": "payments",
+                    "state": "retired",
+                    "created": "2024-01-01",
+                    "expires": "2024-06-30",
+                    "length": 40,
+                    "tag": 14441,
+                    "hash": "818638160603b7e0c23415ffe06d2801db066170fa7093ddf1a2f6774c3970f1"
+                  },
+                  {
+                    "id": "fixture-4",
+                    "length": 37,
+                    "tag": 998248,
+                    "hash": "b1b5ac5a0a7f5bcfebb3d0619c99dc9d1d5ab05f260a3775c0fa16abf1b678a7"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": true,
+            "tokens": [
+              {
+                "id": "fixture-1",
+                "tenant": "payments",
+                "state": "active"
+              },
+              {
+                "id": "fixture-2",
+                "tenant": "default",
+                "state": "active"
+              },
+              {
+                "id": "fixture-3",
+                "tenant": "payments",
+                "state": "retired",
+                "created": "2024-01-01",
+                "expires": "2024-06-30"
+              },
+              {
+                "id": "fixture-4",
+                "tenant": "default",
+                "state": "active"
+              }
+            ]
+          }
+        },
+        {
+          "name": "eight-lengths",
+          "about": "Eight distinct lengths is the most a hashed manifest may hold.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "t0",
+                    "length": 26,
+                    "tag": 609766,
+                    "hash": "3b3dda10570450566da22f0bd2ff4fea609f63cb63938c4b15bf9b79f8729bb9"
+                  },
+                  {
+                    "id": "t1",
+                    "length": 27,
+                    "tag": 852970,
+                    "hash": "f8712be70a86d2897190dd234d3bc4b54130e33908808e7414aba77a87348fd6"
+                  },
+                  {
+                    "id": "t2",
+                    "length": 28,
+                    "tag": 277611,
+                    "hash": "5e8f1b538f853be87e930492fc7496a7613ce00980f159be498e9010ff1acfdc"
+                  },
+                  {
+                    "id": "t3",
+                    "length": 29,
+                    "tag": 343495,
+                    "hash": "4553a93a4479cd63b67c17f13493c36442a56e29ad86351885733fa058b68f9f"
+                  },
+                  {
+                    "id": "t4",
+                    "length": 30,
+                    "tag": 67201,
+                    "hash": "e8e3d88a2dd33ce25bdf084a7d9e00c94bfd518d0be594d90baf7546899524ba"
+                  },
+                  {
+                    "id": "t5",
+                    "length": 31,
+                    "tag": 950847,
+                    "hash": "303fb34350dcf0e7cb223c427abde001947c1b64c22015bf433b0ba9d568cb49"
+                  },
+                  {
+                    "id": "t6",
+                    "length": 32,
+                    "tag": 92099,
+                    "hash": "f5a7c01853c0e0a3af84067dfc1e61ecbd86514ca86568eed729a3cd29b733b6"
+                  },
+                  {
+                    "id": "t7",
+                    "length": 33,
+                    "tag": 731628,
+                    "hash": "ed64dcecb8a4bc3cf1e7270aafa65274acb50e445def5cb6c6afd8aac735fd1a"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": true,
+            "count": 8
+          }
+        },
+        {
+          "name": "same-tag-twice",
+          "about": "Two entries may share a tag: only the hash names a token.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  },
+                  {
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3",
+                    "id": "b"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "hashed": true,
+            "count": 2
+          }
+        }
+      ]
+    },
+    {
+      "group": "hashed-invalid",
+      "level": "exact",
+      "needs": [
+        "manifest-hashed"
+      ],
+      "about": "Hashed manifests a reader must refuse.",
+      "request": {
+        "op": "load-manifest"
+      },
+      "cases": [
+        {
+          "name": "token-in-a-hashed-manifest",
+          "about": "The two forms must not be mixed.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "plaintext-entry-in-a-hashed-manifest",
+          "about": "A hashed manifest holds no token text.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hashed-not-an-object",
+          "about": "hashed is an object.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": true,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hashed-null",
+          "about": "hashed, when present, is an object.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": null,
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "unknown-field-in-hashed",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20,
+                  "rounds": 1
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "another-algorithm",
+          "about": "algorithm is hmac-sha256.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha512",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "algorithm-missing",
+          "about": "algorithm is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tag-bits-16",
+          "about": "tag_bits is 20.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 16
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tag-bits-missing",
+          "about": "tag_bits is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA="
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "salt-of-31-bytes",
+          "about": "The salt is 32 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQ==",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "salt-of-33-bytes",
+          "about": "The salt is 32 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQB4",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "salt-not-base64",
+          "about": "The salt is in base64.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "not base64 at all!",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "salt-without-padding",
+          "about": "The salt is in standard base64 with padding.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "salt-missing",
+          "about": "salt is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "length-19",
+          "about": "A hashed token has 20 to 256 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 19,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "length-257",
+          "about": "A hashed token has 20 to 256 bytes.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 257,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "length-missing",
+          "about": "length is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "length-as-text",
+          "about": "length is a number.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": "40",
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tag-too-large",
+          "about": "A tag is below 2^20.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 1048576,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tag-negative",
+          "about": "A tag is a whole number, 0 or more.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": -1,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tag-missing",
+          "about": "tag is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hash-in-capitals",
+          "about": "The hash is in lower-case hex.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24B2335FECE0A4475B222F2BD09295DC356E701D017463D8D6E76D4DFD718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hash-of-63-digits",
+          "about": "The hash is 64 hex digits.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd71820"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hash-of-66-digits",
+          "about": "The hash is 64 hex digits.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd71820400"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hash-not-hex",
+          "about": "The hash is 64 hex digits.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "gggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggggg"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "hash-missing",
+          "about": "hash is required.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "duplicate-hash",
+          "about": "The same hash twice is the same token twice, whatever the tags say.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  },
+                  {
+                    "id": "b",
+                    "length": 40,
+                    "tag": 1,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "duplicate-id",
+          "about": "An id is unique.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+                  },
+                  {
+                    "length": 40,
+                    "tag": 746593,
+                    "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3",
+                    "id": "a"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "nine-lengths",
+          "about": "At most eight distinct lengths.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "t0",
+                    "length": 26,
+                    "tag": 609766,
+                    "hash": "3b3dda10570450566da22f0bd2ff4fea609f63cb63938c4b15bf9b79f8729bb9"
+                  },
+                  {
+                    "id": "t1",
+                    "length": 27,
+                    "tag": 852970,
+                    "hash": "f8712be70a86d2897190dd234d3bc4b54130e33908808e7414aba77a87348fd6"
+                  },
+                  {
+                    "id": "t2",
+                    "length": 28,
+                    "tag": 277611,
+                    "hash": "5e8f1b538f853be87e930492fc7496a7613ce00980f159be498e9010ff1acfdc"
+                  },
+                  {
+                    "id": "t3",
+                    "length": 29,
+                    "tag": 343495,
+                    "hash": "4553a93a4479cd63b67c17f13493c36442a56e29ad86351885733fa058b68f9f"
+                  },
+                  {
+                    "id": "t4",
+                    "length": 30,
+                    "tag": 67201,
+                    "hash": "e8e3d88a2dd33ce25bdf084a7d9e00c94bfd518d0be594d90baf7546899524ba"
+                  },
+                  {
+                    "id": "t5",
+                    "length": 31,
+                    "tag": 950847,
+                    "hash": "303fb34350dcf0e7cb223c427abde001947c1b64c22015bf433b0ba9d568cb49"
+                  },
+                  {
+                    "id": "t6",
+                    "length": 32,
+                    "tag": 92099,
+                    "hash": "f5a7c01853c0e0a3af84067dfc1e61ecbd86514ca86568eed729a3cd29b733b6"
+                  },
+                  {
+                    "id": "t7",
+                    "length": 33,
+                    "tag": 731628,
+                    "hash": "ed64dcecb8a4bc3cf1e7270aafa65274acb50e445def5cb6c6afd8aac735fd1a"
+                  },
+                  {
+                    "id": "t8",
+                    "length": 34,
+                    "tag": 6719,
+                    "hash": "8b503dae5aed2419f04b1f6c493df6d65338c4a51c5915e5a9e2496d22704cae"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "unknown-entry-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204",
+                    "note": "made up"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "tokens-empty",
+          "about": "tokens must not be empty.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": []
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "bad-state",
+          "about": "A hashed entry's state follows the same rule.",
+          "request": {
+            "manifest": {
+              "json": {
+                "version": 1,
+                "hashed": {
+                  "algorithm": "hmac-sha256",
+                  "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+                  "tag_bits": 20
+                },
+                "tokens": [
+                  {
+                    "id": "a",
+                    "length": 40,
+                    "tag": 554342,
+                    "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204",
+                    "state": "expired"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        }
+      ]
+    }
+  ]
+}

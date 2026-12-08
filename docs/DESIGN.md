@@ -1,6 +1,6 @@
 # Design
 
-How honeyhook 0.2 is put together, as built. The plan, the reasoning behind each decision and the roadmap are in [honeyhook spec.md](../honeyhook%20spec.md); the wire formats are in [spec/](spec/README.md).
+How honeyhook 0.2 is put together, as built. The plan, the reasoning behind each decision and the roadmap are in [honeyhook spec.md](../honeyhook%20spec.md); the wire formats are in the open spec, [spec/](spec/README.md), with a conformance suite any implementation can run.
 
 ## The idea
 

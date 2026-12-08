@@ -1,6 +1,6 @@
 {
   "corpus": {
-    "version": "0.1.0",
+    "version": "0.2.0",
     "seeds": [
       20261207,
       20261208,
@@ -10,17 +10,17 @@
   "modes": [
     {
       "mode": "exact",
-      "requests": 3348,
-      "rust_denies": 54,
-      "python_denies": 54,
+      "requests": 6216,
+      "rust_denies": 78,
+      "python_denies": 78,
       "errors": 0,
       "differing_cases": 0
     },
     {
       "mode": "all decoding passes",
-      "requests": 3348,
-      "rust_denies": 648,
-      "python_denies": 648,
+      "requests": 6216,
+      "rust_denies": 1212,
+      "python_denies": 1212,
       "errors": 0,
       "differing_cases": 0
     }

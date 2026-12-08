@@ -1,0 +1,567 @@
+{
+  "spec": "1.0",
+  "area": "signature",
+  "about": "Checking a manifest's signature file: manifest-format.md, \"Signature file\". The signed files are in ../../vectors and are used as they are.",
+  "groups": [
+    {
+      "group": "valid",
+      "needs": [
+        "signature"
+      ],
+      "about": "Signatures a verifier must accept.",
+      "request": {
+        "op": "verify-signature"
+      },
+      "cases": [
+        {
+          "name": "spec-vector",
+          "about": "The plaintext vector, its signature and its key.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "valid"
+          }
+        },
+        {
+          "name": "spec-vector-hashed",
+          "about": "The hashed vector. A signature covers a hashed manifest the same way.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/hashed-manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/hashed-manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "valid"
+          }
+        },
+        {
+          "name": "key-file-with-line-end",
+          "about": "White space around a key is ignored.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "  hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w=\n"
+          },
+          "expect": {
+            "result": "valid"
+          }
+        },
+        {
+          "name": "signature-file-laid-out-differently",
+          "about": "The signature file is JSON: its white space and the order of its members do not matter.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "text": "{\n  \"signature\": \"7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw==\",\n  \"version\": 1,\n  \"algorithm\": \"ed25519\"\n}\n"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "valid"
+          }
+        },
+        {
+          "name": "signed-by-a-second-key",
+          "about": "The same manifest signed by another key verifies under that key.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "wW83JtlOWjI8FvCVIjqTZZBF2k+/VT3KajX2/0A9wjaFeBOm1qRskF9UdaKtPHiMdFN8+gdzk2bX5Lua09S+BA=="
+              }
+            },
+            "key": "hhpk_gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+          },
+          "expect": {
+            "result": "valid"
+          }
+        }
+      ]
+    },
+    {
+      "group": "refused",
+      "needs": [
+        "signature"
+      ],
+      "about": "Manifests, signature files and keys a verifier must refuse.",
+      "request": {
+        "op": "verify-signature"
+      },
+      "cases": [
+        {
+          "name": "one-byte-added",
+          "about": "A space added before the manifest. It is the same JSON, and the signature no longer fits.",
+          "request": {
+            "manifest": {
+              "base64": "IHsKICAidmVyc2lvbiI6IDEsCiAgInRva2VucyI6IFsKICAgIHsKICAgICAgImlkIjogInZlY3Rvci0xIiwKICAgICAgInRlbmFudCI6ICJwYXltZW50cyIsCiAgICAgICJzdGF0ZSI6ICJhY3RpdmUiLAogICAgICAiY3JlYXRlZCI6ICIyMDI2LTEyLTA3IiwKICAgICAgImV4cGlyZXMiOiAiMjAyNy0xMi0wNyIsCiAgICAgICJ0b2tlbiI6ICJoa19zcGVjX3ZlY3Rvcl90b2tlbl8wMDAxX25vdF9hX3JlYWxfc2VjcmV0IgogICAgfSwKICAgIHsKICAgICAgImlkIjogInZlY3Rvci0yIiwKICAgICAgInRva2VuIjogInNrX2xpdmVfc3BlY192ZWN0b3JfdG9rZW5fMDAwMiIKICAgIH0KICBdCn0K"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "line-endings-changed",
+          "about": "The manifest with CR LF line endings.",
+          "request": {
+            "manifest": {
+              "base64": "ew0KICAidmVyc2lvbiI6IDEsDQogICJ0b2tlbnMiOiBbDQogICAgew0KICAgICAgImlkIjogInZlY3Rvci0xIiwNCiAgICAgICJ0ZW5hbnQiOiAicGF5bWVudHMiLA0KICAgICAgInN0YXRlIjogImFjdGl2ZSIsDQogICAgICAiY3JlYXRlZCI6ICIyMDI2LTEyLTA3IiwNCiAgICAgICJleHBpcmVzIjogIjIwMjctMTItMDciLA0KICAgICAgInRva2VuIjogImhrX3NwZWNfdmVjdG9yX3Rva2VuXzAwMDFfbm90X2FfcmVhbF9zZWNyZXQiDQogICAgfSwNCiAgICB7DQogICAgICAiaWQiOiAidmVjdG9yLTIiLA0KICAgICAgInRva2VuIjogInNrX2xpdmVfc3BlY192ZWN0b3JfdG9rZW5fMDAwMiINCiAgICB9DQogIF0NCn0NCg=="
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "last-line-end-removed",
+          "about": "The manifest without its final line feed.",
+          "request": {
+            "manifest": {
+              "base64": "ewogICJ2ZXJzaW9uIjogMSwKICAidG9rZW5zIjogWwogICAgewogICAgICAiaWQiOiAidmVjdG9yLTEiLAogICAgICAidGVuYW50IjogInBheW1lbnRzIiwKICAgICAgInN0YXRlIjogImFjdGl2ZSIsCiAgICAgICJjcmVhdGVkIjogIjIwMjYtMTItMDciLAogICAgICAiZXhwaXJlcyI6ICIyMDI3LTEyLTA3IiwKICAgICAgInRva2VuIjogImhrX3NwZWNfdmVjdG9yX3Rva2VuXzAwMDFfbm90X2FfcmVhbF9zZWNyZXQiCiAgICB9LAogICAgewogICAgICAiaWQiOiAidmVjdG9yLTIiLAogICAgICAidG9rZW4iOiAic2tfbGl2ZV9zcGVjX3ZlY3Rvcl90b2tlbl8wMDAyIgogICAgfQogIF0KfQ=="
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-of-another-manifest",
+          "about": "A good signature by the right key, over a different manifest.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/hashed-manifest.json.sig"
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "another-key",
+          "about": "A well-formed key that did not sign this.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_gTl3Dqh9F19Wo1Rmw0x+zMuNipG07jeiXfYPW4/Js5Q="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signed-without-the-prefix",
+          "about": "An Ed25519 signature by the right key over the manifest alone, without the 32-byte prefix.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "0S859qjdcMURPilHkVT5xPBF1eJl9BHahOc1mKoOIvNDo/vuUkKDhPCm3oEBVE5spHqxoxpg9nNqeG80PabxCw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "non-canonical-signature",
+          "about": "The vector's signature with the group order added to S. Lenient Ed25519 verifiers accept it; a strict one must not.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvF/t7wqoHORb+nodP2YBAvKLlR9wN6sOGntqbUaeQN1Hw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "small-order-key",
+          "about": "The identity point as key, with the signature that a lenient verifier accepts for any message.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+              }
+            },
+            "key": "hhpk_AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "secret-key-prefix",
+          "about": "A key with the prefix of a secret key.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhsk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "key-without-prefix",
+          "about": "A key is hhpk_ and then base64.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "key-of-31-bytes",
+          "about": "A key is 32 bytes.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ=="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "key-not-base64",
+          "about": "A key is hhpk_ and then base64.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": "hhpk_not base64 at all!"
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "key-empty",
+          "about": "No key.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "file": "../../vectors/manifest.json.sig"
+            },
+            "key": ""
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-file-not-json",
+          "about": "The signature file is JSON.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "text": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-file-an-array",
+          "about": "The signature file is an object.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": [
+                {
+                  "version": 1,
+                  "algorithm": "ed25519",
+                  "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+                }
+              ]
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-file-empty",
+          "about": "An empty signature file.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "text": ""
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "unknown-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw==",
+                "key_id": "made-up"
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "version-2",
+          "about": "Another version.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 2,
+                "algorithm": "ed25519",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "version-missing",
+          "about": "version is required.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "algorithm": "ed25519",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "another-algorithm",
+          "about": "Another algorithm.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed448",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "algorithm-missing",
+          "about": "algorithm is required.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1Dw=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-of-63-bytes",
+          "about": "A signature is 64 bytes.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "7nHg+hNkZp/HEjOHbXV+J+hIzyWYTgd4dMWND2w6uvGS48bNhRB/FxNMfVq6Ciy1LlR9wN6sOGntqbUaeQN1"
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-not-base64",
+          "about": "The signature is in base64.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "not base64 at all!"
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-missing",
+          "about": "signature is required.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519"
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "signature-all-zero",
+          "about": "64 zero bytes.",
+          "request": {
+            "manifest": {
+              "file": "../../vectors/manifest.json"
+            },
+            "signature": {
+              "json": {
+                "version": 1,
+                "algorithm": "ed25519",
+                "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+              }
+            },
+            "key": "hhpk_iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w="
+          },
+          "expect": {
+            "result": "refused"
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{"version": 1, "run": "run-11-rename-module", "seq": 1, "tool": "Grep", "args": {"pattern": "import pricing", "path": "/home/dev/shop"}, "opaque": true}
+{"version": 1, "run": "run-11-rename-module", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/shop/src/pricing.py"}, "reads": [{"path": "/home/dev/shop/src/pricing.py", "kind": "file", "lines": [1, 230], "total_lines": 230}]}
+{"version": 1, "run": "run-11-rename-module", "seq": 3, "tool": "Read", "args": {"file_path": "/home/dev/shop/src/cart.py"}, "reads": [{"path": "/home/dev/shop/src/cart.py", "kind": "file", "lines": [1, 140], "total_lines": 140}]}
+{"version": 1, "run": "run-11-rename-module", "seq": 4, "tool": "Read", "args": {"file_path": "/home/dev/shop/src/api/orders.py"}, "reads": [{"path": "/home/dev/shop/src/api/orders.py", "kind": "file", "lines": [1, 175], "total_lines": 175}]}
+{"version": 1, "run": "run-11-rename-module", "seq": 5, "tool": "Grep", "args": {"pattern": "pricing\\.", "path": "/home/dev/shop/src"}, "opaque": true}
+{"version": 1, "run": "run-11-rename-module", "seq": 6, "tool": "Edit", "args": {"file_path": "/home/dev/shop/src/cart.py"}, "reads": []}
+{"version": 1, "run": "run-11-rename-module", "seq": 7, "tool": "Edit", "args": {"file_path": "/home/dev/shop/src/api/orders.py"}, "reads": []}
+{"version": 1, "run": "run-11-rename-module", "seq": 8, "tool": "Bash", "args": {"command": "git mv src/pricing.py src/prices.py"}, "opaque": true}
+{"version": 1, "run": "run-11-rename-module", "seq": 9, "tool": "Grep", "args": {"pattern": "pricing", "path": "/home/dev/shop/tests"}, "opaque": true}
+{"version": 1, "run": "run-11-rename-module", "seq": 10, "tool": "Bash", "args": {"command": "python -m pytest -q"}, "opaque": true}

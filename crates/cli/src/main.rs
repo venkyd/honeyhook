@@ -1,8 +1,10 @@
 // Copyright 2026 The honeyhook authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! The honeyhook command-line tool: `generate` makes tokens, `verify` checks
-//! they are still where they were planted.
+//! The honeyhook command-line tool: `generate` makes tokens, `plant` writes
+//! them to their locations, `verify` checks they are still there, and `rotate`,
+//! `retire` and `revoke` end a token's life. `status` lists tokens and warns
+//! ahead of expiry; `allowlist` tells a secret scanner where the decoys are.
 //!
 //! Two files are involved. The registry manifest holds the tokens and is what
 //! an enforcement point loads. The placement file says where each token was
@@ -16,6 +18,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use honeyhook_core::hashed::Salt;
@@ -23,12 +26,21 @@ use honeyhook_core::signature::SecretKey;
 use honeyhook_core::{Date, Registry, State, generate};
 use serde_json::{Map, Value, json};
 
+mod coverage;
+
 const USAGE: &str = "usage:
   honeyhook generate --manifest <file> [options]
   honeyhook verify   --manifest <file> --placements <file>
   honeyhook hash     --manifest <file> --out <file>
   honeyhook keygen   --secret-key <file> --public-key <file>
   honeyhook sign     --manifest <file> --secret-key <file>
+  honeyhook coverage --placements <file> --trace <file-or-dir>... [options]
+  honeyhook plant    --manifest <file> --placements <file> [<id>...]
+  honeyhook rotate   --manifest <file> --placements <file> <id>...
+  honeyhook retire   --manifest <file> --placements <file> <id>...
+  honeyhook revoke   --manifest <file> --placements <file> <id>...
+  honeyhook status   --manifest <file> [--expiring-days <n>]
+  honeyhook allowlist --format <name> --placements <file> [--out <file>]
 
 generate: make new tokens and add them to the manifest (created if absent).
   --manifest <file>       the registry manifest to create or add to
@@ -43,8 +55,14 @@ generate: make new tokens and add them to the manifest (created if absent).
   --length <n>            random characters per token, 16 or more (default 32)
   --expires <YYYY-MM-DD>  expiry date to record
 
-verify: check that each placed token is still in its file.
+verify: check that each placed token is still at its location.
   Exits 0 when everything matches, 1 when something has drifted.
+  --kubectl <path>        the kubectl to read `kubernetes` placements with
+                          (default: $HONEYHOOK_KUBECTL, then kubectl)
+  --timeout <secs>        how long kubectl or a `check` command may take before it
+                          is stopped and the placement reported (default 60)
+  A `command` placement is checked by its `check` command, and reported as
+  not verified when it has none.
 
 hash: write a hashed copy of a manifest, for servers. It holds each token's
   length and keyed hash in place of the token, so a server loaded from it can
@@ -57,17 +75,55 @@ keygen: make a signing key pair. The secret key signs manifests and stays off
 sign: sign a manifest, plaintext or hashed. Writes <manifest>.sig next to it.
   Sign again after every change to the manifest.
 
-No command ever prints a token or a secret key. generate writes them to the manifest only;
-plant each one at its location yourself, then run verify.";
+coverage: replay recorded agent runs (docs/spec/trace-format.md) against the
+  placement file and report which planted tokens the runs would have reached.
+  --trace <file-or-dir>   a trace file, or a directory of .jsonl files; repeat for more
+  --root <dir>            what relative trace paths are relative to, and what the
+                          report shows paths relative to (default: the placement
+                          file's directory)
+  --recorded-root <dir>   the absolute directory the runs were recorded under, when
+                          it differs from --root: trace paths under it are moved to --root
+  --manifest <file>       the plaintext manifest; lets coverage find each token's
+                          position in its file, to judge partial reads, and check
+                          that the report holds no token text
+  --json                  write the report as JSON
+  --min-coverage <pct>    exit 1 when coverage is below this percentage
+  Exits 0 whatever the coverage unless --min-coverage is given.
+
+No command ever prints a token or a secret key. generate writes them to the
+manifest only; plant writes each one to its location; then run verify.";
 
 const DEFAULT_LENGTH: usize = 32;
-/// The one placement surface verified in this version.
+/// The placement surface `generate` records and `verify` reads itself.
 const SURFACE_FILE: &str = "file";
 
+/// Whether [`progress`] prints: set by `main`, never by tests.
+static STREAM: AtomicBool = AtomicBool::new(false);
+
+/// Prints what a command has reported so far, so that a slow placement does
+/// not hold back the lines before it. In tests nothing is printed and `out`
+/// keeps the whole report.
+fn progress(out: &mut String) {
+    if STREAM.load(Ordering::Relaxed) {
+        show(out);
+        out.clear();
+    }
+}
+
+/// Writes to standard output. A reader that has gone away (`| head`) is not
+/// an error worth a panic, which `print!` would raise.
+fn show(text: &str) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.flush();
+}
+
 fn main() -> ExitCode {
+    STREAM.store(true, Ordering::Relaxed);
     let mut out = String::new();
     let result = run(std::env::args().skip(1).collect(), &mut out);
-    print!("{out}");
+    show(&out);
     match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
@@ -87,8 +143,25 @@ fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
         Some("hash") => hash_command(Options::parse(args)?, out).map(|()| 0),
         Some("keygen") => keygen_command(Options::parse(args)?, out).map(|()| 0),
         Some("sign") => sign_command(Options::parse(args)?, out).map(|()| 0),
-        _ => Err(USAGE.to_string()),
+        Some("coverage") => coverage::command(args.collect(), out),
+        Some("plant") => plant::plant_command(args, out),
+        Some("rotate") => rotate::rotate_command(args, out),
+        Some("retire") => rotate::retire_command(args, out),
+        Some("revoke") => rotate::revoke_command(args, out),
+        Some("status") => status::status_command(args, out),
+        Some("allowlist") => allowlist::allowlist_command(args, out),
+        // Only in a build with the `conformance` feature; see that module.
+        #[cfg(feature = "conformance")]
+        Some("conformance-adapter") => {
+            conformance::serve(std::io::stdin().lock(), std::io::stdout().lock()).map(|()| 0)
+        }
+        _ => Err(usage()),
     }
+}
+
+/// The usage of every command.
+fn usage() -> String {
+    format!("{USAGE}\n\n{}", lifecycle::USAGE)
 }
 
 /// The options of either command.
@@ -106,6 +179,8 @@ struct Options {
     out: Option<PathBuf>,
     secret_key: Option<PathBuf>,
     public_key: Option<PathBuf>,
+    kubectl: Option<PathBuf>,
+    timeout: Option<usize>,
 }
 
 impl Options {
@@ -139,7 +214,9 @@ impl Options {
                 "--out" => options.out = Some(value()?.into()),
                 "--secret-key" => options.secret_key = Some(value()?.into()),
                 "--public-key" => options.public_key = Some(value()?.into()),
-                _ => return Err(USAGE.to_string()),
+                "--kubectl" => options.kubectl = Some(value()?.into()),
+                "--timeout" => options.timeout = Some(number(value()?)?),
+                _ => return Err(usage()),
             }
         }
         Ok(options)
@@ -299,11 +376,34 @@ fn generate_command(options: Options, out: &mut String) -> Result<(), String> {
 
 // verify
 
-/// One line of the placement file.
+/// One line of the placement file. Only `id`, `surface` and `location` are
+/// required; the rest tell a planter how to write the token (see the `plant`
+/// module).
+#[derive(Default)]
 struct Placement {
     id: String,
     surface: String,
     location: String,
+    /// The name the token is stored under: a variable in a file, a key in a Secret.
+    key: Option<String>,
+    /// How the token is written: `value`, `key-name` or `raw`.
+    format: Option<String>,
+    /// What is stored against the token when the token is the key name.
+    value: Option<String>,
+    /// The `command` surface: the program that writes, and those that check and remove.
+    command: Vec<String>,
+    check: Vec<String>,
+    remove: Vec<String>,
+}
+
+/// The fields of a placement entry.
+const PLACEMENT_FIELDS: [&str; 9] = [
+    "id", "surface", "location", "key", "format", "value", "command", "check", "remove",
+];
+
+/// Whether text holds a control character: U+0000 to U+001F, or U+007F.
+fn has_control(text: &str) -> bool {
+    text.chars().any(|c| c < ' ' || c == '\u{7f}')
 }
 
 /// Reads a version 1 placement file. Like the manifest reader, it refuses
@@ -333,10 +433,11 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
             .ok_or(format!("{at}: must be a JSON object"))?;
         if object
             .keys()
-            .any(|key| !["id", "surface", "location"].contains(&key.as_str()))
+            .any(|key| !PLACEMENT_FIELDS.contains(&key.as_str()))
         {
             return Err(format!(
-                "{at}: has an unknown field; the fields are: id, surface, location"
+                "{at}: has an unknown field; the fields are: {}",
+                PLACEMENT_FIELDS.join(", ")
             ));
         }
         let field = |name: &str| {
@@ -349,10 +450,45 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
                     "{at}: `{name}` is required and must be a non-empty string"
                 ))
         };
+        // An id and a location are printed, logged and written into scanner
+        // allowlists a line each: a line break in one would forge a line.
+        let printable = |name: &str| {
+            let text = field(name)?;
+            if has_control(&text) {
+                return Err(format!("{at}: `{name}` must not hold a control character"));
+            }
+            Ok(text)
+        };
+        let optional = |name: &str| match object.get(name) {
+            None => Ok(None),
+            Some(Value::String(text)) => Ok(Some(text.clone())),
+            Some(_) => Err(format!("{at}: `{name}` must be a string")),
+        };
+        // A command is a list of arguments, never a line for a shell to split.
+        let words = |name: &str| match object.get(name) {
+            None => Ok(Vec::new()),
+            Some(Value::Array(items)) => items
+                .iter()
+                .map(|item| item.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+                .filter(|words| words.first().is_some_and(|program| !program.is_empty()))
+                .ok_or(format!(
+                    "{at}: `{name}` must be a list of strings: the program, then its arguments"
+                )),
+            Some(_) => Err(format!(
+                "{at}: `{name}` must be a list of strings: the program, then its arguments"
+            )),
+        };
         placements.push(Placement {
-            id: field("id")?,
+            id: printable("id")?,
             surface: field("surface")?,
-            location: field("location")?,
+            location: printable("location")?,
+            key: optional("key")?,
+            format: optional("format")?,
+            value: optional("value")?,
+            command: words("command")?,
+            check: words("check")?,
+            remove: words("remove")?,
         });
     }
     Ok(placements)
@@ -376,6 +512,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
     let placements = parse_placements(&read(&placements_path)?)
         .map_err(|e| format!("{}: {e}", placements_path.display()))?;
     let base = placements_path.parent().unwrap_or(Path::new("."));
+    let site = plant::Site::new(base, None, options.kubectl.as_deref(), options.timeout)?;
 
     let (mut ok, mut drifted, mut skipped) = (0, 0, 0);
     let mut placed: HashSet<&str> = HashSet::new();
@@ -386,6 +523,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
             format!("  ({note})")
         };
         writeln!(out, "{status:<9} {id}  {location}{note}").ok();
+        progress(out);
     };
     for placement in &placements {
         let (id, location) = (placement.id.as_str(), placement.location.as_str());
@@ -395,19 +533,20 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
                 "UNKNOWN",
                 id,
                 location,
-                "the manifest has no token with this id",
+                "the manifest has no token with this id: if it was revoked with --force, take it out of this location by hand, then delete this entry",
             );
             continue;
         };
         placed.insert(entry.id());
         if placement.surface != SURFACE_FILE {
-            skipped += 1;
-            line(
-                "SKIPPED",
-                id,
-                location,
-                "only the `file` surface is checked in this version",
-            );
+            // Secret stores and user-supplied commands are read by their planters.
+            let (status, note) = plant::verify_elsewhere(&site, placement, entry);
+            match status {
+                "ok" => ok += 1,
+                "SKIPPED" => skipped += 1,
+                _ => drifted += 1,
+            }
+            line(status, id, location, &note);
             continue;
         }
         let present = match std::fs::read(base.join(location)) {
@@ -506,8 +645,11 @@ fn keygen_command(options: Options, out: &mut String) -> Result<(), String> {
     }
     let secret = SecretKey::from_seed(random_32()?);
     write_private(&secret_path, format!("{}\n", secret.to_text()).as_bytes())?;
-    std::fs::write(&public_path, format!("{}\n", secret.public().to_text()))
-        .map_err(|e| format!("{}: {e}", public_path.display()))?;
+    write_atomic(
+        &public_path,
+        format!("{}\n", secret.public().to_text()).as_bytes(),
+        false,
+    )?;
     let _ = writeln!(
         out,
         "secret key written to {} (readable by you only): it signs manifests; keep it off every server.\npublic key written to {}: give it to servers with --manifest-key.",
@@ -534,8 +676,7 @@ fn sign_command(options: Options, out: &mut String) -> Result<(), String> {
     let mut signature_path = manifest_path.as_os_str().to_owned();
     signature_path.push(".sig");
     let signature_path = PathBuf::from(signature_path);
-    std::fs::write(&signature_path, secret.sign(&manifest))
-        .map_err(|e| format!("{}: {e}", signature_path.display()))?;
+    write_atomic(&signature_path, secret.sign(&manifest).as_bytes(), false)?;
     let _ = writeln!(
         out,
         "signature written to {}.\nShip it with the manifest; sign again after any change.",
@@ -563,30 +704,51 @@ fn pretty(value: &Value) -> String {
 /// Writes a file readable by its owner only, replacing it in one step so a
 /// half-written manifest is never left behind.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic(path, bytes, true)
+}
+
+/// Replaces a file in one step: a temporary file beside it, then a rename.
+/// When `private`, the file is readable by its owner only.
+///
+/// The temporary file has a random name and is made with `create_new`, which
+/// refuses a file, or a symlink, that is already there: what is written, which
+/// may be a manifest full of tokens, cannot be led elsewhere through a link
+/// planted at a name that could be guessed.
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random)
+        .map_err(|error| format!("the system random source failed: {error}"))?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(
+        path.file_name()
+            .ok_or_else(|| format!("{}: does not name a file", path.display()))?,
+    );
+    name.push(".");
+    for byte in random {
+        name.push(format!("{byte:02x}"));
+    }
+    name.push(".tmp");
+    let temporary = path.with_file_name(name);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    if private {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut file = options.open(&temporary).map_err(error)?;
-    #[cfg(unix)]
-    {
-        // `mode` only applies when the file is created; a leftover temporary
-        // file would keep whatever permissions it had.
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(error)?;
+    let written = (|| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    std::io::Write::write_all(&mut file, bytes).map_err(error)?;
-    file.sync_all().map_err(error)?;
-    drop(file);
-    std::fs::rename(&temporary, path).map_err(error)
+    written.map_err(error)
 }
 
 /// Today's date in UTC, written YYYY-MM-DD.
@@ -597,25 +759,20 @@ fn today() -> String {
     civil_date((seconds / 86_400) as i64)
 }
 
-/// The calendar date `days` after 1 January 1970.
+/// The calendar date `days` after 1 January 1970, written YYYY-MM-DD; empty
+/// when that day is outside the years such a date can name. The arithmetic is
+/// the core's, which the enforcement points use for their expiry warnings.
 fn civil_date(days: i64) -> String {
-    // Days-to-civil conversion over 400-year eras that start on 1 March.
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!("{year:04}-{month:02}-{day:02}")
+    honeyhook_core::Date::from_days(days).map_or_else(String::new, |date| date.to_string())
 }
+
+mod allowlist;
+#[cfg(any(test, feature = "conformance"))]
+mod conformance;
+mod lifecycle;
+mod plant;
+mod rotate;
+mod status;
 
 #[cfg(test)]
 mod tests;

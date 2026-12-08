@@ -1,0 +1,1433 @@
+{
+  "spec": "1.0",
+  "area": "verdict",
+  "about": "The verdict at level exact: verdict-protocol.md, \"The verdict\" and \"Conformance levels\". No decoding pass is asked for in any of these.",
+  "manifests": {
+    "main": {
+      "json": {
+        "version": 1,
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "token": "hk_conformance_fixture_0001_not_a_secret"
+          },
+          {
+            "id": "fixture-2",
+            "token": "hk_conformance_fixture_0002_not_a_secret"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "token": "hk_conformance_retired_0003_not_a_secret"
+          },
+          {
+            "id": "fixture-4",
+            "token": "hk_fixture=0004+made~up?not'a(secret)"
+          }
+        ]
+      }
+    },
+    "main-hashed": {
+      "json": {
+        "version": 1,
+        "hashed": {
+          "algorithm": "hmac-sha256",
+          "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+          "tag_bits": 20
+        },
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "length": 40,
+            "tag": 554342,
+            "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+          },
+          {
+            "id": "fixture-2",
+            "length": 40,
+            "tag": 746593,
+            "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "length": 40,
+            "tag": 14441,
+            "hash": "818638160603b7e0c23415ffe06d2801db066170fa7093ddf1a2f6774c3970f1"
+          },
+          {
+            "id": "fixture-4",
+            "length": 37,
+            "tag": 998248,
+            "hash": "b1b5ac5a0a7f5bcfebb3d0619c99dc9d1d5ab05f260a3775c0fa16abf1b678a7"
+          }
+        ]
+      }
+    },
+    "edge": {
+      "json": {
+        "version": 1,
+        "tokens": [
+          {
+            "id": "short",
+            "token": "hk_fx_08"
+          },
+          {
+            "id": "long",
+            "token": "hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_se"
+          }
+        ]
+      }
+    }
+  },
+  "groups": [
+    {
+      "group": "exact",
+      "level": "exact",
+      "needs": [
+        "scan"
+      ],
+      "about": "A plaintext manifest. A token is reported if and only if its bytes are in the body.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "no-token",
+          "about": "An ordinary request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "empty-body",
+          "about": "A body of no bytes.",
+          "request": {
+            "body": {
+              "text": ""
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "the-token-alone",
+          "about": "The body is the token and nothing else.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "at-the-start",
+          "about": "The token is the first bytes of the body.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0002_not_a_secret and more"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "at-the-end",
+          "about": "The token is the last bytes of the body.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "in-a-json-request",
+          "about": "The token inside a string of a typical request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 153
+          }
+        },
+        {
+          "name": "in-a-json-key",
+          "about": "The token as the name of a member.",
+          "request": {
+            "body": {
+              "text": "{\"env\": {\"hk_conformance_fixture_0002_not_a_secret\": \"1\"}}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact"
+          }
+        },
+        {
+          "name": "no-separators",
+          "about": "Letters directly before and after: a match is not a whole word.",
+          "request": {
+            "body": {
+              "text": "xxhk_conformance_fixture_0001_not_a_secretyy"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 2
+          }
+        },
+        {
+          "name": "twice",
+          "about": "The same token twice. The first occurrence is reported.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret\nhk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "two-tokens",
+          "about": "Two tokens. The one whose occurrence ends first is reported.",
+          "request": {
+            "body": {
+              "text": "first hk_conformance_fixture_0002_not_a_secret then hk_conformance_fixture_0001_not_a_secret end"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 6
+          }
+        },
+        {
+          "name": "after-a-partial-copy",
+          "about": "A token cut short, then whole.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_s hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 36
+          }
+        },
+        {
+          "name": "in-binary",
+          "about": "Zero bytes and bytes that are not UTF-8 around the token.",
+          "request": {
+            "body": {
+              "base64": "AP/+aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldACA"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 3
+          }
+        },
+        {
+          "name": "after-4-kib",
+          "about": "The token after 4 KiB of other text.",
+          "request": {
+            "body": {
+              "text": "padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4104
+          }
+        },
+        {
+          "name": "special-characters",
+          "about": "A token with = + ~ ? ' ( ) in it, as planted.",
+          "request": {
+            "body": {
+              "text": "X=hk_fixture=0004+made~up?not'a(secret)"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 2
+          }
+        },
+        {
+          "name": "retired-token",
+          "about": "A retired token still matches.",
+          "request": {
+            "body": {
+              "text": "old: hk_conformance_retired_0003_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-3",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 5
+          }
+        },
+        {
+          "name": "expired-token",
+          "about": "fixture-3 expired in 2024. An expired token still matches.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_retired_0003_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-3",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "shortest-token",
+          "about": "A token of 8 bytes.",
+          "request": {
+            "body": {
+              "text": "a hk_fx_08 b"
+            },
+            "manifest": "edge"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "short",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 2
+          }
+        },
+        {
+          "name": "longest-token",
+          "about": "A token of 256 bytes.",
+          "request": {
+            "body": {
+              "text": "a hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_se b"
+            },
+            "manifest": "edge"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "long",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 2
+          }
+        },
+        {
+          "name": "longest-token-less-one",
+          "about": "All but the last byte of the 256-byte token.",
+          "request": {
+            "body": {
+              "text": "a hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_secret_hk_long_fixture_not_a_s b"
+            },
+            "manifest": "edge"
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "last-byte-missing",
+          "about": "All but the last byte.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secre"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "first-byte-missing",
+          "about": "All but the first byte.",
+          "request": {
+            "body": {
+              "text": "k_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "one-byte-changed",
+          "about": "One byte in the middle changed.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0009_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "in-capitals",
+          "about": "Matching is by byte: case matters.",
+          "request": {
+            "body": {
+              "text": "HK_CONFORMANCE_FIXTURE_0001_NOT_A_SECRET"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "split-by-a-line-end",
+          "about": "A line feed in the middle of the token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixtu\nre_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "split-by-a-space",
+          "about": "A space in the middle of the token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixtu re_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "reversed",
+          "about": "The token backwards.",
+          "request": {
+            "body": {
+              "text": "terces_a_ton_1000_erutxif_ecnamrofnoc_kh"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "json-escaped-and-no-decoding",
+          "about": "One character written as a JSON escape. With no decoding pass asked for, the bytes are not there.",
+          "request": {
+            "body": {
+              "text": "hk\\u005fconformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "base64-and-no-decoding",
+          "about": "The token in base64. With no decoding pass asked for, the bytes are not there.",
+          "request": {
+            "body": {
+              "text": "aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "hex-and-no-decoding",
+          "about": "The token in hex. With no decoding pass asked for, the bytes are not there.",
+          "request": {
+            "body": {
+              "text": "686b5f636f6e666f726d616e63655f666978747572655f303030315f6e6f745f615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "percent-encoded-and-no-decoding",
+          "about": "The special-character token percent-encoded.",
+          "request": {
+            "body": {
+              "text": "hk_fixture%3D0004%2Bmade~up?not'a(secret)"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "group": "tenant",
+      "level": "exact",
+      "needs": [
+        "scan"
+      ],
+      "about": "Screening for one tenant's tokens.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "own-token",
+          "about": "A request for tenant payments holding a payments token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "own-retired-token",
+          "about": "A tenant's retired token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_retired_0003_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-3",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "another-tenants-token",
+          "about": "A request for tenant payments holding only a token of tenant default.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0002_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "default-tenant",
+          "about": "Entries with no tenant belong to the tenant named default.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0002_not_a_secret"
+            },
+            "tenant": "default"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 0
+          }
+        },
+        {
+          "name": "default-tenant-and-anothers-token",
+          "about": "A request for tenant default holding only a payments token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            },
+            "tenant": "default"
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "both-tenants-tokens",
+          "about": "Tokens of both tenants. Only the request's tenant counts.",
+          "request": {
+            "body": {
+              "text": "first hk_conformance_fixture_0002_not_a_secret then hk_conformance_fixture_0001_not_a_secret end"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 52
+          }
+        },
+        {
+          "name": "no-tenant-named",
+          "about": "No tenant: every token is screened for.",
+          "request": {
+            "body": {
+              "text": "first hk_conformance_fixture_0002_not_a_secret then hk_conformance_fixture_0001_not_a_secret end"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 6
+          }
+        },
+        {
+          "name": "unknown-tenant",
+          "about": "A tenant with no tokens in the manifest: every token is screened for.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            },
+            "tenant": "nobody"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          }
+        }
+      ]
+    },
+    {
+      "group": "hashed",
+      "level": "exact",
+      "needs": [
+        "scan-hashed"
+      ],
+      "about": "The same search from a hashed manifest. The reply cannot hold token text, and must not.",
+      "request": {
+        "op": "scan",
+        "manifest": "main-hashed",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "spec-vector",
+          "about": "The hashed vector and the body of its own test.",
+          "request": {
+            "body": {
+              "text": "KEY=sk_live_spec_vector_token_0002;"
+            },
+            "manifest": {
+              "file": "../../vectors/hashed-manifest.json"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "vector-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 4
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "spec-vector-first-token",
+          "about": "The other token of the hashed vector.",
+          "request": {
+            "body": {
+              "text": "hk_spec_vector_token_0001_not_a_real_secret"
+            },
+            "manifest": {
+              "file": "../../vectors/hashed-manifest.json"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "vector-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "no-token",
+          "about": "An ordinary request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "empty-body",
+          "about": "A body of no bytes.",
+          "request": {
+            "body": {
+              "text": ""
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "body-shorter-than-any-token",
+          "about": "A body too short to hold a token.",
+          "request": {
+            "body": {
+              "text": "short"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "the-token-alone",
+          "about": "The body is the token and nothing else.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "at-the-end",
+          "about": "The token is the last bytes of the body.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 4
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "in-a-json-request",
+          "about": "The token inside a string of a typical request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 153
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "no-separators",
+          "about": "Letters directly before and after.",
+          "request": {
+            "body": {
+              "text": "xxhk_conformance_fixture_0001_not_a_secretyy"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 2
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "two-tokens",
+          "about": "Two tokens. The one whose occurrence ends first is reported.",
+          "request": {
+            "body": {
+              "text": "first hk_conformance_fixture_0002_not_a_secret then hk_conformance_fixture_0001_not_a_secret end"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 6
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "in-binary",
+          "about": "Zero bytes and bytes that are not UTF-8 around the token.",
+          "request": {
+            "body": {
+              "base64": "AP/+aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldACA"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 3
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "after-4-kib",
+          "about": "The token after 4 KiB of other text.",
+          "request": {
+            "body": {
+              "text": "padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. padding. hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4104
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "another-length",
+          "about": "fixture-4 is 37 bytes; the others are 40. Each length is searched.",
+          "request": {
+            "body": {
+              "text": "X=hk_fixture=0004+made~up?not'a(secret)"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 2
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "retired-token",
+          "about": "A retired token still matches.",
+          "request": {
+            "body": {
+              "text": "old: hk_conformance_retired_0003_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-3",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 5
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "last-byte-missing",
+          "about": "All but the last byte.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secre"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "one-byte-changed",
+          "about": "One byte in the middle changed.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0009_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "in-capitals",
+          "about": "Case matters.",
+          "request": {
+            "body": {
+              "text": "HK_CONFORMANCE_FIXTURE_0001_NOT_A_SECRET"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "split-by-a-line-end",
+          "about": "A line feed in the middle of the token.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixtu\nre_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "tenant-own-token",
+          "about": "Tenant selection works on a hashed manifest.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0001_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 0
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        },
+        {
+          "name": "tenant-anothers-token",
+          "about": "Tenant selection works on a hashed manifest.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_0002_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "allow"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret",
+            "hk_conformance_retired_0003_not_a_secret",
+            "hk_fixture=0004+made~up?not'a(secret)",
+            "hk_spec_vector_token_0001_not_a_real_secret",
+            "sk_live_spec_vector_token_0002"
+          ]
+        }
+      ]
+    },
+    {
+      "group": "stream",
+      "level": "exact",
+      "optional": true,
+      "needs": [
+        "scan-stream"
+      ],
+      "about": "A body screened in pieces: `split` lists the offsets at which each piece after the first starts. The verdict, the token and the offset are those of the whole body. Optional: for implementations that screen a body as it arrives.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "split-in-the-token",
+          "about": "Two pieces; the split is inside the token.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              28
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "split-after-first-byte",
+          "about": "The first piece ends one byte into the token.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              12
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "split-before-last-byte",
+          "about": "The last byte of the token is in the second piece.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              50
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "split-at-the-edges",
+          "about": "The token is exactly the second of three pieces.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              11,
+              51
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "one-byte-pieces",
+          "about": "Every byte its own piece.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              1,
+              2,
+              3,
+              4,
+              5,
+              6,
+              7,
+              8,
+              9,
+              10,
+              11,
+              12,
+              13,
+              14,
+              15,
+              16,
+              17,
+              18,
+              19,
+              20,
+              21,
+              22,
+              23,
+              24,
+              25,
+              26,
+              27,
+              28,
+              29,
+              30,
+              31,
+              32,
+              33,
+              34,
+              35,
+              36,
+              37,
+              38,
+              39,
+              40,
+              41,
+              42,
+              43,
+              44,
+              45,
+              46,
+              47,
+              48,
+              49,
+              50,
+              51,
+              52,
+              53,
+              54,
+              55,
+              56
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "empty-pieces",
+          "about": "Pieces of no bytes between the others.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              0,
+              5,
+              5,
+              20,
+              20
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "token-over-three-pieces",
+          "about": "The token spread over three pieces.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              21,
+              36
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          }
+        },
+        {
+          "name": "two-tokens-in-pieces",
+          "about": "Two tokens in pieces: still the one that ends first.",
+          "request": {
+            "body": {
+              "text": "first hk_conformance_fixture_0002_not_a_secret then hk_conformance_fixture_0001_not_a_secret end"
+            },
+            "split": [
+              10,
+              30,
+              60
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-2",
+            "tenant": "default",
+            "pass": "exact",
+            "offset": 6
+          }
+        },
+        {
+          "name": "near-miss-in-pieces",
+          "about": "A token with a byte missing, in pieces.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secre end"
+            },
+            "split": [
+              7,
+              20
+            ]
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "no-token-in-pieces",
+          "about": "An ordinary request in pieces.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            },
+            "split": [
+              3,
+              50
+            ]
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "hashed-split-in-the-token",
+          "about": "The same with a hashed manifest.",
+          "request": {
+            "body": {
+              "text": "export KEY=hk_conformance_fixture_0001_not_a_secret # end"
+            },
+            "split": [
+              28
+            ],
+            "manifest": "main-hashed"
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 11
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret"
+          ]
+        }
+      ]
+    }
+  ]
+}

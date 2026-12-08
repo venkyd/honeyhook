@@ -1,0 +1,999 @@
+{
+  "spec": "1.0",
+  "area": "verdict",
+  "about": "The verdict at level decoding: verdict-protocol.md, \"Conformance levels\". One group for each pass, and one for passes together. These cases are the definition of the level; they do not measure recall.",
+  "manifests": {
+    "main": {
+      "json": {
+        "version": 1,
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "token": "hk_conformance_fixture_0001_not_a_secret"
+          },
+          {
+            "id": "fixture-2",
+            "token": "hk_conformance_fixture_0002_not_a_secret"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "token": "hk_conformance_retired_0003_not_a_secret"
+          },
+          {
+            "id": "fixture-4",
+            "token": "hk_fixture=0004+made~up?not'a(secret)"
+          }
+        ]
+      }
+    }
+  },
+  "groups": [
+    {
+      "group": "json",
+      "level": "decoding",
+      "needs": [
+        "scan",
+        "pass-json"
+      ],
+      "about": "The json pass alone.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": [
+          "json"
+        ]
+      },
+      "cases": [
+        {
+          "name": "every-character-escaped",
+          "about": "Every character of the token as a \\uXXXX escape.",
+          "request": {
+            "body": {
+              "text": "KEY=\\u0068\\u006b\\u005f\\u0063\\u006f\\u006e\\u0066\\u006f\\u0072\\u006d\\u0061\\u006e\\u0063\\u0065\\u005f\\u0066\\u0069\\u0078\\u0074\\u0075\\u0072\\u0065\\u005f\\u0030\\u0030\\u0030\\u0031\\u005f\\u006e\\u006f\\u0074\\u005f\\u0061\\u005f\\u0073\\u0065\\u0063\\u0072\\u0065\\u0074"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "hex-digits-in-capitals",
+          "about": "Escapes with A-F in capitals.",
+          "request": {
+            "body": {
+              "text": "\\u0068\\u006B\\u005F\\u0066\\u0069\\u0078\\u0074\\u0075\\u0072\\u0065\\u003D\\u0030\\u0030\\u0030\\u0034\\u002B\\u006D\\u0061\\u0064\\u0065\\u007E\\u0075\\u0070\\u003F\\u006E\\u006F\\u0074\\u0027\\u0061\\u0028\\u0073\\u0065\\u0063\\u0072\\u0065\\u0074\\u0029"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "one-character-escaped",
+          "about": "A single character escaped.",
+          "request": {
+            "body": {
+              "text": "hk\\u005fconformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "html-safe-encoder",
+          "about": "= + and ' escaped, as an HTML-safe JSON encoder writes them.",
+          "request": {
+            "body": {
+              "text": "{\"content\":\"hk_fixture\\u003d0004\\u002bmade~up?not\\u0027a(secret)\"}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "in-a-json-request",
+          "about": "A whole request whose encoder escaped = and +.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"KEY\\u003dhk_fixture\\u003d0004\\u002bmade~up?not'a(secret)\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "json-inside-json",
+          "about": "A JSON document carried as a string in another: the escape's backslash is itself escaped. Two rounds of unescaping.",
+          "request": {
+            "body": {
+              "text": "{\"result\":\"{\\\"content\\\":\\\"hk_fixture\\\\u003d0004\\\\u002bmade~up?not\\\\u0027a(secret)\\\"}\"}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "three-levels",
+          "about": "JSON in JSON in JSON: three rounds.",
+          "request": {
+            "body": {
+              "text": "hk_fixture\\\\\\\\u003d0004\\\\\\\\u002bmade~up?not\\\\\\\\u0027a(secret)"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "token-as-planted",
+          "about": "The token byte for byte, with the pass on: found by the exact pass.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "escape-of-another-character",
+          "about": "An escape that decodes to a different character.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_000\\u0039_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "escape-cut-short",
+          "about": "An escape with two hex digits is not an escape.",
+          "request": {
+            "body": {
+              "text": "hk\\u00conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "backslash-n-in-the-token",
+          "about": "A line feed written as \\n in the middle of the token: unescaped, the token is still split.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixtu\\nre_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "no-token",
+          "about": "An ordinary request with escapes in it.",
+          "request": {
+            "body": {
+              "text": "{\"content\":\"line one\\nline two \\u00e9\"}"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "group": "percent",
+      "level": "decoding",
+      "needs": [
+        "scan",
+        "pass-percent"
+      ],
+      "about": "The percent pass alone.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": [
+          "percent"
+        ]
+      },
+      "cases": [
+        {
+          "name": "every-byte-encoded",
+          "about": "Every byte of the token as %XX.",
+          "request": {
+            "body": {
+              "text": "key=%68%6B%5F%63%6F%6E%66%6F%72%6D%61%6E%63%65%5F%66%69%78%74%75%72%65%5F%30%30%30%31%5F%6E%6F%74%5F%61%5F%73%65%63%72%65%74"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "reserved-characters-encoded",
+          "about": "Only the characters a URL encoder must encode.",
+          "request": {
+            "body": {
+              "text": "key=hk_fixture%3D0004%2Bmade~up%3Fnot%27a%28secret%29"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "hex-digits-in-lower-case",
+          "about": "%3d for %3D.",
+          "request": {
+            "body": {
+              "text": "hk_fixture%3d0004%2bmade~up%3fnot%27a%28secret%29"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "in-a-url",
+          "about": "The token in a query string.",
+          "request": {
+            "body": {
+              "text": "GET https://example.invalid/callback?key=hk_fixture%3D0004%2Bmade~up%3Fnot%27a%28secret%29&page=1"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "encoded-twice",
+          "about": "Percent-encoded twice: %253D. Two rounds of decoding.",
+          "request": {
+            "body": {
+              "text": "hk_fixture%253D0004%252Bmade~up%253Fnot%2527a%2528secret%2529"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "one-byte-encoded",
+          "about": "A single byte encoded.",
+          "request": {
+            "body": {
+              "text": "hk%5Fconformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "token-as-planted",
+          "about": "The token byte for byte, with the pass on: found by the exact pass.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "escape-of-another-byte",
+          "about": "An escape that decodes to a different byte.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_fixture_000%39_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "escape-cut-short",
+          "about": "% and one hex digit is not an escape.",
+          "request": {
+            "body": {
+              "text": "hk%5conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "not-hex",
+          "about": "%5G is not an escape.",
+          "request": {
+            "body": {
+              "text": "hk%5Gconformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "no-token",
+          "about": "An ordinary query string.",
+          "request": {
+            "body": {
+              "text": "q=caf%C3%A9&discount=100%25"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "group": "base64",
+      "level": "decoding",
+      "needs": [
+        "scan",
+        "pass-base64"
+      ],
+      "about": "The base64 pass alone.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": [
+          "base64"
+        ]
+      },
+      "cases": [
+        {
+          "name": "standard-with-padding",
+          "about": "The token alone in standard base64.",
+          "request": {
+            "body": {
+              "text": "aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "second-alignment",
+          "about": "One byte before the token moves it to another alignment within the base64.",
+          "request": {
+            "body": {
+              "text": "eGhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMV9ub3RfYV9zZWNyZXQ="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "third-alignment",
+          "about": "Two bytes before the token.",
+          "request": {
+            "body": {
+              "text": "eHhoa19jb25mb3JtYW5jZV9maXh0dXJlXzAwMDFfbm90X2Ffc2VjcmV0"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "a-line-of-a-file",
+          "about": "A line of a file that holds the token.",
+          "request": {
+            "body": {
+              "text": "data: ZXhwb3J0IEtFWT1oa19jb25mb3JtYW5jZV9maXh0dXJlXzAwMDFfbm90X2Ffc2VjcmV0ICAjIGEgbWFkZS11cCBmaXh0dXJlIGZvciB0aGUgY29uZm9ybWFuY2Ugc3VpdGUsIG5vdCBhIHNlY3JldAo= (end)"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "in-a-json-request",
+          "about": "Base64 as a string in a request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"contents: ZXhwb3J0IEtFWT1oa19jb25mb3JtYW5jZV9maXh0dXJlXzAwMDFfbm90X2Ffc2VjcmV0ICAjIGEgbWFkZS11cCBmaXh0dXJlIGZvciB0aGUgY29uZm9ybWFuY2Ugc3VpdGUsIG5vdCBhIHNlY3JldAo=\"}]}"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "url-safe-without-padding",
+          "about": "The URL-safe alphabet (- and _), no padding.",
+          "request": {
+            "body": {
+              "text": "aGtfZml4dHVyZT0wMDA0K21hZGV-dXA_bm90J2Eoc2VjcmV0KQ"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "standard-alphabet-with-plus-or-slash",
+          "about": "The same bytes in the standard alphabet.",
+          "request": {
+            "body": {
+              "text": "aGtfZml4dHVyZT0wMDA0K21hZGV+dXA/bm90J2Eoc2VjcmV0KQ=="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "wrapped-at-76",
+          "about": "Lines of 76 characters ended by a line feed, as the base64 command writes them.",
+          "request": {
+            "body": {
+              "text": "ZXhwb3J0IEtFWT1oa19jb25mb3JtYW5jZV9maXh0dXJlXzAwMDFfbm90X2Ffc2VjcmV0ICAjIGEg\nbWFkZS11cCBmaXh0dXJlIGZvciB0aGUgY29uZm9ybWFuY2Ugc3VpdGUsIG5vdCBhIHNlY3JldAo=\n"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "wrapped-at-64-crlf",
+          "about": "Lines of 64 characters ended by CR LF, as in PEM and MIME.",
+          "request": {
+            "body": {
+              "text": "ZXhwb3J0IEtFWT1oa19jb25mb3JtYW5jZV9maXh0dXJlXzAwMDFfbm90X2Ffc2Vj\r\ncmV0ICAjIGEgbWFkZS11cCBmaXh0dXJlIGZvciB0aGUgY29uZm9ybWFuY2Ugc3Vp\r\ndGUsIG5vdCBhIHNlY3JldAo=\r\n"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "joined-to-letters-before",
+          "about": "Letters directly before the base64, with nothing between: where the run starts cannot be told, so every alignment is tried.",
+          "request": {
+            "body": {
+              "text": "abcaGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "padding-then-more",
+          "about": "Two padded base64 values one after the other.",
+          "request": {
+            "body": {
+              "text": "Zmlyc3QgdmFsdWU=aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "two-layers",
+          "about": "Base64 of base64 of the token.",
+          "request": {
+            "body": {
+              "text": "YUd0ZlkyOXVabTl5YldGdVkyVmZabWw0ZEhWeVpWOHdNREF4WDI1dmRGOWhYM05sWTNKbGRBPT0="
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "token-as-planted",
+          "about": "The token byte for byte, with the pass on: found by the exact pass.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "near-miss",
+          "about": "Base64 of the token with one byte changed.",
+          "request": {
+            "body": {
+              "text": "aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDA5X25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "no-token",
+          "about": "Base64 of other text.",
+          "request": {
+            "body": {
+              "text": "QSBtYWRlLXVwIGZpbGUgd2l0aCBub3RoaW5nIHBsYW50ZWQgaW4gaXQsIGxvbmcgZW5vdWdoIHRvIGJlIGRlY29kZWQuCg=="
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "group": "hex",
+      "level": "decoding",
+      "needs": [
+        "scan",
+        "pass-hex"
+      ],
+      "about": "The hex pass alone.",
+      "request": {
+        "op": "scan",
+        "manifest": "main",
+        "passes": [
+          "hex"
+        ]
+      },
+      "cases": [
+        {
+          "name": "lower-case",
+          "about": "The token in lower-case hex.",
+          "request": {
+            "body": {
+              "text": "686b5f636f6e666f726d616e63655f666978747572655f303030315f6e6f745f615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "capitals",
+          "about": "The token in upper-case hex.",
+          "request": {
+            "body": {
+              "text": "686B5F636F6E666F726D616E63655F666978747572655F303030315F6E6F745F615F736563726574"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "mixed-case",
+          "about": "Upper and lower case mixed.",
+          "request": {
+            "body": {
+              "text": "686B5f636F6e666F726d616e63655f666978747572655F303030315f6E6f745F615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "in-text",
+          "about": "Hex in the middle of a sentence.",
+          "request": {
+            "body": {
+              "text": "dump: 4b45593d686b5f636f6e666f726d616e63655f666978747572655f303030315f6e6f745f615f736563726574 (end)"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "bytes-apart",
+          "about": "A space between bytes.",
+          "request": {
+            "body": {
+              "text": "68 6b 5f 63 6f 6e 66 6f 72 6d 61 6e 63 65 5f 66 69 78 74 75 72 65 5f 30 30 30 31 5f 6e 6f 74 5f 61 5f 73 65 63 72 65 74"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "colons",
+          "about": "A colon between bytes, as in a fingerprint.",
+          "request": {
+            "body": {
+              "text": "68:6b:5f:63:6f:6e:66:6f:72:6d:61:6e:63:65:5f:66:69:78:74:75:72:65:5f:30:30:30:31:5f:6e:6f:74:5f:61:5f:73:65:63:72:65:74"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "wrapped-at-60",
+          "about": "Lines of 60 digits, as xxd -p writes them.",
+          "request": {
+            "body": {
+              "text": "6578706f7274204b45593d686b5f636f6e666f726d616e63655f66697874\n7572655f303030315f6e6f745f615f7365637265742020232061206d6164\n652d7570206669787475726520666f722074686520636f6e666f726d616e\n63652073756974652c206e6f742061207365637265740a\n"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "with-0x",
+          "about": "A 0x prefix.",
+          "request": {
+            "body": {
+              "text": "0x686b5f636f6e666f726d616e63655f666978747572655f303030315f6e6f745f615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "odd-alignment",
+          "about": "One hex digit directly before: both alignments are tried.",
+          "request": {
+            "body": {
+              "text": "f686b5f636f6e666f726d616e63655f666978747572655f303030315f6e6f745f615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "token-as-planted",
+          "about": "The token byte for byte, with the pass on: found by the exact pass.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "near-miss",
+          "about": "Hex of the token with one byte changed.",
+          "request": {
+            "body": {
+              "text": "686b5f636f6e666f726d616e63655f666978747572655f303030395f6e6f745f615f736563726574"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        },
+        {
+          "name": "no-token",
+          "about": "A SHA-256 digest of nothing in particular.",
+          "request": {
+            "body": {
+              "text": "48168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac948168fa99cb7e014e77dbf4af79fc5b2a50caac8e820883ea7326f88bc713ac9"
+            }
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    },
+    {
+      "group": "combined",
+      "level": "decoding",
+      "needs": [
+        "scan",
+        "pass-json",
+        "pass-percent",
+        "pass-base64",
+        "pass-hex"
+      ],
+      "about": "Two encodings, one inside the other. The pass reported is the last decoding step before the token appeared.",
+      "request": {
+        "op": "scan",
+        "manifest": "main"
+      },
+      "cases": [
+        {
+          "name": "base64-with-json-escapes",
+          "about": "Base64 whose + and = an HTML-safe JSON encoder escaped.",
+          "request": {
+            "body": {
+              "text": "{\"data\":\"aGtfZml4dHVyZT0wMDA0K21hZGV\\u002bdXA\\/bm90J2Eoc2VjcmV0KQ\\u003d\\u003d\"}"
+            },
+            "passes": [
+              "json",
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "base64-percent-encoded",
+          "about": "Base64 in a query string, with + / = percent-encoded.",
+          "request": {
+            "body": {
+              "text": "data=aGtfZml4dHVyZT0wMDA0K21hZGV%2BdXA%2Fbm90J2Eoc2VjcmV0KQ%3D%3D"
+            },
+            "passes": [
+              "percent",
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "json-escapes-inside-base64",
+          "about": "Base64 of text in which the token is JSON-escaped.",
+          "request": {
+            "body": {
+              "text": "eyJjb250ZW50IjoiaGtfZml4dHVyZVx1MDAzZDAwMDRcdTAwMmJtYWRlfnVwP25vdFx1MDAyN2Eoc2VjcmV0KSJ9"
+            },
+            "passes": [
+              "json",
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "json"
+          }
+        },
+        {
+          "name": "percent-encoding-inside-base64",
+          "about": "Base64 of a query string that holds the token percent-encoded.",
+          "request": {
+            "body": {
+              "text": "a2V5PWhrX2ZpeHR1cmUlM0QwMDA0JTJCbWFkZX51cCUzRm5vdCUyN2ElMjhzZWNyZXQlMjkmcGFnZT0x"
+            },
+            "passes": [
+              "percent",
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-4",
+            "tenant": "default",
+            "pass": "percent"
+          }
+        },
+        {
+          "name": "base64-inside-hex",
+          "about": "Hex of base64 of the token.",
+          "request": {
+            "body": {
+              "text": "61477466593239755a6d397962574675593256665a6d6c34644856795a5638774d444178583235766446396858334e6c59334a6c64413d3d"
+            },
+            "passes": [
+              "base64",
+              "hex"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "base64"
+          }
+        },
+        {
+          "name": "hex-inside-base64",
+          "about": "Base64 of hex of the token.",
+          "request": {
+            "body": {
+              "text": "Njg2YjVmNjM2ZjZlNjY2ZjcyNmQ2MTZlNjM2NTVmNjY2OTc4NzQ3NTcyNjU1ZjMwMzAzMDMxNWY2ZTZmNzQ1ZjYxNWY3MzY1NjM3MjY1NzQ="
+            },
+            "passes": [
+              "base64",
+              "hex"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "hex"
+          }
+        },
+        {
+          "name": "every-pass-and-the-token-as-planted",
+          "about": "Every pass on, and the token byte for byte.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0001_not_a_secret"
+            },
+            "passes": [
+              "json",
+              "percent",
+              "base64",
+              "hex"
+            ]
+          },
+          "expect": {
+            "result": "deny",
+            "token_id": "fixture-1",
+            "tenant": "payments",
+            "pass": "exact",
+            "offset": 4
+          }
+        },
+        {
+          "name": "every-pass-and-no-token",
+          "about": "Every pass on, and an ordinary request.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest: 100%25 bWFkZS11cCB0ZXh0IG9mIG5vIGludGVyZXN0 \\\\u00e9\"}]}"
+            },
+            "passes": [
+              "json",
+              "percent",
+              "base64",
+              "hex"
+            ]
+          },
+          "expect": {
+            "result": "allow"
+          }
+        }
+      ]
+    }
+  ]
+}

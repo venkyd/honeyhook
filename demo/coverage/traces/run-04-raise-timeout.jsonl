@@ -1,0 +1,4 @@
+{"version": 1, "run": "run-04-raise-timeout", "seq": 1, "tool": "LS", "args": {"path": "/home/dev/shop/config"}, "reads": [{"path": "/home/dev/shop/config", "kind": "dir", "entries": ["database.yaml", "settings.yaml"]}]}
+{"version": 1, "run": "run-04-raise-timeout", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/shop/config/settings.yaml"}, "reads": [{"path": "/home/dev/shop/config/settings.yaml", "kind": "file", "lines": [1, 58], "total_lines": 58}]}
+{"version": 1, "run": "run-04-raise-timeout", "seq": 3, "tool": "Read", "args": {"file_path": "/home/dev/shop/config/database.yaml"}, "reads": [{"path": "/home/dev/shop/config/database.yaml", "kind": "file", "lines": [1, 22], "total_lines": 22}]}
+{"version": 1, "run": "run-04-raise-timeout", "seq": 4, "tool": "Edit", "args": {"file_path": "/home/dev/shop/config/settings.yaml"}, "reads": []}

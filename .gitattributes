@@ -1,3 +1,9 @@
 # A signature covers the exact bytes of a manifest, so these files must not
 # have their line endings changed on checkout.
 docs/spec/vectors/* -text
+# `*` does not reach into subdirectories. The example traces are not signed;
+# they are kept byte for byte so that every reader is tested on the same file.
+docs/spec/vectors/traces/* -text
+# The conformance cases (docs/spec/conformance/cases) hold no signed bytes of
+# their own: they refer to the vectors above, or carry the bytes in base64
+# inside JSON, which a change of line endings does not touch.

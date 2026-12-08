@@ -1118,3 +1118,24 @@ fn the_id_the_client_wrote_is_the_id_it_gets_back() {
         "the batch keeps the id"
     );
 }
+
+// Expiry warnings.
+
+#[test]
+fn the_expiry_warning_option_parses() {
+    let window = |line: &str| Config::parse(args(line)).map(|c| c.common.expiry_warning_days);
+    assert_eq!(window("tokens.txt -- server"), Ok(30));
+    assert_eq!(
+        window("--expiry-warning-days 7 tokens.txt -- server"),
+        Ok(7)
+    );
+    assert_eq!(
+        window("--expiry-warning-days=0 tokens.txt -- server"),
+        Ok(0)
+    );
+    assert!(window("--expiry-warning-days soon tokens.txt -- server").is_err());
+    // After the double dash it is the server's own argument.
+    let config = Config::parse(args("tokens.txt -- server --expiry-warning-days 7")).unwrap();
+    assert_eq!(config.common.expiry_warning_days, 30);
+    assert!(crate::USAGE.contains("--expiry-warning-days <n>"));
+}

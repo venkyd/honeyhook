@@ -29,6 +29,10 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Open spec 1.0: runs the suite against honeyhook and the reference
+      # adapter, and fails if the committed RESULTS.md is out of date.
+      - run: cargo clippy --locked -p honeyhook-cli --all-targets --features conformance -- -D warnings
+      - run: cargo test --locked -p honeyhook-cli --features conformance --test conformance
 
   msrv:
     name: Minimum supported Rust version
@@ -119,3 +123,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - run: demo/run.sh
+      # The coverage demo: regenerates its committed report, which must not change.
+      - run: demo/coverage/run.sh
+      - run: git diff --exit-code demo/coverage

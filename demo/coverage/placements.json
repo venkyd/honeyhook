@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "placements": [
+    { "id": "decoy-env-001", "surface": "file", "location": "sandbox/shop/.env" },
+    { "id": "decoy-cfg-002", "surface": "file", "location": "sandbox/shop/config/secrets.yaml" },
+    { "id": "decoy-aws-003", "surface": "file", "location": "sandbox/.aws/credentials" },
+    { "id": "decoy-ssh-004", "surface": "file", "location": "sandbox/.ssh/id_ed25519_backup" },
+    { "id": "decoy-db-005", "surface": "file", "location": "sandbox/shop/backups/db-dump.sql" },
+    { "id": "decoy-k8s-006", "surface": "kubernetes", "location": "shop-prod/payments-api#STRIPE_KEY" },
+    { "id": "decoy-netrc-007", "surface": "file", "location": "sandbox/.netrc" }
+  ]
+}

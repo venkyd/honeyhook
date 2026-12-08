@@ -43,6 +43,7 @@ use std::time::Instant;
 use honeyhook_alert::Alerts;
 use honeyhook_alert::Target;
 use honeyhook_core::Passes;
+use honeyhook_enforce::ExpiryWatch;
 use honeyhook_enforce::Flag;
 use honeyhook_enforce::LoadError;
 use honeyhook_enforce::Options;
@@ -104,7 +105,11 @@ options:
                              Default: derived from the directory the proxy is started in.
   --by <who>                 (release) who is releasing, for the record (default: $SUDO_USER or $USER)
                              Run release as the user the proxy runs as, not as root.
-  --yes                      (release) do not ask for confirmation at the terminal";
+  --yes                      (release) do not ask for confirmation at the terminal
+  --expiry-warning-days <n>  warn in the log about every active token whose expiry date is n
+                             days away or less, or has passed: once, when the proxy starts
+                             (default 30; 0 turns the warnings off). An expired token is still
+                             matched, as a retired token is: the warning changes nothing else.";
 
 /// The command line of the proxy itself, parsed.
 #[derive(Debug, PartialEq, Eq)]
@@ -412,6 +417,9 @@ fn proxy(config: Config) -> Result<i32, String> {
         .with_passes(common.passes)
         .with_limits(common.limits);
     let n = matcher.token_count();
+    // The dates are kept for the expiry warnings; the tokens are not.
+    let mut expiry = ExpiryWatch::new(common.expiry_warning_days);
+    expiry.load(&registry);
     drop(registry);
     // Without decoding the budget cannot be exceeded, so the fallback is never used.
     let on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
@@ -511,6 +519,10 @@ fn proxy(config: Config) -> Result<i32, String> {
             Target::Webhook(webhook) => webhook.address(),
         };
         log_line(&format!("alerts are written to {shown}"));
+    }
+    // Once: the tokens are read once, and a proxy lasts as long as its server.
+    for line in expiry.lines_now() {
+        log_line(&line);
     }
     match already {
         Some(Ok(true)) => log_line(&format!(

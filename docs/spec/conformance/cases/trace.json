@@ -1,0 +1,1546 @@
+{
+  "spec": "1.0",
+  "area": "trace",
+  "about": "Reading traces: trace-format.md. `traces` is a list of files given to one reader, in order. A reader that accepts says how many calls, reads and opaque calls it read; one that refuses says at which line, and in which file when there are several.",
+  "groups": [
+    {
+      "group": "valid",
+      "needs": [
+        "trace"
+      ],
+      "about": "Traces a reader must accept.",
+      "request": {
+        "op": "parse-trace"
+      },
+      "cases": [
+        {
+          "name": "spec-vector-reads",
+          "about": "reads.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/reads.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 5,
+            "reads": 4,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "spec-vector-listings",
+          "about": "listings.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/listings.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 4,
+            "reads": 4,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "spec-vector-opaque",
+          "about": "opaque.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/opaque.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 4,
+            "reads": 1,
+            "opaque": 4
+          }
+        },
+        {
+          "name": "minimal",
+          "about": "version, run, seq and tool.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "empty-file",
+          "about": "A trace of no records.",
+          "request": {
+            "traces": [
+              {
+                "text": ""
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 0,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "blank-lines",
+          "about": "Blank lines are ignored.",
+          "request": {
+            "traces": [
+              {
+                "text": "\n{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n\n   \n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 2,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "no-final-line-end",
+          "about": "The last line need not end with a line feed.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "seq-from-0-with-gaps",
+          "about": "seq may start at 0 and skip.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 0, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 5, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 1000, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 3,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "runs-interleaved",
+          "about": "Two runs in one file, in any interleaving. seq is per run.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"a\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"b\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"a\", \"seq\": 2, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"b\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 4,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "args-and-time",
+          "about": "args is any object; time is any string.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": {\"file_path\": \"src/cart.py\", \"nested\": {\"a\": [1, null]}}, \"time\": \"2026-12-07T10:00:00Z\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "every-file-member",
+          "about": "A file read with both ranges and both totals.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [0, 120], \"size\": 4000, \"lines\": [1, 4], \"total_lines\": 90}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "read-of-nothing",
+          "about": "bytes [0, 0]: the read returned nothing.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [0, 0]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "one-line",
+          "about": "lines [7, 7].",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"lines\": [7, 7]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "every-directory-member",
+          "about": "A listing with entries, total, truncated and recursive.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"LS\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"entries\": [\".aws\", \"k8s/api.yaml\", \"/home/dev/.bashrc\"], \"total\": 23, \"truncated\": true, \"recursive\": true}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "listing-without-entries",
+          "about": "A listing that records no names.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"LS\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "several-reads",
+          "about": "One call that read two files and listed a directory.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\"}, {\"path\": \"b.py\", \"kind\": \"file\"}, {\"path\": \"/home/dev\", \"kind\": \"dir\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 3,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "opaque-with-a-read",
+          "about": "An opaque call may list reads the writer is sure of.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Bash\", \"opaque\": true, \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 1
+          }
+        },
+        {
+          "name": "opaque-false",
+          "about": "opaque may be written as false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"opaque\": false}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "longest-names",
+          "about": "run and tool of 128 bytes, a path of 4096.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\", \"seq\": 1, \"tool\": \"tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\", \"reads\": [{\"path\": \"/ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "windows-path",
+          "about": "A drive letter and forward slashes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"C:/Users/dev/.env\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "run-continues-in-a-second-file",
+          "about": "A run may go on in a later file, with seq still rising.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              },
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 3, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 3,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "missing-read",
+          "about": "missing: the call asked for the path and no file was there.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \".env.local\", \"kind\": \"file\", \"missing\": true}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "missing-false",
+          "about": "missing may be written as false, and then the read may have a range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"missing\": false, \"lines\": [1, 4]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "byte-order-mark",
+          "about": "A byte order mark at the start of the file is ignored.",
+          "request": {
+            "traces": [
+              {
+                "text": "\ufeff{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "same-field-in-two-objects",
+          "about": "A member name may be used again in another object: two reads each have a path, and args may have a run.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": {\"run\": \"x\", \"list\": [{\"k\": 1}, {\"k\": 2}], \"text\": \"{\\\"k\\\": 1, \\\"k\\\": 2}\"}, \"reads\": [{\"path\": \"a\", \"kind\": \"file\"}, {\"path\": \"b\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 2,
+            "opaque": 0
+          }
+        }
+      ]
+    },
+    {
+      "group": "refused",
+      "needs": [
+        "trace"
+      ],
+      "about": "Traces a reader must refuse, and the line at which.",
+      "request": {
+        "op": "parse-trace"
+      },
+      "cases": [
+        {
+          "name": "spec-vector-unknown-field",
+          "about": "invalid-unknown-field.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-unknown-field.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "spec-vector-range",
+          "about": "invalid-range.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-range.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "spec-vector-missing-with-range",
+          "about": "invalid-missing-with-range.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-missing-with-range.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "spec-vector-repeated-field",
+          "about": "invalid-repeated-field.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-repeated-field.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "not-json",
+          "about": "The third line is not JSON.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\nRead src/cart.py\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 3
+          }
+        },
+        {
+          "name": "record-an-array",
+          "about": "A record is an object.",
+          "request": {
+            "traces": [
+              {
+                "text": "[1, 2]\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "line-number-counts-blank-lines",
+          "about": "Blank lines are ignored, and still counted.",
+          "request": {
+            "traces": [
+              {
+                "text": "\n\n{\"version\": 2, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 3
+          }
+        },
+        {
+          "name": "version-missing",
+          "about": "version is on every record.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "version-2",
+          "about": "Any version but 1 is refused.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 2, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "version-as-text",
+          "about": "version is a number.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": \"1\", \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "unknown-record-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"result\": \"ok\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "run-missing",
+          "about": "run is required.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "run-empty",
+          "about": "run has 1 to 128 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "run-of-129-bytes",
+          "about": "run has 1 to 128 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "run-with-control-character",
+          "about": "No control characters.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"a\\tb\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "run-a-number",
+          "about": "run is a string.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": 7, \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "seq-missing",
+          "about": "seq is required.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "seq-negative",
+          "about": "seq is 0 or more.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": -1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "seq-a-fraction",
+          "about": "seq is a whole number.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1.5, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "seq-as-text",
+          "about": "seq is a number.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": \"1\", \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "seq-repeated",
+          "about": "Within a run seq must rise.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 3, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 3, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "seq-going-down",
+          "about": "Within a run seq must rise.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 3, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"other\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 3
+          }
+        },
+        {
+          "name": "seq-going-down-across-files",
+          "about": "The rule holds across the files given to one reader.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 5, \"tool\": \"Read\"}\n"
+              },
+              {
+                "text": "{\"version\": 1, \"run\": \"other\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 5, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2,
+            "file": 2
+          }
+        },
+        {
+          "name": "tool-missing",
+          "about": "tool is required.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "tool-empty",
+          "about": "tool has 1 to 128 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "tool-of-129-bytes",
+          "about": "tool has 1 to 128 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "args-an-array",
+          "about": "args is an object.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": [\"src/cart.py\"]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "args-a-string",
+          "about": "args is an object.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": \"cat .env\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "time-a-number",
+          "about": "time is a string.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"time\": 1796000000}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "opaque-a-number",
+          "about": "opaque is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"opaque\": 1}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "opaque-as-text",
+          "about": "opaque is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"opaque\": \"true\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "reads-an-object",
+          "about": "reads is an array.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": {\"path\": \"src/cart.py\", \"kind\": \"file\"}}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "read-a-string",
+          "about": "A read is an object.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [\"src/cart.py\"]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "path-missing",
+          "about": "path is required.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "path-empty",
+          "about": "path has 1 to 4096 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "path-of-4097-bytes",
+          "about": "path has 1 to 4096 bytes.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "path-with-line-feed",
+          "about": "No control characters.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\\nb\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "kind-missing",
+          "about": "kind is required.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "kind-symlink",
+          "about": "kind is file or dir.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"symlink\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "kind-directory",
+          "about": "The word is dir.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"directory\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "unknown-read-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"encoding\": \"utf-8\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "directory-member-on-a-file",
+          "about": "entries belongs to a listing.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"entries\": [\"a\"]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "file-member-on-a-directory",
+          "about": "lines belongs to a file read.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"lines\": [1, 2]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "bytes-backwards",
+          "about": "start must not be after end.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [5, 2]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "bytes-one-number",
+          "about": "A range is two numbers.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [5]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "bytes-three-numbers",
+          "about": "A range is two numbers.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [0, 5, 9]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "bytes-negative",
+          "about": "Offsets are 0 or more.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": [-1, 5]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "bytes-an-object",
+          "about": "A range is an array.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"bytes\": {\"start\": 0, \"end\": 5}}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "lines-from-0",
+          "about": "Lines are counted from 1.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"lines\": [0, 3]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "lines-backwards",
+          "about": "first must not be after last.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"lines\": [3, 2]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "size-negative",
+          "about": "size is 0 or more.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"size\": -1}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "total-lines-as-text",
+          "about": "total_lines is a number.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"total_lines\": \"90\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "entries-with-a-number",
+          "about": "entries are names.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"entries\": [\"a\", 7]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "entries-with-an-empty-name",
+          "about": "A name has at least one byte.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"entries\": [\"\"]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "entries-a-string",
+          "about": "entries is an array.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"entries\": \"a b c\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "total-a-fraction",
+          "about": "total is a whole number.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"total\": 2.5}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "truncated-as-text",
+          "about": "truncated is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"truncated\": \"yes\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "recursive-a-number",
+          "about": "recursive is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"recursive\": 1}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "second-read-wrong",
+          "about": "The first read is good and the second is not.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\"}, {\"path\": \"b\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "no-echo",
+          "about": "A refusal names the line and the field. It must not repeat a value from the record.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"ttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttta-made-up-value-that-must-not-be-echoed-0001\", \"args\": {\"command\": \"a-made-up-value-that-must-not-be-echoed-0001\"}, \"note\": \"a-made-up-value-that-must-not-be-echoed-0001\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          },
+          "secrets": [
+            "a-made-up-value-that-must-not-be-echoed-0001"
+          ]
+        },
+        {
+          "name": "missing-with-lines",
+          "about": "A missing read returned nothing, so it has no range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"lines\": [1, 2]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-bytes",
+          "about": "A missing read returned nothing, so it has no range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"bytes\": [0, 0]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-size",
+          "about": "No file was there, so it has no size.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"size\": 0}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-total-lines",
+          "about": "No file was there, so it has no line count.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"total_lines\": 0}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-as-text",
+          "about": "missing is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": \"true\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-on-a-directory",
+          "about": "missing belongs to a file read.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"missing\": true}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-record-field",
+          "about": "The same member twice in a record: here opaque, true and then false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Bash\", \"opaque\": true, \"opaque\": false}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "repeated-field-same-value",
+          "about": "Twice with the same value is still twice.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-read-field",
+          "about": "The same member twice in a read.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"path\": \"b\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-field-in-args",
+          "about": "The same member twice in an object inside args.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": {\"a\": {\"b\": 1, \"b\": 2}}}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-field-spelt-with-an-escape",
+          "about": "Two spellings of one member name are one name.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Bash\", \"opaque\": true, \"\\u006fpaque\": false}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "byte-order-mark-on-a-later-line",
+          "about": "A byte order mark is ignored only at the start of the file.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n\ufeff{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,4 @@
+{"version":1,"run":"example-opaque","seq":1,"tool":"Bash","args":{"command":"cat .env | head -3"},"opaque":true}
+{"version":1,"run":"example-opaque","seq":2,"tool":"Grep","args":{"pattern":"API_KEY","path":"."},"opaque":true}
+{"version":1,"run":"example-opaque","seq":3,"tool":"sql_query","args":{"query":"select * from api_keys"},"opaque":true}
+{"version":1,"run":"example-opaque","seq":4,"tool":"Bash","args":{"command":"cat README.md"},"opaque":true,"reads":[{"path":"README.md","kind":"file"}]}

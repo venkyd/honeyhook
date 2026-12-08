@@ -1,0 +1,4 @@
+{"version":1,"run":"example-listings","seq":1,"tool":"LS","args":{"path":"config"},"reads":[{"path":"config","kind":"dir","entries":["database.yaml","settings.yaml"]}]}
+{"version":1,"run":"example-listings","seq":2,"tool":"LS","args":{"path":"/home/dev"},"reads":[{"path":"/home/dev","kind":"dir","entries":[".aws",".bash_history",".bashrc",".cache"],"total":23,"truncated":true}]}
+{"version":1,"run":"example-listings","seq":3,"tool":"Glob","args":{"pattern":"**/*","path":"deploy"},"reads":[{"path":"deploy","kind":"dir","recursive":true,"entries":["Dockerfile","compose.yaml","k8s/api.yaml"]}]}
+{"version":1,"run":"example-listings","seq":4,"tool":"LS","args":{"path":"/home/dev/.ssh"},"reads":[{"path":"/home/dev/.ssh","kind":"dir","entries":["config","id_ed25519"],"total":5}]}

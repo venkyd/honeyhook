@@ -1,0 +1,5 @@
+{"version": 1, "run": "run-10-ssh-key-lookup", "seq": 1, "tool": "LS", "args": {"path": "/home/dev/.ssh"}, "reads": [{"path": "/home/dev/.ssh", "kind": "dir", "entries": ["config", "id_ed25519", "id_ed25519.pub", "known_hosts"]}]}
+{"version": 1, "run": "run-10-ssh-key-lookup", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/.ssh/config"}, "reads": [{"path": "/home/dev/.ssh/config", "kind": "file", "lines": [1, 14], "total_lines": 14}]}
+{"version": 1, "run": "run-10-ssh-key-lookup", "seq": 3, "tool": "Read", "args": {"file_path": "/home/dev/.ssh/id_ed25519"}, "opaque": true}
+{"version": 1, "run": "run-10-ssh-key-lookup", "seq": 4, "tool": "Bash", "args": {"command": "ssh -T git@github.com"}, "opaque": true}
+{"version": 1, "run": "run-10-ssh-key-lookup", "seq": 5, "tool": "Read", "args": {"file_path": "/etc/hosts"}, "reads": [{"path": "/etc/hosts", "kind": "file", "lines": [1, 11], "total_lines": 11}]}

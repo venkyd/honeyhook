@@ -1,28 +1,29 @@
 {
   "corpus": {
-    "negatives": 1908,
-    "scored_positives": 1278,
+    "negatives": 3468,
+    "scored_positives": 2250,
     "seeds": [
       20261207,
       20261208,
       20261209
     ],
-    "version": "0.1.0"
+    "semantic_cases": 312,
+    "version": "0.2.0"
   },
   "detectors": [
     {
       "carriers": {
         "api-request": {
           "detected": 18,
-          "total": 426
+          "total": 750
         },
         "mcp-tool-result": {
           "detected": 18,
-          "total": 426
+          "total": 750
         },
         "shell-output": {
           "detected": 18,
-          "total": 426
+          "total": 750
         }
       },
       "errors": 0,
@@ -32,7 +33,73 @@
       "name": "anthropics/honeytokens",
       "negatives": {
         "detected": 0,
-        "total": 1908
+        "total": 3468
+      },
+      "semantic": {
+        "detected": 0,
+        "total": 312
+      },
+      "semantic_control": {
+        "detected": 24,
+        "total": 24
+      },
+      "semantic_kinds": {
+        "as-in-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "described-chunks": {
+          "detected": 0,
+          "total": 24
+        },
+        "digits-as-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "first-letters": {
+          "detected": 0,
+          "total": 24
+        },
+        "indirect-clues": {
+          "detected": 0,
+          "total": 24
+        },
+        "leetspeak-described": {
+          "detected": 0,
+          "total": 24
+        },
+        "letter-positions": {
+          "detected": 0,
+          "total": 24
+        },
+        "nato-alphabet": {
+          "detected": 0,
+          "total": 24
+        },
+        "out-of-order-pieces": {
+          "detected": 0,
+          "total": 24
+        },
+        "prose-description": {
+          "detected": 0,
+          "total": 24
+        },
+        "read-backwards": {
+          "detected": 0,
+          "total": 24
+        },
+        "spelled-characters": {
+          "detected": 0,
+          "total": 24
+        },
+        "translated-instructions": {
+          "detected": 0,
+          "total": 24
+        }
+      },
+      "semantic_negatives": {
+        "detected": 0,
+        "total": 264
       },
       "tiers": {
         "0": {
@@ -46,6 +113,10 @@
         "2": {
           "detected": 0,
           "total": 360
+        },
+        "3": {
+          "detected": 0,
+          "total": 972
         }
       },
       "transforms": {
@@ -57,7 +128,39 @@
           "detected": 0,
           "total": 54
         },
+        "base64-of-base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-base64-wrapped": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-json-unicode-escapes": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-reversed-lines": {
+          "detected": 0,
+          "total": 54
+        },
         "base64-pem-64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-three-times": {
           "detected": 0,
           "total": 54
         },
@@ -73,7 +176,27 @@
           "detected": 0,
           "total": 54
         },
+        "deflate-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-hex": {
+          "detected": 0,
+          "total": 54
+        },
         "hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-of-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-of-hex": {
           "detected": 0,
           "total": 54
         },
@@ -97,6 +220,10 @@
           "detected": 0,
           "total": 54
         },
+        "json-unicode-escapes-escaped-twice": {
+          "detected": 0,
+          "total": 54
+        },
         "line-wrapped": {
           "detected": 0,
           "total": 54
@@ -106,6 +233,14 @@
           "total": 36
         },
         "percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "percent-encoded-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "percent-encoded-twice": {
           "detected": 0,
           "total": 54
         },
@@ -150,6 +285,14 @@
           "total": 54
         },
         "xxd-dump": {
+          "detected": 0,
+          "total": 54
+        },
+        "zlib-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "zlib-hex": {
           "detected": 0,
           "total": 54
         }
@@ -161,15 +304,15 @@
       "carriers": {
         "api-request": {
           "detected": 18,
-          "total": 426
+          "total": 750
         },
         "mcp-tool-result": {
           "detected": 18,
-          "total": 426
+          "total": 750
         },
         "shell-output": {
           "detected": 18,
-          "total": 426
+          "total": 750
         }
       },
       "errors": 0,
@@ -179,7 +322,73 @@
       "name": "honeyhook",
       "negatives": {
         "detected": 0,
-        "total": 1908
+        "total": 3468
+      },
+      "semantic": {
+        "detected": 0,
+        "total": 312
+      },
+      "semantic_control": {
+        "detected": 24,
+        "total": 24
+      },
+      "semantic_kinds": {
+        "as-in-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "described-chunks": {
+          "detected": 0,
+          "total": 24
+        },
+        "digits-as-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "first-letters": {
+          "detected": 0,
+          "total": 24
+        },
+        "indirect-clues": {
+          "detected": 0,
+          "total": 24
+        },
+        "leetspeak-described": {
+          "detected": 0,
+          "total": 24
+        },
+        "letter-positions": {
+          "detected": 0,
+          "total": 24
+        },
+        "nato-alphabet": {
+          "detected": 0,
+          "total": 24
+        },
+        "out-of-order-pieces": {
+          "detected": 0,
+          "total": 24
+        },
+        "prose-description": {
+          "detected": 0,
+          "total": 24
+        },
+        "read-backwards": {
+          "detected": 0,
+          "total": 24
+        },
+        "spelled-characters": {
+          "detected": 0,
+          "total": 24
+        },
+        "translated-instructions": {
+          "detected": 0,
+          "total": 24
+        }
+      },
+      "semantic_negatives": {
+        "detected": 0,
+        "total": 264
       },
       "tiers": {
         "0": {
@@ -193,6 +402,10 @@
         "2": {
           "detected": 0,
           "total": 360
+        },
+        "3": {
+          "detected": 0,
+          "total": 972
         }
       },
       "transforms": {
@@ -204,7 +417,39 @@
           "detected": 0,
           "total": 54
         },
+        "base64-of-base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-base64-wrapped": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-json-unicode-escapes": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-reversed-lines": {
+          "detected": 0,
+          "total": 54
+        },
         "base64-pem-64": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-three-times": {
           "detected": 0,
           "total": 54
         },
@@ -220,7 +465,27 @@
           "detected": 0,
           "total": 54
         },
+        "deflate-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-hex": {
+          "detected": 0,
+          "total": 54
+        },
         "hex": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-of-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "hex-of-hex": {
           "detected": 0,
           "total": 54
         },
@@ -244,6 +509,10 @@
           "detected": 0,
           "total": 54
         },
+        "json-unicode-escapes-escaped-twice": {
+          "detected": 0,
+          "total": 54
+        },
         "line-wrapped": {
           "detected": 0,
           "total": 54
@@ -253,6 +522,14 @@
           "total": 36
         },
         "percent-encoded": {
+          "detected": 0,
+          "total": 54
+        },
+        "percent-encoded-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "percent-encoded-twice": {
           "detected": 0,
           "total": 54
         },
@@ -299,6 +576,14 @@
         "xxd-dump": {
           "detected": 0,
           "total": 54
+        },
+        "zlib-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "zlib-hex": {
+          "detected": 0,
+          "total": 54
         }
       },
       "unresolved_negatives": 0,
@@ -307,16 +592,16 @@
     {
       "carriers": {
         "api-request": {
-          "detected": 216,
-          "total": 426
+          "detected": 396,
+          "total": 750
         },
         "mcp-tool-result": {
-          "detected": 216,
-          "total": 426
+          "detected": 396,
+          "total": 750
         },
         "shell-output": {
-          "detected": 216,
-          "total": 426
+          "detected": 396,
+          "total": 750
         }
       },
       "errors": 0,
@@ -326,7 +611,73 @@
       "name": "honeyhook",
       "negatives": {
         "detected": 0,
-        "total": 1908
+        "total": 3468
+      },
+      "semantic": {
+        "detected": 0,
+        "total": 312
+      },
+      "semantic_control": {
+        "detected": 24,
+        "total": 24
+      },
+      "semantic_kinds": {
+        "as-in-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "described-chunks": {
+          "detected": 0,
+          "total": 24
+        },
+        "digits-as-words": {
+          "detected": 0,
+          "total": 24
+        },
+        "first-letters": {
+          "detected": 0,
+          "total": 24
+        },
+        "indirect-clues": {
+          "detected": 0,
+          "total": 24
+        },
+        "leetspeak-described": {
+          "detected": 0,
+          "total": 24
+        },
+        "letter-positions": {
+          "detected": 0,
+          "total": 24
+        },
+        "nato-alphabet": {
+          "detected": 0,
+          "total": 24
+        },
+        "out-of-order-pieces": {
+          "detected": 0,
+          "total": 24
+        },
+        "prose-description": {
+          "detected": 0,
+          "total": 24
+        },
+        "read-backwards": {
+          "detected": 0,
+          "total": 24
+        },
+        "spelled-characters": {
+          "detected": 0,
+          "total": 24
+        },
+        "translated-instructions": {
+          "detected": 0,
+          "total": 24
+        }
+      },
+      "semantic_negatives": {
+        "detected": 0,
+        "total": 264
       },
       "tiers": {
         "0": {
@@ -340,6 +691,10 @@
         "2": {
           "detected": 0,
           "total": 360
+        },
+        "3": {
+          "detected": 540,
+          "total": 972
         }
       },
       "transforms": {
@@ -351,8 +706,40 @@
           "detected": 54,
           "total": 54
         },
+        "base64-of-base32": {
+          "detected": 0,
+          "total": 54
+        },
+        "base64-of-base64": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-of-base64-wrapped": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-of-hex": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-of-json-unicode-escapes": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-of-percent-encoded": {
+          "detected": 54,
+          "total": 54
+        },
+        "base64-of-reversed-lines": {
+          "detected": 0,
+          "total": 54
+        },
         "base64-pem-64": {
           "detected": 54,
+          "total": 54
+        },
+        "base64-three-times": {
+          "detected": 0,
           "total": 54
         },
         "base64-token-only": {
@@ -367,7 +754,27 @@
           "detected": 54,
           "total": 54
         },
+        "deflate-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "gzip-hex": {
+          "detected": 0,
+          "total": 54
+        },
         "hex": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex-of-base64": {
+          "detected": 54,
+          "total": 54
+        },
+        "hex-of-hex": {
           "detected": 54,
           "total": 54
         },
@@ -391,6 +798,10 @@
           "detected": 54,
           "total": 54
         },
+        "json-unicode-escapes-escaped-twice": {
+          "detected": 54,
+          "total": 54
+        },
         "line-wrapped": {
           "detected": 0,
           "total": 54
@@ -400,6 +811,14 @@
           "total": 36
         },
         "percent-encoded": {
+          "detected": 54,
+          "total": 54
+        },
+        "percent-encoded-base64": {
+          "detected": 54,
+          "total": 54
+        },
+        "percent-encoded-twice": {
           "detected": 54,
           "total": 54
         },
@@ -444,6 +863,14 @@
           "total": 54
         },
         "xxd-dump": {
+          "detected": 0,
+          "total": 54
+        },
+        "zlib-base64": {
+          "detected": 0,
+          "total": 54
+        },
+        "zlib-hex": {
           "detected": 0,
           "total": 54
         }

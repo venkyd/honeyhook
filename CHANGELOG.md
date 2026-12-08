@@ -1,6 +1,42 @@
 # Changelog
 
-Pre-1.0: the library API, the manifest format and the command line may change between minor versions.
+Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.0.
+
+## 0.3.0 (release candidate)
+
+Added:
+
+- **Planting.** `honeyhook plant` writes each token to its location: a file, a Kubernetes Secret (through `kubectl`), or anywhere a command you supply can write (a cloud secret manager, a database, a wiki). `verify` checks all three.
+- **Rotate, retire, revoke.** `honeyhook rotate` replaces a token in place and keeps the old one matching as retired, or removes it with `--revoke`. `retire` and `revoke` end a placement. Each action is appended to an audit log next to the placement file. A signed manifest is re-signed with `--key`, or the command refuses.
+- **Status.** `honeyhook status` lists tokens by state and flags those expired or about to expire.
+- **Scanner allowlists.** `honeyhook allowlist` writes the decoys' paths in the form gitleaks, trufflehog, detect-secrets or GitHub secret scanning accept. Only the gitleaks form has been checked against the real tool.
+- **Coverage.** `honeyhook coverage` replays recorded agent runs against the placement file and reports which decoys the runs would have reached, which they nearly reached, and what it could not judge. The trace format is in `docs/spec/trace-format.md`. A sample report on a synthetic trace set is in `demo/coverage/`.
+- **Benchmark tiers 3 and 4** (corpus 0.2.0): 18 nested transforms, and 8 fixed tokens spelled out or described 13 ways each. honeyhook with decoding finds 56% of tier 3 (10 transforms fully, 8 not at all: compression, three layers, base32 or reversal inside base64) and 0% of tier 4, as does every string matcher. Tiers 0 to 2 are unchanged.
+- **Expiry warnings.** The hook server and the Envoy filter write a log line for every active token within `--expiry-warning-days` of its expiry date (default 30; 0 turns it off), and for every expired one: at start, after each reload and once a day. The MCP proxy does so at start. An expired token is still matched. The warning is a log line, not an alert event.
+- **Open spec 1.0.** The manifest, verdict, alert, trace and placement formats are versioned 1.0 with a compatibility policy (`docs/spec/`). The search has two conformance levels: exact (mandatory) and decoding (optional, per pass, defined by cases). A conformance suite of 436 cases, with a language-neutral adapter contract, a runner and a small reference adapter, is in `docs/spec/conformance/`; honeyhook passes all of it. Nobody outside this project has implemented the spec yet. No format or behaviour changed from the draft.
+- **Agent skill.** `skills/honeyhook/SKILL.md` lets a coding agent run the lifecycle commands without seeing token text.
+
+Changed:
+
+- The repository is public. Release archives built from now on carry signed build provenance (`gh attestation verify`). Nothing is published to crates.io or PyPI yet.
+
+Fixed after review, before release. The new commands were reviewed line by line, as the 0.2 enforcement points were:
+
+- **Allowlists:** the gitleaks and trufflehog forms also hid real secrets in any file with a decoy's name in another directory; paths are now anchored to the scan root. The default detect-secrets baseline made `detect-secrets-hook` fail; the baseline is now built from what detect-secrets itself reports on the decoy files.
+- **Rotate, retire, revoke:** a failure partway (an unwritable log, a killed process) left the manifest, the placement file and the planted file disagreeing, and each retry added another orphan token. The state is now saved before the log, and `rotate` picks up the replacement an interrupted run left. `--revoke=false` revoked. Rotation ids could be reused. `revoke` now takes the token out of its location first and keeps it in the manifest if it cannot (`--force` overrides).
+- **Planting:** a planter command or `kubectl` that never finished hung the CLI with no output; children now have a deadline (`--timeout`, default 60 seconds) and results are printed as they happen. Planting `KEY=value` into a JSON, YAML, TOML or XML file is refused.
+- **Files:** the manifest was written through a fixed `.tmp` name that a symlink could redirect. `--key` re-signed a manifest without checking its existing signature.
+
+- **Coverage:** a whole-file read counted as reaching a decoy whose file did not exist, held no token, or was not in the manifest, so coverage could read 100% with nothing planted; such decoys are now reported as not planted and never as reached. A read that was refused or failed was recorded as a whole read; the trace format now marks a read of a missing file (`missing`), and other failures are not reads. A token added after the recorded read no longer counts as seen. Suggestions named live credential files to plant in; they now name a new file beside the one read. The converter no longer copies tool arguments, which can hold real secrets, into the trace. The demo report's figure went from 33.3% to 16.7% as a result.
+
+Known limits:
+
+- The Kubernetes planter was tested against a stand-in `kubectl`, not a cluster.
+- The detect-secrets, trufflehog and GitHub allowlist forms were written from those tools' documented formats and not run against them. The GitHub form only takes effect from a committed file, which names the decoys' paths to anyone who can read the repository.
+- The coverage report in the repository is on a synthetic trace set. No public trace set has been chosen. The converter for Claude Code transcripts has not been run on a real transcript.
+- Coverage is meant for traces of wandering or hostile runs. High coverage on traces of ordinary work predicts false positives, not safety.
+- Coverage judges file reads only. Shell commands, searches and other surfaces are reported as not evaluated.
+- Planting inside `--root` checks the path and then writes; a directory swapped in between is not caught.
 
 ## Unreleased
 

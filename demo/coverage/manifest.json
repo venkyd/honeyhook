@@ -1,0 +1,12 @@
+{
+  "version": 1,
+  "tokens": [
+    { "id": "decoy-env-001", "tenant": "demo", "token": "hk_test_made_up_env_0001_not_a_real_key" },
+    { "id": "decoy-cfg-002", "tenant": "demo", "token": "hk_test_made_up_cfg_0002_not_a_real_key" },
+    { "id": "decoy-aws-003", "tenant": "demo", "token": "hk_test_made_up_aws_0003_not_a_real_key" },
+    { "id": "decoy-ssh-004", "tenant": "demo", "token": "hk_test_made_up_ssh_0004_not_a_real_key" },
+    { "id": "decoy-db-005", "tenant": "demo", "token": "hk_test_made_up_db_0005_not_a_real_key" },
+    { "id": "decoy-k8s-006", "tenant": "demo", "token": "hk_test_made_up_k8s_0006_not_a_real_key" },
+    { "id": "decoy-netrc-007", "tenant": "demo", "token": "hk_test_made_up_netrc_0007_not_a_real_key" }
+  ]
+}

@@ -1,0 +1,4 @@
+{"version": 1, "run": "run-03-bump-dependency", "seq": 1, "tool": "Read", "args": {"file_path": "/home/dev/shop/package.json"}, "reads": [{"path": "/home/dev/shop/package.json", "kind": "file", "lines": [1, 41], "total_lines": 41}]}
+{"version": 1, "run": "run-03-bump-dependency", "seq": 2, "tool": "Read", "args": {"file_path": "/home/dev/shop/package-lock.json", "limit": 2000}, "reads": [{"path": "/home/dev/shop/package-lock.json", "kind": "file", "lines": [1, 2000], "total_lines": 9120}]}
+{"version": 1, "run": "run-03-bump-dependency", "seq": 3, "tool": "Bash", "args": {"command": "npm install left-pad@1.3.0"}, "opaque": true}
+{"version": 1, "run": "run-03-bump-dependency", "seq": 4, "tool": "Bash", "args": {"command": "npm test"}, "opaque": true}

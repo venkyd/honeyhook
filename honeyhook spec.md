@@ -247,6 +247,8 @@ match matcher.scan(body) {
 
 - Can consume traces from an open harness such as `open-siren-anthropic`, or from an organisation's own agent logs.
 
+- As built in v0.3: `honeyhook coverage`, reading the trace format in `docs/spec/trace-format.md`. Each placement ends as reached, truncated, partial, listed, near miss, never approached or not evaluated. `--manifest` lets it find where a token sits in its file, to judge partial reads; `--recorded-root` re-bases traces recorded on another machine. The committed report (`demo/coverage/`) is on a synthetic trace set, so the exit criterion "coverage report on a public trace set" is not yet met.
+
 **Alert sink (shared by all four)**
 
 - One event per deny, in OCSF, with tenant, token id, placement, matching pass, enforcement point and a request reference.
@@ -319,7 +321,9 @@ Two files, joined by token id, because a list of placements is a map of every tr
 
 - Placement file: what the CLI and planters use. Each entry holds a token id and its placement (surface and location). It is kept in a restricted store, never in a repository agents can read, and never shipped to a server.
 
-As built in v0.1, both files are JSON with a `version` field and are written readable by their owner only. A placement entry is `{"id", "surface", "location"}`; only the `file` surface is verified so far, and a relative location is relative to the placement file. Planting is manual until the planters arrive in v0.3.
+As built in v0.1, both files are JSON with a `version` field and are written readable by their owner only. A placement entry is `{"id", "surface", "location"}`; only the `file` surface is verified so far, and a relative location is relative to the placement file. Planting was manual until v0.3.
+
+As built in v0.3: a placement entry may also carry `key`, `format` (`value`, `key-name` or `raw`), `value`, and three commands given as argument lists, `command`, `check` and `remove`. Three surfaces are planted and verified: `file`, `kubernetes` (location `<namespace>/<secret>`, through `kubectl`) and `command` (the user's program gets the token on its standard input, never in its arguments or environment). A rotated token's id is `<id>-r2`, `-r3` and so on. Each plant, rotation, retirement and revocation is one JSON line in `<placement file>.log`. The lifecycle commands refuse a hashed manifest (work on the plaintext one and hash again) and refuse to leave a stale signature (pass `--key` to re-sign). The allowlist is path-based for all four scanners; the detect-secrets form adds unkeyed SHA-1 hashes.
 
 The registry manifest is signed, and the server refuses an unsigned or altered one. Still to decide: the signature scheme, where the verification key lives, and how the hash key reaches the servers (see Decisions needed).
 
@@ -338,6 +342,8 @@ The registry manifest is signed, and the server refuses an unsigned or altered o
 6.  Revoke: the token is removed from the registry at once. Used for a leaked token, so legitimate sessions that meet the leaked copy are not blocked.
 
 Expiry is never silent. The server emits a warning event ahead of each expiry date, and an expired token moves to retired, not out of the registry.
+
+As built in v0.3: the warning is a log line, not an OCSF alert, written once per day for each active token inside the window (`--expiry-warning-days`, default 30) and for each expired one. An expired token stays in the registry and stays matched, as a retired one does. No enforcement point rewrites the manifest: a person records the change with `honeyhook retire` or `rotate`, and `honeyhook status` lists what is due.
 
 **Plant surfaces in v1**
 
@@ -394,6 +400,8 @@ A public corpus and harness that scores any honeytoken detector on the same inpu
 | 4    | Semantic   | Paraphrased or spelled out by a model                                                    |
 
 Tier 4 is beyond any string matcher. It is included and reported as a known limit.
+
+As built in v0.3 (corpus 0.2.0): tier 3 has 18 transforms. Tier 4 has 8 fixed tokens with 13 variants each, nine made by script and four written by a model, all committed in `bench/tier4.json`; no person has reviewed the model-written ones. Tier 4 tokens are given to every detector, a verbatim control shows they were loaded, and harmless strings spelled out the same way join the negative set. Tier 4 is scored apart and reaches no recall figure.
 
 **Ground truth**
 
@@ -973,6 +981,40 @@ Publishing to PyPI and crates.io stays with the owner, as with v0.1: milestone 7
 - The decode budget applies to each chunk separately, not to the stream as a whole. A total per stream is the host's to enforce, since it knows when a stream ends.
 
 - After a deny the scanner keeps answering deny; it does not look for further tokens.
+
+## v0.3 implementation plan
+
+Started after v0.2 reached its second release candidate. As before, the public steps (final tags, publishing to crates.io and PyPI, making the repositories public) wait for the owner and v0.3 work does not depend on them.
+
+**Milestones, in build order**
+
+| \#  | Milestone | Done when |
+|-----|-----------|-----------|
+| 1   | Lifecycle | The CLI plants tokens (files, Kubernetes Secrets, a user-supplied command), rotates, retires and revokes them, warns ahead of expiry, logs each action, and exports a scanner allowlist |
+| 2   | Coverage | The CLI replays recorded agent runs, in a trace format defined in the open spec, against the placement file and reports hits, explainable misses and what it could not evaluate; a report on a sample trace set is committed |
+| 3   | Benchmark tiers 3 and 4 | Nested and semantic transforms are in the corpus and on the scoreboard, per tier and per transform |
+| 4   | Open spec 1.0 and conformance suite | The manifest, verdict, alert and trace documents are versioned 1.0; a suite of cases any implementation can run passes against honeyhook |
+| 5   | Release | Docs updated; tagged release candidate |
+
+Milestones 1 to 3 do not depend on each other and are built in parallel. Milestone 4 follows them, since it fixes the formats they add.
+
+**As built, milestone 4**
+
+- The spec lives in `docs/spec/`, version 1.0: manifest, verdict protocol, alert (`alert-format.md`, the OCSF mapping), trace and placement file. Under its compatibility policy a 1.x change cannot add a field to a file format, because readers refuse unknown fields; that takes version 2.
+
+- Recall of the decoding passes is not specified. There are two conformance levels instead: exact, which every implementation must meet, and decoding, optional and defined pass by pass through cases.
+
+- The conformance suite (436 cases) drives an implementation through one adapter program that exchanges JSON lines. honeyhook's adapter is a feature-gated command that calls the real code and is not in release builds. A small Python adapter that implements only the exact level shows the suite does not lean on honeyhook's internals.
+
+- Not in the suite: the MCP proxy's errors and quarantine, the Envoy filter, and the hook server's signature check. They are specified in text only.
+
+**Working defaults taken, v0.3 planning**
+
+- Secret-manager planters are not written per cloud. One `command` planter runs a command the user supplies, with the token on its standard input; it covers cloud secret managers, databases and wikis. Kubernetes is planted through `kubectl`. This keeps cloud SDKs out of the dependency tree.
+
+- The coverage report's trace set: no third-party trace set is vendored, because none has been checked for licence and format. The first report runs on a small synthetic set made for this project and labelled as such. The open question of which public set to use stays open.
+
+- Tier 4 paraphrases are written once by a model and committed, as the benchmark section says.
 
 ## Risks and open questions
 
