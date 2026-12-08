@@ -66,7 +66,6 @@ Added:
 Changed:
 
 - `Entry::token()` and `Hit::token()` return `Option`: a hashed registry has no token to give. **Breaking** for users of the core library.
-- The matcher uses its fastest automaton up to 4 MiB of token text (was 64 KiB).
 
 Known limits of this release:
 

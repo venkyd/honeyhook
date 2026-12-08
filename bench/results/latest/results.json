@@ -3,9 +3,9 @@
     "negatives": 3468,
     "scored_positives": 2250,
     "seeds": [
-      20261207,
-      20261208,
-      20261209
+      20261221,
+      20261222,
+      20261223
     ],
     "semantic_cases": 312,
     "version": "0.2.0"
@@ -587,7 +587,7 @@
         }
       },
       "unresolved_negatives": 0,
-      "version": "0.2.0"
+      "version": "0.3.0"
     },
     {
       "carriers": {
@@ -876,7 +876,7 @@
         }
       },
       "unresolved_negatives": 0,
-      "version": "0.2.0"
+      "version": "0.3.0"
     }
   ]
 }
