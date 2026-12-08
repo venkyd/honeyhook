@@ -65,7 +65,7 @@ Not scheduled, and not built.
 
 - Per-placement attribution: a unique token per location, so that a deny names the exact place that was read.
 - Outbound scanning: check tool-call arguments and model responses as well as inputs, to catch a token on its way out.
-- Session quarantine at the gateway and the hook server, as the MCP proxy has. Built since 0.3.0, and only a first step toward it: an alert now names the session, the account and the agent run when the request or the host supplies them, so a person can see which session to stop. Nothing is quarantined on that yet.
+- Session quarantine at the gateway and the hook server, as the MCP proxy has. Not built. A first step since 0.3.0: an alert now names the session, the account and the agent run when the request or the host supplies them, so a person can see which session to stop. Nothing is quarantined on that yet.
 - Graded response: block on exact matches, and alert only on deeply decoded matches until their false-positive rate is known.
 - More passes, off by default: reversal, separator stripping and case folding.
 - Agent-harness hooks: adapters for the pre-tool hooks that coding agents expose.

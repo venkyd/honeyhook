@@ -2,7 +2,7 @@
 
 Status: **1.1.** Spec 1.0 shipped with honeyhook 0.3. Spec 1.1 adds optional members to the alert and changes nothing else; it is what the code in this repository does, and is not in a release yet. Only [alert-format.md](alert-format.md) and the conformance suite changed, so the other documents still say 1.0. These documents describe what honeyhook reads and writes, so that another tool can produce a manifest honeyhook will load, answer a request the way honeyhook does, or consume its alerts. The formats are stable under the policy below.
 
-**Nobody outside this project has implemented the spec yet.** The only implementations are honeyhook itself and a small reference adapter in this repository, written from these documents to check that the conformance suite can be passed by something else. If you implement any part of it, please open an issue with what was unclear: that is how a 1.1 will be written.
+**Nobody outside this project has implemented the spec yet.** The only implementations are honeyhook itself and a small reference adapter in this repository, written from these documents to check that the conformance suite can be passed by something else. If you implement any part of it, please open an issue with what was unclear: that is how a later revision will be written.
 
 | Document | What it defines |
 |---|---|
@@ -29,6 +29,7 @@ An implementation claims conformance by area, and says which it claims:
 | verdict | verdict-protocol.md | Finding tokens in a body, at one of two levels |
 | deny-reply | verdict-protocol.md | The reply body, and the HTTP status |
 | alert | alert-format.md | The alert event |
+| alert-context | alert-format.md | Caller context and labels in the alert (spec 1.1). Claimed besides `alert`; an implementation of 1.0 does not claim it |
 | trace | trace-format.md | Reading traces |
 | placement | placement-format.md | Reading a placement file |
 
@@ -61,6 +62,7 @@ A 1.x revision **may**:
 - Add a decoding pass, with its name and its cases. An existing pass's cases may be added to; a case is not removed or reversed.
 - Add members to the alert, reserved `reference_id` values, enforcement point names, placement surfaces, and members to an audit log line.
 - Add an operation to the suite's adapter contract. An adapter answers `unsupported` to what it does not know, so an old adapter keeps working.
+- Add a claim, with groups of cases that need it and optional request members sent only to an adapter that makes it. An adapter that does not make the claim is not sent those cases, so an old adapter keeps working and its results do not change.
 
 A 1.x revision **may not**:
 

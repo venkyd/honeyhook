@@ -86,6 +86,6 @@ jq -r 'select(.unmapped.dry_run) | .unmapped.session_id // "(none)"' alerts.json
 jq -r 'select(.unmapped.dry_run) | [.unmapped.source_application // "(none)", .unmapped.actor_id // "(none)", .unmapped.token_id // "(not fully screened)"] | @tsv' alerts.jsonl | sort | uniq -c | sort -rn
 ```
 
-To join an alert to Claude's own records, use `metadata.correlation_uid` (the `webhook-id`, which is the request's `request_id`), or with `--audit-reference-ids` the `unmapped.verdict_reference_id` that the denial also shows.
+To join an alert to Claude's own records, use `metadata.correlation_uid` (the `webhook-id`, which [Anthropic documents](https://platform.claude.com/docs/en/manage-claude/inference-hooks-endpoint) as equal to the request's `request_id`), or with `--audit-reference-ids` the `unmapped.verdict_reference_id` that the denial also shows.
 
 For downstream outages, write the findings to a local file and use a collector with persistent buffering. The hook queues are in memory. Direct webhook delivery uses HTTP and supports optional Standard Webhooks signing through `HONEYHOOK_ALERT_SECRET`. For a sample event, run `cargo run -p honeyhook-core --example alert` from the source checkout.

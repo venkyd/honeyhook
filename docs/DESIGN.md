@@ -86,7 +86,7 @@ Each enforcement point is thin: it gets bytes to the core, turns the verdict int
 
 **Verdict.** `Allow`, `Deny(hit)` or `BudgetExceeded`. A hit carries the token id, tenant and pass, and the byte offset when the exact pass found it; after decoding, positions no longer map onto the body.
 
-**Alert.** Builds one OCSF Detection Finding from a verdict. It takes ids only, so it cannot leak a token.
+**Alert.** Builds one OCSF Detection Finding from a verdict. The finding takes ids only; caller context is screened first (below).
 
 An alert can also say who and what made the request: the account (`actor_id`), the application it came through (`source_application`), the session (`session_id`), the model, the agent, its run and its task (`agent_id`, `run_id`, `task_id`), and up to 16 labels of the operator's or the request's own. All are optional and all are under `unmapped`. With none given the event is byte for byte what it was before they existed.
 
