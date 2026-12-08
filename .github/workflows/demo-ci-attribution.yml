@@ -50,15 +50,11 @@ jobs:
           name: alerts-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alerts.jsonl
           if-no-files-found: ignore
-      # The analyst's view without a Splunk: a table on the run's summary
-      # page, with the link back to this attempt.
-      - name: Show the alert on the run's summary page
-        if: always()
-        run: python demo/ci-attribution/summary.py "$RUNNER_TEMP/alerts.jsonl" >> "$GITHUB_STEP_SUMMARY"
       # Only when the repository has both secrets; otherwise the alert is in
       # the job log and the artifact. If Splunk cannot be reached the step
       # is marked failed and the job goes on to its own, purposeful failure.
       - name: Send the alerts to Splunk
+        id: splunk
         continue-on-error: true
         env:
           SPLUNK_HEC_URL: ${{ secrets.SPLUNK_HEC_URL }}
@@ -67,6 +63,22 @@ jobs:
           SPLUNK_HEC_CERT_SHA256: ${{ secrets.SPLUNK_HEC_CERT_SHA256 }}
         if: env.SPLUNK_HEC_URL != '' && env.SPLUNK_HEC_TOKEN != ''
         run: python3 demo/ci-attribution/send_to_splunk.py "$RUNNER_TEMP/alerts.jsonl"
+      # The analyst's view without a Splunk: a table on the run's summary
+      # page, with the link back to this attempt.
+      - name: Show the alert on the run's summary page
+        if: always()
+        env:
+          # success, failure, or skipped when the secrets are not set. The
+          # step above shows a green tick either way, since it may not stop
+          # the job; this says what really happened.
+          SPLUNK_OUTCOME: ${{ steps.splunk.outcome }}
+        run: |
+          python demo/ci-attribution/summary.py "$RUNNER_TEMP/alerts.jsonl" >> "$GITHUB_STEP_SUMMARY"
+          case "$SPLUNK_OUTCOME" in
+            success) echo "Splunk: the alert was sent and the collector confirmed it." ;;
+            failure) echo "Splunk: **the alert was NOT sent.** See the step 'Send the alerts to Splunk' for why." ;;
+            *) echo "Splunk: not configured for this repository, so nothing was sent." ;;
+          esac >> "$GITHUB_STEP_SUMMARY"
       - name: Fail the job if a decoy was read
         run: |
           if [ -s "$RUNNER_TEMP/alerts.jsonl" ]; then

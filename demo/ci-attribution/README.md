@@ -99,7 +99,7 @@ In the workflow, add the fingerprint as a third secret, `SPLUNK_HEC_CERT_SHA256`
 | A Splunk forwarder reads `alerts.jsonl` | Production-style setups; needs no code |
 | Upload `alerts.jsonl` by hand through "Add Data" | When the runner cannot reach Splunk |
 
-The sender has been tested against local stand-ins for the collector, with and without a self-signed certificate, and the search has been read against the alert's members, but neither has been run against a real Splunk.
+The sender has been run from GitHub Actions against a Splunk Cloud trial, whose collector has a self-signed certificate, with the fingerprint set; the event arrived. The run's summary page says whether the alert was sent.
 
 ## The model is a stand-in unless you supply one
 
