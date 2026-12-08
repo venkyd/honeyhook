@@ -132,8 +132,7 @@ line = ocsf_alert(verdict, uid=f"gateway-{request_id}", enforcement_point="pytho
                   actor_id=user_id, source_application="support-console",
                   session_id=session_id, model=model,
                   agent_id="build-fixer", run_id=run_id, task_id=task_id,
-                  labels={"env": "prod", "team": "payments"},
-                  matcher=matcher)
+                  labels={"env": "prod", "team": "payments"})
 ```
 
 | Argument | Alert member |
@@ -146,11 +145,15 @@ line = ocsf_alert(verdict, uid=f"gateway-{request_id}", enforcement_point="pytho
 | `run_id` | `unmapped.run_id`: one run of that agent |
 | `task_id` | `unmapped.task_id`: the task the run is for |
 | `labels` | `unmapped.labels`: a mapping of `str` to `str`, at most 16 |
-| `matcher` | Not written. The matcher the verdict came from, to screen the values above |
+| `screen` | Not written. `True` by default: the values above are screened for tokens. See below before passing `False` |
 
-- A value that is empty, over 256 bytes or holds a control character is left out. It is never cut short.
-- A label is dropped if its key is not 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-` starting with a letter or digit, or its value breaks the rule above. Past 16, the first 16 in order of key are kept. A key or value that is not a `str` raises `TypeError`.
-- **Screening.** A verdict does not carry its matcher, so by default these values are checked for form only. Pass `matcher=` and each value, and each label's key and value, is scanned with it and left out unless nothing is found. Do this whenever a value came from the request: it is the rule the Rust enforcement points follow, and what keeps a token out of the alert.
+- **Form.** A value is left out if it is empty, over 256 bytes, not valid UTF-8 (a `str` with a lone surrogate, which `json.loads` can produce), or holds a control character, a line or paragraph separator (U+2028, U+2029) or an invisible format character (U+061C, U+200B to U+200F, U+202A to U+202E, U+2060 to U+2069, U+FEFF). It is never cut short.
+- **Labels.** A label is dropped if its key is not 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-` starting with a letter or digit, or its value breaks the rule above. Only the first 64 entries of the mapping, in iteration order, are looked at; the rest are ignored, so a huge mapping costs no more than a small one. Of the labels kept, the first 16 in order of key are written.
+- **Nothing raises for an unusable value.** A value or label that breaks a rule above, or does not pass screening, is left out and the alert is still built: a request cannot stop its own alert with an awkward id. Only a wrong type raises: `TypeError` for a value that is not a `str`, for `labels` that is not a mapping, and for a key or value among its first 64 entries that is not a `str`. The message names the type, never the value.
+- **Screening.** An alert for a deny is built because the request held a token, and the ids a request supplies are one place the token can be. So a verdict remembers the matcher it came from (from `Matcher.scan`, `Stream.push`, `Stream.finish` or `Stream.verdict`), and `ocsf_alert` scans each value, and each label's key and value, with that matcher, with its passes and limits. Anything for which the verdict is not an allow is left out. What is left is then scanned once more joined together (the values in the order of the table, then each label's key and value in order of key), and if that finds anything all of the caller context is left out, so a token cut in two across values is not written either. This is the rule the Rust enforcement points follow. There is no matcher to pass, so the wrong one cannot be passed.
+- **`screen=False`** turns the screening off. It is for values your own code or configuration set and that were not taken from a request: an environment name, the name of your application. Only the rules of form then apply and nothing is scanned: **a value that holds a token is written to the alert with the token in it.** Do not pass `screen=False` with anything a request supplied. To mix the two kinds, screen: a configured value that holds no token passes.
+- A verdict keeps its matcher's compiled tokens in memory for as long as the verdict lives, also after the `Matcher` object is gone. Nothing else about a verdict changes: no attribute shows the matcher, and its `repr` is as before.
+- The event names the token by its id. Besides the caller context, it holds `uid`, `enforcement_point` and `request_reference` as you pass them: these three are not screened, so do not put text from the request body in them.
 - These describe the caller. They do not authenticate it. There is no argument for an email address.
 
 ### Errors

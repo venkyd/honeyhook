@@ -97,14 +97,17 @@ def alerts(verdict: Verdict) -> str | None:
     return line
 
 
-def alert_context(verdict: Verdict, matcher: Matcher, labels: Mapping[str, str]) -> str | None:
+def alert_context(verdict: Verdict, labels: Mapping[str, str]) -> str | None:
     line = ocsf_alert(verdict, uid="example-3", enforcement_point="example", outcome="denied",
                       actor_id="user_made_up_01", source_application="claude-code",
                       session_id="session-41", model="example-model", agent_id="build-fixer",
-                      run_id="run-0007", task_id="nightly-triage", labels=labels, matcher=matcher)
+                      run_id="run-0007", task_id="nightly-triage", labels=labels)
     assert_type(line, str | None)
     ocsf_alert(verdict, uid="example-4", enforcement_point="example", outcome="denied",
-               actor_id=None, labels={"env": "prod"}, matcher=None)
+               actor_id=None, labels={"env": "prod"}, screen=True)
+    # Values the host configured itself: the opt-out from screening.
+    ocsf_alert(verdict, uid="example-5", enforcement_point="example", outcome="denied",
+               source_application="example-console", labels={"env": "prod"}, screen=False)
     return line
 
 
@@ -133,4 +136,6 @@ def main(directory: pathlib.Path) -> None:
     assert scans(matcher) == ["env-prod-01 at byte 11"] * 4
     line = alerts(matcher.scan(TOKEN.encode()))
     assert line is not None and TOKEN not in line
+    line = alert_context(matcher.scan(TOKEN.encode()), {"env": "prod", "note": TOKEN})
+    assert line is not None and TOKEN not in line and '"labels":{"env":"prod"}' in line
     assert errors(registry) == [ManifestError, MatcherError, ManifestError]

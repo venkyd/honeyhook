@@ -80,6 +80,10 @@ class Verdict:
     """The result of scanning one body.
 
     Exactly one of `denied`, `allowed` and `budget_exceeded` is true.
+
+    A verdict remembers the matcher it came from, which `ocsf_alert` screens
+    the caller context with, and so keeps that matcher's compiled tokens in
+    memory for as long as the verdict lives. No attribute shows the matcher.
     """
 
     @property
@@ -233,13 +237,16 @@ def ocsf_alert(
     run_id: str | None = None,
     task_id: str | None = None,
     labels: Mapping[str, str] | None = None,
-    matcher: Matcher | None = None,
+    screen: bool = True,
 ) -> str | None:
     """Builds the alert for a verdict: one line of JSON, an OCSF Detection
     Finding, the same event the Rust enforcement points emit.
 
     Returns None for an allowed verdict, which needs no alert. The event names
-    the token by id and never holds its text.
+    the token by its id. `uid`, `enforcement_point` and `request_reference`
+    are written as given, so do not pass text from the request body in them.
+    The caller context below is screened first, so with the default
+    `screen=True` it brings no token the verdict's matcher can find.
 
     `outcome` says what the host did with the request: `denied`, `allowed`
     (it went ahead although something was found, because the host fails open)
@@ -250,13 +257,31 @@ def ocsf_alert(
     (the account), `source_application` (the product the request came
     through), `session_id`, `model`, `agent_id`, `run_id`, `task_id`, and
     `labels`, a mapping of string keys to string values. Each is written
-    under `unmapped`. A value that is empty, longer than 256 bytes or holds a
-    control character is left out, never cut short; so is a label with a key
-    that is not 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`, and
-    every label past the first 16 in order of key.
+    under `unmapped`. A value is left out, never cut short and never an
+    error, if it is empty, longer than 256 bytes, not valid UTF-8 (a lone
+    surrogate), or holds a control character, a line or paragraph separator
+    (U+2028, U+2029) or an invisible format character (such as U+200B, U+202E
+    or U+FEFF). So is a label with such a value or with a key that is not 1
+    to 64 characters of `a-z`, `0-9`, `_`, `.` and `-` starting with a letter
+    or a digit. Only the first 64 entries of `labels`, in iteration order,
+    are looked at, and of those that are kept the first 16 in order of key
+    are written.
 
-    The verdict does not carry its matcher, so by default these values are
-    not screened for tokens. Pass `matcher`, the one the verdict came from,
-    and each value and each label is scanned with it and left out unless
-    nothing is found. Do so whenever a value came from the request.
+    Screening. A verdict remembers the matcher it came from (and so keeps
+    that matcher's compiled tokens in memory for as long as it lives). With
+    `screen=True`, the default, each value and each label key and value is
+    scanned with that matcher and left out unless the verdict is an allow.
+    What is left is then scanned once more joined together, and if anything
+    is found all of the caller context is left out, so that a token cut in
+    two across values is not written either.
+
+    `screen=False` is for values the host configured itself and did not take
+    from a request: only the rules of form above apply, nothing is scanned,
+    and a value that holds a token is written to the alert with the token in
+    it.
+
+    Raises TypeError if a value is not a str, `labels` is not a mapping, or
+    a key or value among its first 64 entries is not a str; the message
+    names the type and never the value. Raises ValueError for an unknown
+    `outcome` or a negative `time_ms`.
     """

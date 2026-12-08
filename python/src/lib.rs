@@ -9,8 +9,10 @@
 //! objects and the core's types, and the release of the interpreter lock (the
 //! GIL) around every scan.
 //!
-//! Token text never reaches a `repr`, an exception message or an alert. The
-//! one way to read it from Python is the explicit `Verdict.reveal_token()`.
+//! Token text never reaches a `repr` or an exception message, and the one
+//! way to read it from Python is the explicit `Verdict.reveal_token()`. An
+//! alert holds what the caller passes to `ocsf_alert`: the caller context is
+//! screened with the verdict's own matcher first, unless the caller opts out.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -18,14 +20,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use honeyhook_core::alert::{
     Alert, AlertContext, AlertLabels, Finding, OCSF_VERSION, Outcome as AlertOutcome,
-    context_value_fits, screen_context_value,
 };
 use honeyhook_core::{Limits, Pass, Passes, StreamScanner, Token};
 use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyException, PyOSError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyBytes, PyString};
+use pyo3::types::{PyBytes, PyMapping, PyString};
 
 create_exception!(
     honeyhook,
@@ -46,6 +47,13 @@ create_exception!(
     "A matcher could not be compiled, or a finished stream was pushed to."
 );
 
+/// The name of an object's type, for a `TypeError`. A message built from
+/// this says what kind of thing was given and nothing of what it held.
+fn type_name(object: &Bound<'_, PyAny>) -> String {
+    let name = object.get_type().name();
+    name.map_or_else(|_| "object".to_string(), |name| name.to_string())
+}
+
 /// The bytes of a Python argument.
 ///
 /// `bytes` cannot change, so it is read in place. Anything else that exports
@@ -63,11 +71,7 @@ impl<'a> Body<'a> {
             return Ok(Self::Borrowed(bytes.as_bytes()));
         }
         let wrong_type = || {
-            let name = data
-                .get_type()
-                .name()
-                .map(|name| name.to_string())
-                .unwrap_or_else(|_| "object".to_string());
+            let name = type_name(data);
             PyTypeError::new_err(format!(
                 "expected bytes, bytearray or memoryview of bytes, not {name}"
             ))
@@ -142,6 +146,13 @@ impl Outcome {
 #[pyclass(frozen, module = "honeyhook")]
 struct Verdict {
     outcome: Outcome,
+    /// The matcher the verdict came from. `ocsf_alert` screens the caller
+    /// context with it, so that the caller cannot pass the wrong one or none.
+    /// Every verdict has one: Python cannot construct a `Verdict`, and
+    /// `Matcher.scan` and the three places a `Stream` returns one all set it.
+    /// It is shared with the `Matcher` object, not copied, and no Python
+    /// attribute shows it.
+    matcher: Arc<honeyhook_core::Matcher>,
 }
 
 impl Verdict {
@@ -466,7 +477,10 @@ impl Matcher {
         let body = Body::extract(data)?;
         let matcher = &*self.inner;
         let outcome = py.detach(|| Outcome::from_core(matcher.scan(body.as_slice())));
-        Ok(Verdict { outcome })
+        Ok(Verdict {
+            outcome,
+            matcher: Arc::clone(&self.inner),
+        })
     }
 
     /// Starts a scan of a body that will arrive in pieces.
@@ -491,6 +505,7 @@ impl Matcher {
         });
         Ok(Stream {
             window: scanner.borrow_dependent().window(),
+            matcher: Arc::clone(&self.inner),
             state: Mutex::new(StreamState {
                 scanner: Some(scanner),
                 bytes_seen: 0,
@@ -575,6 +590,9 @@ struct StreamState {
 #[pyclass(frozen, module = "honeyhook")]
 struct Stream {
     window: usize,
+    /// The matcher the stream scans with, for the verdicts it returns. The
+    /// scanner in `state` holds one too, but is dropped by `finish`.
+    matcher: Arc<honeyhook_core::Matcher>,
     state: Mutex<StreamState>,
 }
 
@@ -584,6 +602,16 @@ struct Stream {
 fn lock(state: &Mutex<StreamState>) -> MutexGuard<'_, StreamState> {
     // A poisoned lock only means a scan panicked; the state is still plain data.
     state.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Stream {
+    /// A verdict that remembers this stream's matcher.
+    fn verdict_for(&self, outcome: Outcome) -> Verdict {
+        Verdict {
+            outcome,
+            matcher: Arc::clone(&self.matcher),
+        }
+    }
 }
 
 #[pymethods]
@@ -607,7 +635,7 @@ impl Stream {
             Some(outcome)
         });
         match outcome {
-            Some(outcome) => Ok(Verdict { outcome }),
+            Some(outcome) => Ok(self.verdict_for(outcome)),
             None => Err(MatcherError::new_err(
                 "the stream is finished: start a new one with Matcher.stream()",
             )),
@@ -623,7 +651,7 @@ impl Stream {
             state.scanner = None;
             state.outcome.clone()
         });
-        Verdict { outcome }
+        self.verdict_for(outcome)
     }
 
     /// The verdict for everything pushed so far.
@@ -631,7 +659,7 @@ impl Stream {
     fn verdict(&self, py: Python<'_>) -> Verdict {
         let state = &self.state;
         let outcome = py.detach(|| lock(state).outcome.clone());
-        Verdict { outcome }
+        self.verdict_for(outcome)
     }
 
     /// How many bytes are carried over from one chunk to the next.
@@ -656,11 +684,74 @@ impl Stream {
     }
 }
 
+/// How many entries of `labels` are looked at, in iteration order. The rest
+/// are ignored, so the work on a huge mapping is bounded. The hook server
+/// looks at as many members of a request's metadata.
+const LABELS_LOOKED_AT: usize = 64;
+
+/// The text of a caller-context argument, or None if it is a `str` that is
+/// not valid UTF-8 (one with a lone surrogate, which `json.loads` can make).
+/// Such a value does not fit in an alert and is left out like any other that
+/// does not: raising would let a request suppress its own alert, and the
+/// `UnicodeEncodeError` would carry the whole value.
+///
+/// Anything but a `str` is a `TypeError` that names the type only.
+fn context_text<'a>(value: &'a Bound<'_, PyAny>, what: &str) -> PyResult<Option<&'a str>> {
+    let Ok(text) = value.cast::<PyString>() else {
+        let name = type_name(value);
+        return Err(PyTypeError::new_err(format!(
+            "{what} must be str, not {name}"
+        )));
+    };
+    // The error is dropped here, and the value with it.
+    Ok(text.to_str().ok())
+}
+
+/// As `context_text`, for an argument that may be None or left out.
+fn context_member<'a>(
+    value: Option<&'a Bound<'_, PyAny>>,
+    what: &str,
+) -> PyResult<Option<&'a str>> {
+    match value {
+        Some(value) => context_text(value, what),
+        None => Ok(None),
+    }
+}
+
+/// The first `LABELS_LOOKED_AT` entries of a `labels` argument.
+fn label_entries<'py>(
+    labels: Option<&Bound<'py, PyAny>>,
+) -> PyResult<Vec<(Bound<'py, PyAny>, Bound<'py, PyAny>)>> {
+    let Some(labels) = labels else {
+        return Ok(Vec::new());
+    };
+    if labels.cast::<PyMapping>().is_err() {
+        let name = type_name(labels);
+        return Err(PyTypeError::new_err(format!(
+            "labels must be a mapping of str to str, not {name}"
+        )));
+    }
+    // `items()` of a dict or of any other Mapping is a view: nothing is
+    // copied, and no more than the entries taken here are read.
+    let items = labels.call_method0("items")?.try_iter()?;
+    let mut entries = Vec::new();
+    for item in items.take(LABELS_LOOKED_AT) {
+        let entry = item?.extract().map_err(|_| {
+            PyTypeError::new_err("labels must be a mapping: its items() must give pairs")
+        })?;
+        entries.push(entry);
+    }
+    Ok(entries)
+}
+
 /// Builds the alert for a verdict: one line of JSON, an OCSF Detection
 /// Finding, the same event the Rust enforcement points emit.
 ///
 /// Returns None for an allowed verdict, which needs no alert. The event names
-/// the token by id and never holds its text.
+/// the token by its id. `uid`, `enforcement_point` and `request_reference`
+/// are written as given, so do not pass text from the request body in them.
+/// The caller context below is screened first, so with the default
+/// `screen=True` it brings no token the verdict's matcher can find.
 ///
 /// `outcome` says what the host did with the request: `denied`, `allowed`
 /// (it went ahead although something was found, because the host fails open)
@@ -671,17 +762,34 @@ impl Stream {
 /// (the account), `source_application` (the product the request came
 /// through), `session_id`, `model`, `agent_id`, `run_id`, `task_id`, and
 /// `labels`, a mapping of string keys to string values. Each is written
-/// under `unmapped`. A value that is empty, longer than 256 bytes or holds a
-/// control character is left out, never cut short; so is a label with a key
-/// that is not 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`, and
-/// every label past the first 16 in order of key.
+/// under `unmapped`. A value is left out, never cut short and never an
+/// error, if it is empty, longer than 256 bytes, not valid UTF-8 (a lone
+/// surrogate), or holds a control character, a line or paragraph separator
+/// (U+2028, U+2029) or an invisible format character (such as U+200B, U+202E
+/// or U+FEFF). So is a label with such a value or with a key that is not 1
+/// to 64 characters of `a-z`, `0-9`, `_`, `.` and `-` starting with a letter
+/// or a digit. Only the first 64 entries of `labels`, in iteration order,
+/// are looked at, and of those that are kept the first 16 in order of key
+/// are written.
 ///
-/// The verdict does not carry its matcher, so by default these values are
-/// not screened for tokens. Pass `matcher`, the one the verdict came from,
-/// and each value and each label is scanned with it and left out unless
-/// nothing is found. Do so whenever a value came from the request.
+/// Screening. A verdict remembers the matcher it came from (and so keeps
+/// that matcher's compiled tokens in memory for as long as it lives). With
+/// `screen=True`, the default, each value and each label key and value is
+/// scanned with that matcher and left out unless the verdict is an allow.
+/// What is left is then scanned once more joined together, and if anything
+/// is found all of the caller context is left out, so that a token cut in
+/// two across values is not written either.
+///
+/// `screen=False` is for values the host configured itself and did not take
+/// from a request: only the rules of form above apply, nothing is scanned,
+/// and a value that holds a token is written to the alert with the token in
+/// it.
+///
+/// Raises TypeError if a value is not a str, `labels` is not a mapping, or
+/// a key or value among its first 64 entries is not a str; the message
+/// names the type and never the value.
 #[pyfunction]
-#[pyo3(signature = (verdict, *, uid, enforcement_point, outcome, request_reference=None, time_ms=None, actor_id=None, source_application=None, session_id=None, model=None, agent_id=None, run_id=None, task_id=None, labels=None, matcher=None))]
+#[pyo3(signature = (verdict, *, uid, enforcement_point, outcome, request_reference=None, time_ms=None, actor_id=None, source_application=None, session_id=None, model=None, agent_id=None, run_id=None, task_id=None, labels=None, screen=true))]
 #[allow(clippy::too_many_arguments)]
 fn ocsf_alert(
     verdict: &Verdict,
@@ -690,44 +798,34 @@ fn ocsf_alert(
     outcome: &str,
     request_reference: Option<&str>,
     time_ms: Option<i64>,
-    actor_id: Option<&str>,
-    source_application: Option<&str>,
-    session_id: Option<&str>,
-    model: Option<&str>,
-    agent_id: Option<&str>,
-    run_id: Option<&str>,
-    task_id: Option<&str>,
+    actor_id: Option<&Bound<'_, PyAny>>,
+    source_application: Option<&Bound<'_, PyAny>>,
+    session_id: Option<&Bound<'_, PyAny>>,
+    model: Option<&Bound<'_, PyAny>>,
+    agent_id: Option<&Bound<'_, PyAny>>,
+    run_id: Option<&Bound<'_, PyAny>>,
+    task_id: Option<&Bound<'_, PyAny>>,
     labels: Option<&Bound<'_, PyAny>>,
-    matcher: Option<&Matcher>,
+    screen: bool,
 ) -> PyResult<Option<String>> {
-    let matcher = matcher.map(|matcher| &*matcher.inner);
-    // The one check the Rust enforcement points use, when there is a
-    // matcher; without one, the rules of form alone.
-    let safe = |value: &&str| match matcher {
-        Some(matcher) => screen_context_value(matcher, value).is_some(),
-        None => context_value_fits(value),
-    };
-    let mut kept = AlertLabels::new();
-    if let Some(labels) = labels {
-        for item in labels.call_method0("items")?.try_iter()? {
-            let (key, value): (String, String) = item?
-                .extract()
-                .map_err(|_| PyTypeError::new_err("labels must map str keys to str values"))?;
-            match matcher {
-                Some(matcher) => kept.offer(matcher, &key, &value),
-                None => kept.offer_unscreened(&key, &value),
-            }
-        }
+    // The form and the screening of every value are the core's: here the
+    // arguments are only turned into text.
+    let mut context = AlertContext::new()
+        .actor_id(context_member(actor_id, "actor_id")?)
+        .source_application(context_member(source_application, "source_application")?)
+        .session_id(context_member(session_id, "session_id")?)
+        .model(context_member(model, "model")?)
+        .agent_id(context_member(agent_id, "agent_id")?)
+        .run_id(context_member(run_id, "run_id")?)
+        .task_id(context_member(task_id, "task_id")?);
+    let entries = label_entries(labels)?;
+    let mut offers = Vec::with_capacity(entries.len());
+    for (key, value) in &entries {
+        let key = context_text(key, "a label key")?;
+        let value = context_text(value, "a label value")?;
+        // A key or a value that is not UTF-8: the label is left out.
+        offers.extend(key.zip(value));
     }
-    let context = AlertContext::new()
-        .actor_id(actor_id.filter(safe))
-        .source_application(source_application.filter(safe))
-        .session_id(session_id.filter(safe))
-        .model(model.filter(safe))
-        .agent_id(agent_id.filter(safe))
-        .run_id(run_id.filter(safe))
-        .task_id(task_id.filter(safe))
-        .labels(&kept);
     let outcome = match outcome {
         "denied" => AlertOutcome::Denied,
         "allowed" => AlertOutcome::Allowed,
@@ -755,6 +853,21 @@ fn ocsf_alert(
         },
         Outcome::BudgetExceeded => Finding::NotFullyScreened,
     };
+    // The matcher the verdict came from, never one the caller chose. Each
+    // text scanned here is at most 256 bytes, and the joined one a few
+    // thousand, so the GIL is kept.
+    let matcher = screen.then_some(&*verdict.matcher);
+    let mut kept = AlertLabels::new();
+    for (key, value) in offers {
+        match matcher {
+            Some(matcher) => kept.offer(matcher, key, value),
+            None => kept.offer_unscreened(key, value),
+        }
+    }
+    context = context.labels(&kept);
+    if let Some(matcher) = matcher {
+        context = context.screened(matcher);
+    }
     let alert = Alert {
         time_ms,
         uid,
