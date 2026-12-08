@@ -45,7 +45,6 @@ use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::MAX_LABELS;
 use honeyhook_core::alert::Outcome;
 use honeyhook_core::alert::label_key_fits;
-use honeyhook_core::alert::screen_context_value;
 use honeyhook_enforce::BUDGET_EXCEEDED;
 use honeyhook_enforce::BudgetPolicy;
 use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
@@ -322,8 +321,15 @@ impl ContextSource {
 }
 
 /// A header name given on the command line, in lower case. Refused unless it
-/// is made of the characters a header name may have.
+/// is made of the characters a header name may have, and if it starts with
+/// `--`: that is the next option, after a name that was forgotten.
 fn header_name(option: &str, name: String) -> Result<String, String> {
+    if name.starts_with("--") {
+        return Err(format!(
+            "{option} needs the name of a request header, and was given what looks like another \
+             option"
+        ));
+    }
     let good = !name.is_empty()
         && name.len() <= 256
         && name
@@ -467,9 +473,10 @@ impl Screener {
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
     /// queued is dropped, and the log says so.
     ///
-    /// `caller` is what the request's headers said about who sent it. Each
-    /// value is screened here, with the matcher that screens the request,
-    /// and left out unless nothing is found in it.
+    /// `caller` is what the request's headers said about who sent it. It is
+    /// screened here, with the matcher that screens the request: each value
+    /// is left out unless nothing is found in it, and all of them are if
+    /// anything is found in them joined together.
     fn alert(
         &self,
         finding: Finding<'_>,
@@ -481,22 +488,22 @@ impl Screener {
         let Some(alerts) = &self.alerts else {
             return;
         };
-        fn screened<'v>(matcher: &Matcher, value: &'v Option<String>) -> Option<&'v str> {
-            screen_context_value(matcher, value.as_deref()?)
-        }
         let mut labels = self.context.labels.clone();
         for (key, value) in &caller.labels {
             labels.offer(matcher, key, value);
         }
+        // Each value alone, and then all of them joined: a token cut in
+        // pieces across several headers is not written in pieces.
         let context = AlertContext::new()
-            .actor_id(screened(matcher, &caller.actor))
-            .source_application(screened(matcher, &caller.source_application))
-            .session_id(screened(matcher, &caller.session))
-            .model(screened(matcher, &caller.model))
-            .agent_id(screened(matcher, &caller.agent))
-            .run_id(screened(matcher, &caller.run))
-            .task_id(screened(matcher, &caller.task))
-            .labels(&labels);
+            .actor_id(caller.actor.as_deref())
+            .source_application(caller.source_application.as_deref())
+            .session_id(caller.session.as_deref())
+            .model(caller.model.as_deref())
+            .agent_id(caller.agent.as_deref())
+            .run_id(caller.run.as_deref())
+            .task_id(caller.task.as_deref())
+            .labels(&labels)
+            .screened(matcher);
         let time_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));

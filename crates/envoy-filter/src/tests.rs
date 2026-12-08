@@ -1563,7 +1563,160 @@ fn the_context_options_parse_and_refuse_bad_values() {
         "--alert-label-header Ticket=x-ticket t",
         "--alert-label-header ticket= t",
         "--alert-label-header ticket=x-a --alert-label-header ticket=x-b t",
+        // A forgotten value does not take the next option for one.
+        "--actor-header --dry-run t",
+        "--task-header --alert-label=env=prod t",
+        "--model-header=--dry-run t",
+        "--alert-label --dry-run t",
+        "--alert-label-header --dry-run t",
+        "--alert-label-header --actor-header=x-actor t",
     ] {
         assert!(args(bad).is_err(), "{bad}");
     }
+    // The message says what went wrong, and dry-run was not switched on by
+    // an option that was taken for a header name.
+    let problem = args("--actor-header --dry-run t").unwrap_err();
+    assert!(problem.contains("--actor-header") && problem.contains("another option"));
+}
+
+#[test]
+fn the_caller_is_in_alerts_raised_when_only_the_headers_have_come() {
+    let context: &[(&str, &[u8])] = &[
+        ("x-actor", b"user_made_up_01"),
+        ("x-session", b"session-41"),
+        ("x-ticket", b"made-up-41"),
+    ];
+    // Envoy set not to send bodies, and a compressed body: both are
+    // answered at the headers.
+    let unsent = in_mode(headers_with("req-unsent", context), BodySendMode::None);
+    let mut compressed = headers_with("req-gzip", context);
+    if let Some(Request::RequestHeaders(headers)) = &mut compressed.request {
+        headers.headers.as_mut().unwrap().headers.push(HeaderValue {
+            key: "content-encoding".to_string(),
+            raw_value: b"gzip".to_vec(),
+            ..HeaderValue::default()
+        });
+    }
+    for first in [unsent, compressed] {
+        let mut screener = screener();
+        screener.context = context_args();
+        let filter = start(screener);
+        let answers = filter.run(vec![first]);
+        assert_eq!(denial(&answers[0])["reference_id"], "body-not-fully-seen");
+        let (_, alerts) = filter.finish();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0]["severity"], "Medium");
+        let unmapped = &alerts[0]["unmapped"];
+        assert_eq!(unmapped["actor_id"], "user_made_up_01");
+        assert_eq!(unmapped["session_id"], "session-41");
+        assert_eq!(unmapped["labels"]["ticket"], "made-up-41");
+    }
+}
+
+#[test]
+fn the_caller_is_read_from_the_older_header_field_too() {
+    // Older versions of Envoy sent a header's value in `value`.
+    let mut message = headers("req-1");
+    if let Some(Request::RequestHeaders(headers)) = &mut message.request {
+        let map = headers.headers.as_mut().unwrap();
+        for (key, value) in [("x-actor", "user_made_up_01"), ("x-ticket", "made-up-41")] {
+            map.headers.push(HeaderValue {
+                key: key.to_string(),
+                value: value.to_string(),
+                ..HeaderValue::default()
+            });
+        }
+        // A token in that field is screened like any other.
+        map.headers.push(HeaderValue {
+            key: "x-session".to_string(),
+            value: format!("session-{TOKEN}"),
+            ..HeaderValue::default()
+        });
+    }
+    let mut screener = screener();
+    screener.context = context_args();
+    let filter = start(screener);
+    filter.run(vec![message, body(&frame(TOKEN), true)]);
+    // `finish` checks that no alert holds token text.
+    let (_, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 1);
+    let unmapped = &alerts[0]["unmapped"];
+    assert_eq!(unmapped["actor_id"], "user_made_up_01");
+    assert_eq!(unmapped["labels"]["ticket"], "made-up-41");
+    assert!(unmapped.get("session_id").is_none());
+}
+
+#[test]
+fn a_stream_without_a_headers_message_alerts_without_a_caller() {
+    let mut screener = screener();
+    screener.context = context_args();
+    let filter = start(screener);
+    filter.run(vec![body(&frame(TOKEN), true)]);
+    let (_, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        alerts[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "envoy-filter",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+            "labels": {"env": "prod", "team": "payments"},
+        })
+    );
+}
+
+#[test]
+fn a_token_cut_in_two_across_headers_takes_every_header_value_out() {
+    let (first, second) = TOKEN.split_at(TOKEN.len() / 2);
+    let mut screener = screener();
+    screener.context = context_args();
+    let filter = start(screener);
+    let found = frame(TOKEN);
+    // In two members written one after the other; and in two members with
+    // another between them, which do not join.
+    filter.run(vec![
+        headers_with(
+            "req-1",
+            &[
+                ("x-actor", b"user_made_up_01"),
+                ("x-session", first.as_bytes()),
+                ("x-model", second.as_bytes()),
+                ("x-ticket", b"made-up-41"),
+            ],
+        ),
+        body(&found, true),
+    ]);
+    filter.run(vec![
+        headers_with(
+            "req-2",
+            &[
+                ("x-session", first.as_bytes()),
+                ("x-model", b"example-model"),
+                ("x-agent", second.as_bytes()),
+            ],
+        ),
+        body(&found, true),
+    ]);
+    // `finish` checks that no alert holds token text.
+    let (_, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 2);
+    let members = |index: usize| {
+        let unmapped = alerts[index]["unmapped"].as_object().unwrap();
+        ["actor_id", "session_id", "model", "agent_id"]
+            .into_iter()
+            .filter(|name| unmapped.contains_key(*name))
+            .collect::<Vec<_>>()
+    };
+    assert!(members(0).is_empty(), "a token in two headers");
+    // The operator's labels stay; the one from a header goes.
+    assert!(
+        alerts[0]["unmapped"]["labels"] == serde_json::json!({"env": "prod", "team": "payments"}),
+        "only the operator's labels"
+    );
+    assert!(
+        members(1) == ["session_id", "model", "agent_id"],
+        "pieces that do not meet"
+    );
 }
