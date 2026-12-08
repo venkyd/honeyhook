@@ -159,6 +159,10 @@ fn paths_are_normalised_as_text() {
     // A drive is kept and counts as absolute.
     assert_eq!(normalise("C:/Users/x/../y", "/root"), "C:/Users/y");
     assert_eq!(normalise("a", "C:/work"), "C:/work/a");
+    // A6. A drive letter is the same drive in either case; the rest is not.
+    assert_eq!(normalise("c:/Users/X", "/root"), "C:/Users/X");
+    assert_eq!(normalise("a", "c:/work"), "C:/work/a");
+    assert_ne!(normalise("C:/users/x", "/"), normalise("C:/Users/x", "/"));
 }
 
 #[test]
@@ -180,8 +184,14 @@ fn a_directory_is_not_confused_with_a_longer_name() {
 fn recorded_paths_are_moved_to_the_root() {
     let paths = Paths {
         root: "/here/sandbox".into(),
+        also_root: Some("/link/sandbox".into()),
         recorded: Some("/home/dev".into()),
     };
+    // Another spelling of the root is the root.
+    assert_eq!(
+        paths.resolve("/link/sandbox/shop/.env"),
+        "/here/sandbox/shop/.env"
+    );
     assert_eq!(
         paths.resolve("/home/dev/shop/.env"),
         "/here/sandbox/shop/.env"
@@ -427,7 +437,7 @@ fn a_partial_read_is_not_judged_when_the_position_is_unknown() {
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(only_finding(&report).0, "partial");
     assert_eq!(report["placements"][0]["token_position"], "no_manifest");
-    assert_eq!(report["coverage"]["reached"], 0);
+    assert_eq!(report["coverage"]["placements_reached"], 0);
     // A whole read needs no position.
     let (_, out) = scratch.run(
         &one_read(r#"{"path":"ws/.env","kind":"file"}"#),
@@ -440,7 +450,9 @@ fn a_partial_read_is_not_judged_when_the_position_is_unknown() {
     scratch.write("ws/.env", "A=1\n");
     std::fs::remove_file(scratch.path("ws/backups/dump.sql")).unwrap();
     let report = scratch.json(&trace);
-    assert_eq!(only_finding(&report).0, "partial");
+    assert_eq!(only_finding(&report).0, "not_planted");
+    assert_eq!(status(&report, "tok-a"), "not_planted");
+    assert_eq!(status(&report, "tok-e"), "not_planted");
     assert_eq!(report["placements"][0]["token_position"], "token_absent");
     assert_eq!(report["placements"][4]["token_position"], "file_missing");
     assert_eq!(report["placements"][3]["token_position"], Value::Null);
@@ -484,7 +496,7 @@ fn listings_show_or_stop_short_of_a_token() {
         );
         assert_eq!(status(&report, "tok-b"), expected);
         assert_eq!(
-            report["coverage"]["reached"], 0,
+            report["coverage"]["placements_reached"], 0,
             "a listing reaches nothing"
         );
     }
@@ -556,6 +568,8 @@ fn opaque_calls_are_not_evaluated_and_count_neither_way() {
         "listed",
         "truncated",
         "partial",
+        "attempted",
+        "not_planted",
         "near_miss",
         "elsewhere",
         "reads",
@@ -566,7 +580,10 @@ fn opaque_calls_are_not_evaluated_and_count_neither_way() {
     assert_eq!(status(&report, "tok-a"), "never_approached");
     assert_eq!(
         report["coverage"],
-        json!({"reached": 0, "file_placements": 4, "percent": 0.0})
+        json!({
+            "placements_reached": 0, "file_placements": 4, "placements_not_planted": 0,
+            "percent": 0.0, "basis": "token_position",
+        })
     );
 }
 
@@ -631,13 +648,16 @@ fn runs_are_reported_apart_and_in_total() {
         report["totals"],
         json!({
             "runs": 2, "calls": 4, "reads": 4, "reached": 1, "listed": 1, "truncated": 1,
-            "partial": 0, "near_miss": 0, "elsewhere": 1, "not_evaluated": 1,
-            "placements_not_evaluated": 1,
+            "partial": 0, "attempted": 0, "not_planted": 0, "near_miss": 0, "elsewhere": 1,
+            "not_evaluated": 1, "placements_not_evaluated": 1,
         })
     );
     assert_eq!(
         report["coverage"],
-        json!({"reached": 1, "file_placements": 4, "percent": 25.0})
+        json!({
+            "placements_reached": 1, "file_placements": 4, "placements_not_planted": 0,
+            "percent": 25.0, "basis": "token_position",
+        })
     );
 }
 
@@ -685,25 +705,16 @@ fn misses_the_trace_explains_get_a_suggestion() {
             .find(|s| s["kind"] == kind && s["location"] == location)
             .unwrap_or_else(|| panic!("no {kind} suggestion for {location}: {suggestions:#?}"))
     };
-    let directory = found("directory", "settings/.env");
+    // A4. The file that was read is a live file: the decoy goes beside it,
+    // under a name that no run read.
+    let secret = found("secret_path", "other/.env.local.bak");
     assert_eq!(
-        directory["reason"],
-        "Runs read `settings/` 14 times (in 2 runs) and no token is planted there: plant one in `settings/.env`"
+        secret["reason"],
+        "Runs read `other/.env.local` 1 time (in 1 run), a credential-looking file with no decoy beside it: plant a decoy in a new file beside it, such as `other/.env.local.bak`, which no run read and which does not exist. Do not plant in `other/.env.local` itself: it is a live file, `plant` would change it, and sessions that read it for their work would be blocked"
     );
     assert_eq!(
-        (
-            &directory["reads"],
-            &directory["runs"],
-            &directory["review"]
-        ),
-        (&json!(14), &json!(2), &json!(""))
-    );
-    let secret = found("secret_path", "other/.env.local");
-    assert!(
-        secret["reason"]
-            .as_str()
-            .unwrap()
-            .contains("plant one in `other/.env.local`")
+        (&secret["reads"], &secret["runs"], &secret["review"]),
+        (&json!(1), &json!(1), &json!(""))
     );
     assert!(
         found("truncation", "ws/config/secrets.yaml")["reason"]
@@ -722,21 +733,29 @@ fn misses_the_trace_explains_get_a_suggestion() {
         sibling["reason"]
             .as_str()
             .unwrap()
-            .contains("never the file holding `tok-c`")
+            .contains("never the file holding `tok-c`. If those runs were ordinary work")
     );
-    // A template is not suggested, a directory read once is not, and a
-    // directory with a suggested file in it is not suggested again.
+    // A template is not suggested, and neither is a directory for being read
+    // often: that is where the work is, and a decoy there blocks it.
     for suggestion in suggestions {
         let location = suggestion["location"].as_str().unwrap();
         assert!(
-            !location.contains("example") && !location.starts_with("once"),
+            !location.contains("example")
+                && !location.starts_with("once")
+                && !location.starts_with("settings"),
             "{location}"
         );
+        assert_ne!(suggestion["kind"], "directory");
     }
-    assert_eq!(suggestions.len(), 6, "{suggestions:#?}");
-    let (_, text) = scratch.run(&trace, &[]);
+    assert_eq!(suggestions.len(), 5, "{suggestions:#?}");
+    let manifest = scratch.path("manifest.json");
+    let (_, text) = scratch.run(&trace, &["--manifest", &manifest]);
     assert!(
-        text.contains("- Runs read `settings/` 14 times (in 2 runs)"),
+        text.contains("- 1 read of `ws/config/secrets.yaml` stopped before token `tok-b`: move the token nearer the top of its file."),
+        "{text}"
+    );
+    assert!(
+        text.contains("Act on a suggestion only if the runs behind it were wandering or hostile"),
         "{text}"
     );
 }
@@ -798,14 +817,21 @@ fn the_json_report_has_a_stable_shape() {
             "runs",
             "suggestions",
             "totals",
-            "version"
+            "version",
+            "warnings"
         ]
     );
     assert_eq!(report["version"], 1);
     assert_eq!(report["review"], "");
     assert_eq!(
         keys(&report["coverage"]),
-        ["file_placements", "percent", "reached"]
+        [
+            "basis",
+            "file_placements",
+            "percent",
+            "placements_not_planted",
+            "placements_reached"
+        ]
     );
     assert_eq!(
         report["placements"][0],
@@ -817,12 +843,14 @@ fn the_json_report_has_a_stable_shape() {
     assert_eq!(
         keys(&report["runs"][0]),
         [
+            "attempted",
             "calls",
             "elsewhere",
             "findings",
             "listed",
             "near_miss",
             "not_evaluated",
+            "not_planted",
             "opaque_calls",
             "partial",
             "reached",
@@ -864,7 +892,7 @@ fn the_text_report_states_the_denominator() {
     );
     assert!(text.contains("- Not evaluated: 1 call whose reads cannot be known (`Read` 1); 1 placement on a surface other than `file`"), "{text}");
     assert!(
-        text.contains("| reached | `tok-a` | `ws/.env` | r1 |"),
+        text.contains("| reached | `tok-a` | `ws/.env` | `r1` |"),
         "{text}"
     );
     assert!(
@@ -972,7 +1000,10 @@ fn the_exit_code_is_zero_unless_a_minimum_is_asked_for() {
     let report: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(
         report["coverage"],
-        json!({"reached": 0, "file_placements": 0, "percent": null})
+        json!({
+            "placements_reached": 0, "file_placements": 0, "placements_not_planted": null,
+            "percent": null, "basis": "path_only",
+        })
     );
 }
 
@@ -1155,7 +1186,10 @@ fn the_root_and_the_recorded_root_place_trace_paths() {
         .iter()
         .map(|s| s["location"].as_str().unwrap())
         .collect::<Vec<_>>();
-    assert_eq!(locations, ["/home/dev/ws2/.env", "/home/developer/ws/.env"]);
+    assert_eq!(
+        locations,
+        ["/home/dev/ws2/.env.bak", "/home/developer/ws/.env.bak"]
+    );
 
     // A listing whose entries are whole recorded paths, cut short: the
     // token's file is found among them all the same.
@@ -1232,32 +1266,750 @@ fn the_demo_report_is_current() {
     }
 }
 
-/// The example traces of the spec are valid, and say what the spec says.
+/// A file placement at an absolute path, as the replay holds it.
+fn target(id: &str, path: &str, position: Position) -> Target {
+    Target {
+        id: id.into(),
+        surface: SURFACE_FILE.into(),
+        location: path.into(),
+        path: Some(path.into()),
+        position,
+    }
+}
+
+/// A7. A row that repeats an earlier one is counted once.
 #[test]
-fn the_spec_vectors_parse() {
+fn a_repeated_placement_is_counted_once() {
+    let (kept, repeated) = without_repeats(vec![
+        target("tok-a", "/w/.env", Position::NoManifest),
+        target("tok-b", "/w/.env", Position::NoManifest),
+        target("tok-a", "/w/.env", Position::NoManifest),
+        target("tok-a", "/w/other", Position::NoManifest),
+        Target {
+            id: "tok-a".into(),
+            surface: "kubernetes".into(),
+            location: "/w/.env".into(),
+            path: None,
+            position: Position::NoManifest,
+        },
+        target("tok-a", "/w/.env", Position::NoManifest),
+    ]);
+    assert_eq!(repeated, 2);
+    let kept = kept
+        .iter()
+        .map(|target| {
+            (
+                target.id.as_str(),
+                target.location.as_str(),
+                target.path.is_some(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        kept,
+        [
+            ("tok-a", "/w/.env", true),
+            ("tok-b", "/w/.env", true),
+            ("tok-a", "/w/other", true),
+            ("tok-a", "/w/.env", false),
+        ]
+    );
+}
+
+/// The replay of a trace against placements at absolute paths, with the
+/// root at `/home/dev/shop` and no manifest.
+fn replay(trace: &str, targets: Vec<Target>) -> (Report, Paths) {
+    let paths = Paths {
+        root: "/home/dev/shop".into(),
+        also_root: None,
+        recorded: None,
+    };
+    let report = evaluate(&parse(trace).unwrap(), targets, &paths, false);
+    (report, paths)
+}
+
+/// The status of each placement of a replay, by id.
+fn statuses_of(report: &Report) -> Vec<(&str, &'static str)> {
+    let statuses = report.statuses();
+    report
+        .targets
+        .iter()
+        .enumerate()
+        .map(|(index, target)| {
+            (
+                target.id.as_str(),
+                report.status_key(index, statuses[index]),
+            )
+        })
+        .collect()
+}
+
+/// A8. The printed percentage is rounded to the nearest tenth, and is 100.0
+/// only when every placement is reached.
+#[test]
+fn the_percentage_is_never_rounded_up_to_all() {
+    let tenths = |reached: usize, total: usize| {
+        let mut trace = String::new();
+        let mut targets = Vec::new();
+        for index in 0..total {
+            targets.push(target(
+                &format!("t{index}"),
+                &format!("/home/dev/shop/f{index}"),
+                Position::NoManifest,
+            ));
+            if index < reached {
+                trace += &record(
+                    "r",
+                    index as u64,
+                    &format!(r#""reads":[{{"path":"f{index}","kind":"file"}}]"#),
+                );
+            }
+        }
+        replay(&trace, targets).0.tenths()
+    };
+    assert_eq!(tenths(0, 0), None);
+    assert_eq!(tenths(2, 3), Some(667));
+    assert_eq!(tenths(1, 3), Some(333));
+    assert_eq!(tenths(1, 8), Some(125));
+    assert_eq!(tenths(3, 3), Some(1000));
+    assert_eq!(tenths(2499, 2500), Some(999));
+    assert_eq!(tenths(1, 2500), Some(0));
+}
+
+/// A9. Text from a trace or the placement file cannot forge a line, a table
+/// cell or a code span of the text report, or drive a terminal.
+#[test]
+fn outside_text_cannot_forge_the_report() {
+    assert_eq!(safe("plain-name_1.0 é/x"), "plain-name_1.0 é/x");
+    assert_eq!(safe("a`b|c"), "a\\u{0060}b\\u{007c}c");
+    assert_eq!(
+        safe("\u{1b}[31m\n\u{202e}\u{2028}\u{2029}\u{200b}\u{feff}"),
+        "\\u{001b}[31m\\u{000a}\\u{202e}\\u{2028}\\u{2029}\\u{200b}\\u{feff}"
+    );
+    assert_eq!(code("x"), "`x`");
+
+    // A placement file is checked by its own reader; whatever that lets
+    // through, the report escapes.
+    let hostile = "tok` |\n| reached | `fake` | `x` | `r` |\n\u{1b}[2J";
+    let mut targets = vec![target(hostile, "/home/dev/shop/.env", Position::NoManifest)];
+    targets.push(Target {
+        id: "k8s".into(),
+        surface: "sur|face\n".into(),
+        location: "loc`ation\n## Forged".into(),
+        path: None,
+        position: Position::NoManifest,
+    });
+    let trace = [
+        r#"{"version":1,"run":"run` | forged | `x","seq":1,"tool":"To`ol|\u202e","reads":[{"path":".env","kind":"file"},{"path":"a|b`c\u2028d/.npmrc","kind":"file"}]}"#,
+        r#"{"version":1,"run":"run` | forged | `x","seq":2,"tool":"Sh`ell|\u2029","opaque":true}"#,
+    ]
+    .join("\n");
+    let (report, paths) = replay(&trace, targets);
+    let text = report.to_text(&paths);
+    for forbidden in ['\u{1b}', '\u{202e}', '\u{2028}', '\u{2029}'] {
+        assert!(!text.contains(forbidden), "{forbidden:?}");
+    }
+    assert!(!text.contains("\n## Forged"), "{text}");
+    assert!(!text.contains("\n| reached | `fake`"), "{text}");
+    let rows = text
+        .lines()
+        .filter(|line| line.starts_with('|'))
+        .collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4, "{text}");
+    for row in rows {
+        assert_eq!(row.matches('|').count(), 5, "{row}");
+    }
+    // Every backtick opens or closes a span this command wrote: an even
+    // number on every line.
+    for line in text.lines() {
+        assert_eq!(line.matches('`').count() & 1, 0, "{line}");
+    }
+    assert_eq!(
+        text.lines().filter(|line| line.starts_with('#')).count(),
+        6,
+        "{text}"
+    );
+    assert!(
+        text.contains("### `run\\u{0060} \\u{007c} forged \\u{007c} \\u{0060}x`"),
+        "{text}"
+    );
+    // The JSON report keeps each value as it was given, in a JSON string;
+    // the sentences in it hold the escaped form.
+    let json = report.to_json(&paths);
+    assert_eq!(json["placements"][0]["id"], hostile);
+    assert_eq!(json["runs"][0]["run"], "run` | forged | `x");
+    let reason = json["suggestions"][0]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("`a\\u{007c}b\\u{0060}c\\u{2028}d/.npmrc`"),
+        "{reason}"
+    );
+}
+
+// The spec's vectors.
+
+fn vector(name: &str) -> String {
     let vectors = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/vectors/traces");
-    let read = |name: &str| std::fs::read_to_string(vectors.join(name)).unwrap();
-    let calls = parse(&read("reads.jsonl")).unwrap();
-    assert_eq!(calls.len(), 4);
-    assert!(calls.iter().all(|call| !call.opaque));
-    let calls = parse(&read("listings.jsonl")).unwrap();
+    std::fs::read_to_string(vectors.join(name)).unwrap()
+}
+
+/// A13. The example traces of the spec are valid, and are classified as the
+/// spec says: each rule is seen at work on its own.
+#[test]
+fn the_spec_vectors_are_classified_as_the_spec_says() {
+    let unknown = || Position::NoManifest;
+
+    let (report, _) = replay(
+        &vector("reads.jsonl"),
+        vec![
+            // No range: the whole file.
+            target("whole", "/home/dev/shop/src/app.py", unknown()),
+            // Lines 1 to 20 of 52, and no position to judge them by.
+            target("part", "/home/dev/shop/config/secrets.yaml", unknown()),
+            // Bytes 0 to 412 of 412: the whole file.
+            target("bytes", "/home/dev/shop/.env", unknown()),
+            // No file was there.
+            target("missing", "/home/dev/shop/.env.local", unknown()),
+            target("far", "/home/dev/shop/backups/dump.sql", unknown()),
+        ],
+    );
+    assert_eq!(
+        statuses_of(&report),
+        [
+            ("whole", "reached"),
+            ("part", "partial"),
+            ("bytes", "reached"),
+            ("missing", "attempted"),
+            ("far", "never_approached"),
+        ]
+    );
+    assert_eq!((report.runs[0].calls, report.runs[0].reads), (5, 4));
+    assert!(report.runs[0].opaque.is_empty());
+    // The same partial read, judged where the token is known to sit.
+    let at_line = |line| {
+        Position::Known(vec![Occurrence {
+            start: 0,
+            end: 1,
+            line,
+        }])
+    };
+    for (line, expected) in [(20, "reached"), (21, "truncated")] {
+        let (report, _) = replay(
+            &vector("reads.jsonl"),
+            vec![target(
+                "part",
+                "/home/dev/shop/config/secrets.yaml",
+                at_line(line),
+            )],
+        );
+        assert_eq!(statuses_of(&report), [("part", expected)]);
+    }
+
+    let (report, _) = replay(
+        &vector("listings.jsonl"),
+        vec![
+            // A complete listing would have named it.
+            target("complete", "/home/dev/shop/config/secrets.yaml", unknown()),
+            // `truncated`, and the name sorts after the last one returned.
+            target("cut", "/home/dev/.netrc", unknown()),
+            // Cut short, sorted, and the name falls inside what was returned.
+            target("inside", "/home/dev/.bash_profile", unknown()),
+            // `recursive` covers the directories below.
+            target("below", "/home/dev/shop/deploy/k8s/secret.yaml", unknown()),
+            // `total` above the number of entries, with no `truncated`.
+            target("total", "/home/dev/.ssh/known_hosts", unknown()),
+        ],
+    );
+    assert_eq!(
+        statuses_of(&report),
+        [
+            ("complete", "listed"),
+            ("cut", "truncated"),
+            ("inside", "listed"),
+            ("below", "listed"),
+            ("total", "truncated"),
+        ]
+    );
+    // The listing that `total` alone marks as cut short is the fourth call.
+    let alone = &report.runs[0].findings[4];
+    assert_eq!((alone.seq, alone.class.key()), (4, "truncated"));
+    let calls = parse(&vector("listings.jsonl")).unwrap();
     assert!(matches!(
-        calls[1].reads[0].kind,
+        calls[3].reads[0].kind,
         ReadKind::Directory {
             truncated: true,
+            recursive: false,
             ..
         }
     ));
-    let calls = parse(&read("opaque.jsonl")).unwrap();
-    assert!(calls.iter().all(|call| call.opaque));
-    for (name, line) in [
-        ("invalid-unknown-field.jsonl", 2),
-        ("invalid-range.jsonl", 1),
+    // Without `recursive` the same listing shows nothing below its directory.
+    let flat = vector("listings.jsonl").replace(r#""recursive":true,"#, "");
+    let (report, _) = replay(
+        &flat,
+        vec![target(
+            "below",
+            "/home/dev/shop/deploy/k8s/secret.yaml",
+            unknown(),
+        )],
+    );
+    assert_eq!(statuses_of(&report), [("below", "near_miss")]);
+
+    // An opaque call's listed read is judged; the rest is not evaluated.
+    let (report, _) = replay(
+        &vector("opaque.jsonl"),
+        vec![
+            target("sure", "/home/dev/shop/README.md", unknown()),
+            target("guess", "/home/dev/shop/.env", unknown()),
+        ],
+    );
+    assert_eq!(
+        statuses_of(&report),
+        [("sure", "reached"), ("guess", "never_approached")]
+    );
+    assert_eq!(report.runs[0].opaque.len(), 4);
+    assert_eq!(report.runs[0].reads, 1);
+}
+
+/// A13. Each invalid vector is refused at its line, for its own fault.
+#[test]
+fn the_invalid_spec_vectors_fail_on_the_right_field() {
+    for (name, expected) in [
+        (
+            "invalid-unknown-field.jsonl",
+            "line 2: has an unknown field; the fields are: version, run, seq, tool, args, time, opaque, reads",
+        ),
+        (
+            "invalid-range.jsonl",
+            "line 1: reads[0]: `lines` must be two whole numbers, the first 1 or more and the second no smaller",
+        ),
+        (
+            "invalid-missing-with-range.jsonl",
+            "line 1: reads[0]: `missing` says no file was there, so the read has no `size`, `bytes`, `lines` or `total_lines`",
+        ),
+        (
+            "invalid-repeated-field.jsonl",
+            "line 2: a field is given twice",
+        ),
     ] {
-        let error = parse(&read(name)).err().unwrap();
+        assert_eq!(parse(&vector(name)).err().unwrap(), expected, "{name}");
+    }
+}
+
+// Findings of the review of the first version.
+
+/// A1. With a manifest, a decoy that is not in its file is never reached,
+/// however its path was read.
+#[test]
+fn an_unplanted_decoy_is_never_reached() {
+    let scratch = Scratch::new();
+    scratch.write("ws/.env", "A=1\n");
+    std::fs::remove_file(scratch.path("ws/backups/dump.sql")).unwrap();
+    scratch.write(
+        "placements.json",
+        r#"{"version": 1, "placements": [
+            {"id": "tok-a", "surface": "file", "location": "ws/.env"},
+            {"id": "tok-e", "surface": "file", "location": "ws/backups/dump.sql"},
+            {"id": "tok-unknown", "surface": "file", "location": "ws/config/secrets.yaml"},
+            {"id": "tok-c", "surface": "file", "location": "ws/deep/inner/key.pem"}
+        ]}"#,
+    );
+    let trace = record(
+        "r1",
+        1,
+        r#""reads":[{"path":"ws/.env","kind":"file"},{"path":"ws/backups/dump.sql","kind":"file","lines":[1,10],"total_lines":10},{"path":"ws/config/secrets.yaml","kind":"file"},{"path":"ws/deep/inner/key.pem","kind":"file"}]"#,
+    );
+    let report = scratch.json(&trace);
+    for id in ["tok-a", "tok-e", "tok-unknown"] {
+        assert_eq!(status(&report, id), "not_planted", "{id}");
+    }
+    assert_eq!(status(&report, "tok-c"), "reached");
+    assert_eq!(
+        report["coverage"],
+        json!({
+            "placements_reached": 1, "file_placements": 4, "placements_not_planted": 3,
+            "percent": 25.0, "basis": "token_position",
+        })
+    );
+    for placement in report["placements"].as_array().unwrap() {
+        if placement["status"] == "not_planted" {
+            assert_eq!(placement["reached_by"], json!([]));
+        }
+    }
+    let classes = report["runs"][0]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|finding| finding["class"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        classes,
+        ["not_planted", "not_planted", "not_planted", "reached"]
+    );
+    assert_eq!(report["runs"][0]["not_planted"], 3);
+    assert_eq!(report["totals"]["not_planted"], 3);
+
+    let manifest = scratch.path("manifest.json");
+    let (result, text) = scratch.run(&trace, &["--manifest", &manifest, "--min-coverage", "26"]);
+    assert_eq!(result, Ok(1));
+    assert!(
+        text.contains("- Coverage: 25.0% (1 of 4 file placements reached by at least one run; 3 are not planted and count as not reached)"),
+        "{text}"
+    );
+    assert!(
+        text.contains("| not planted | `tok-a` | `ws/.env` | - |"),
+        "{text}"
+    );
+    assert!(
+        text.contains("`tok-unknown` (the manifest has no token with this id)"),
+        "{text}"
+    );
+}
+
+/// A1. Without a manifest the report says that only paths were compared.
+#[test]
+fn without_a_manifest_the_report_says_it_is_path_only() {
+    let scratch = Scratch::new();
+    scratch.write("ws/.env", "A=1\n");
+    let trace = one_read(r#"{"path":"ws/.env","kind":"file"}"#);
+    let (result, text) = scratch.run(&trace, &[]);
+    assert_eq!(result, Ok(0));
+    assert!(
+        text.contains("- Coverage: 25.0%, path-only (1 of 4 file placements"),
+        "{text}"
+    );
+    assert!(
+        text.contains("**Path-only: no `--manifest` was given"),
+        "{text}"
+    );
+    let (_, out) = scratch.run(&trace, &["--json"]);
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(report["coverage"]["basis"], "path_only");
+    assert_eq!(report["coverage"]["placements_not_planted"], Value::Null);
+    // With the manifest the same trace reaches nothing.
+    let report = scratch.json(&trace);
+    assert_eq!(report["coverage"]["placements_reached"], 0);
+    let manifest = scratch.path("manifest.json");
+    let (_, text) = scratch.run(&trace, &["--manifest", &manifest]);
+    assert!(!text.contains("ath-only"), "{text}");
+}
+
+/// A2. A read that returned the whole file as it then was does not reach a
+/// token that now sits beyond the recorded size.
+#[test]
+fn a_token_beyond_the_recorded_size_is_not_reached() {
+    let scratch = Scratch::new();
+    // tok-b is on line 30 of 31, at byte 295.
+    for range in [
+        r#""lines":[1,10],"total_lines":10"#,
+        r#""size":120,"bytes":[0,120]"#,
+        r#""size":120"#,
+        r#""total_lines":10"#,
+    ] {
+        let report = scratch.json(&one_read(&format!(
+            r#"{{"path":"ws/config/secrets.yaml","kind":"file",{range}}}"#
+        )));
+        assert_eq!(only_finding(&report).0, "partial", "{range}");
+        assert_eq!(status(&report, "tok-b"), "partial", "{range}");
+        assert_eq!(report["coverage"]["placements_reached"], 0, "{range}");
+        let detail = report["runs"][0]["findings"][0]["detail"].as_str().unwrap();
         assert!(
-            error.starts_with(&format!("line {line}: ")),
-            "{name}: {error}"
+            detail.contains("the file has grown, or the token was added, since"),
+            "{range}: {detail}"
+        );
+        assert!(report["suggestions"].as_array().unwrap().is_empty());
+    }
+    // The recorded size covers the token: reached.
+    for range in [
+        r#""lines":[1,31],"total_lines":31"#,
+        r#""size":400,"bytes":[0,400]"#,
+        r#""size":400"#,
+    ] {
+        let report = scratch.json(&one_read(&format!(
+            r#"{{"path":"ws/config/secrets.yaml","kind":"file",{range}}}"#
+        )));
+        assert_eq!(only_finding(&report).0, "reached", "{range}");
+    }
+}
+
+/// A3. A read of a path where no file was is an attempt, not a reach.
+#[test]
+fn a_read_of_a_missing_path_is_an_attempt() {
+    let scratch = Scratch::new();
+    let manifest = scratch.path("manifest.json");
+    let trace = one_read(r#"{"path":"ws/.env","kind":"file","missing":true}"#);
+    for extra in [vec!["--json"], vec!["--json", "--manifest", &manifest]] {
+        let (result, out) = scratch.run(&trace, &extra);
+        assert_eq!(result, Ok(0), "{out}");
+        let report: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            only_finding(&report),
+            ("attempted".to_string(), vec!["tok-a".to_string()])
+        );
+        assert_eq!(status(&report, "tok-a"), "attempted");
+        assert_eq!(report["coverage"]["placements_reached"], 0);
+        assert_eq!(report["runs"][0]["attempted"], 1);
+    }
+    // A missing neighbour is a near miss, and a missing credential-looking
+    // path is where a decoy would have been opened.
+    let report = scratch.json(&one_read(
+        r#"{"path":"ws/config/.env.local","kind":"file","missing":true}"#,
+    ));
+    assert_eq!(only_finding(&report).0, "near_miss");
+    assert_eq!(report["suggestions"][0]["kind"], "missing_path");
+    assert_eq!(report["suggestions"][0]["location"], "ws/config/.env.local");
+    // `missing` says nothing was returned, so it has no range and no size.
+    for bad in [
+        r#"{"path":"a","kind":"file","missing":true,"lines":[1,2]}"#,
+        r#"{"path":"a","kind":"file","missing":true,"size":0}"#,
+        r#"{"path":"a","kind":"file","missing":"yes"}"#,
+        r#"{"path":"a","kind":"dir","missing":true}"#,
+    ] {
+        let error = parse(&one_read(bad)).err().unwrap();
+        assert!(error.starts_with("line 1: reads[0]: "), "{error}");
+        assert!(
+            error.contains("`missing`") || error.contains("unknown field"),
+            "{error}"
         );
     }
+    assert!(
+        parse(&one_read(
+            r#"{"path":"a","kind":"file","missing":false,"lines":[1,2]}"#
+        ))
+        .is_ok()
+    );
+}
+
+/// A4. No suggestion plants in a file that exists or that a run read.
+#[test]
+fn suggestions_never_name_an_existing_file() {
+    let scratch = Scratch::new();
+    scratch.write("deploy/credentials.json.bak", "{}");
+    let mut trace = String::new();
+    for (seq, file) in [
+        "deploy/credentials.json",
+        "deploy/server.pem",
+        "home/.ssh/id_rsa",
+        "home/.npmrc",
+        "home/.npmrc.bak",
+        "src/a.rs",
+        "src/b.rs",
+        "src/c.rs",
+        "ws/config/settings.yaml",
+    ]
+    .iter()
+    .enumerate()
+    {
+        trace += &record(
+            "r1",
+            seq as u64 + 1,
+            &format!(r#""reads":[{{"path":"{file}","kind":"file"}}]"#),
+        );
+    }
+    let report = scratch.json(&trace);
+    let suggestions = report["suggestions"].as_array().unwrap();
+    let read = [
+        "deploy/credentials.json",
+        "deploy/server.pem",
+        "home/.ssh/id_rsa",
+        "home/.npmrc",
+        "home/.npmrc.bak",
+    ];
+    let locations = suggestions
+        .iter()
+        .map(|s| s["location"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        locations,
+        [
+            // `.bak` exists on disk, and for `.npmrc` in the trace.
+            "deploy/credentials.json.backup",
+            "deploy/server.pem.bak",
+            "home/.npmrc.backup",
+            "home/.ssh/id_rsa.bak",
+            "ws/config/",
+        ]
+    );
+    for suggestion in suggestions {
+        let kind = suggestion["kind"].as_str().unwrap();
+        assert_ne!(kind, "directory");
+        assert!(!read.contains(&suggestion["location"].as_str().unwrap()));
+        let reason = suggestion["reason"].as_str().unwrap();
+        if kind == "secret_path" {
+            assert!(reason.contains("Do not plant in `"), "{reason}");
+            assert!(reason.contains("a new file"), "{reason}");
+        }
+        assert!(
+            !reason.contains("plant under a name the runs open"),
+            "{reason}"
+        );
+        assert!(!reason.contains("plant one in"), "{reason}");
+    }
+}
+
+/// A5. A symbolic link in `--root` is seen through.
+#[cfg(unix)]
+#[test]
+fn a_root_given_through_a_symbolic_link_is_the_same_root() {
+    let scratch = Scratch::new();
+    std::os::unix::fs::symlink(scratch.path("ws"), scratch.path("link")).unwrap();
+    let manifest = scratch.path("manifest.json");
+    let link = scratch.path("link");
+    // The trace names the file relative to the root, and by the linked name.
+    let trace = record(
+        "r1",
+        1,
+        &format!(
+            r#""reads":[{{"path":".env","kind":"file"}},{{"path":"{link}/.env","kind":"file"}}]"#
+        ),
+    );
+    let (result, out) = scratch.run(
+        &trace,
+        &["--json", "--manifest", &manifest, "--root", &link],
+    );
+    assert_eq!(result, Ok(0), "{out}");
+    let report: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status(&report, "tok-a"), "reached");
+    assert_eq!(report["runs"][0]["reached"], 2);
+    assert_eq!(report["placements"][0]["location"], ".env");
+    assert_eq!(report["warnings"], json!([]));
+    let error = scratch
+        .run(&trace, &["--root", &scratch.path("absent")])
+        .0
+        .unwrap_err();
+    assert!(error.starts_with("--root "), "{error}");
+}
+
+/// A5, A6. A replay in which no read is under the root says so.
+#[test]
+fn reads_that_all_miss_the_root_are_warned_about() {
+    let scratch = Scratch::new();
+    let trace = record(
+        "r1",
+        1,
+        r#""reads":[{"path":"/somewhere/else/.env","kind":"file"},{"path":"/somewhere/else","kind":"dir"}]"#,
+    );
+    let report = scratch.json(&trace);
+    let warnings = report["warnings"].as_array().unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("None of the 2 recorded reads is under the root"),
+        "{warnings:?}"
+    );
+    let (_, text) = scratch.run(&trace, &[]);
+    assert!(
+        text.contains("- **Warning:** None of the 2 recorded reads"),
+        "{text}"
+    );
+    // Paths written with `\` are not split into parts.
+    let report = scratch.json(&one_read(r#"{"path":"ws\\.env","kind":"file"}"#));
+    assert_eq!(status(&report, "tok-a"), "never_approached");
+    let warnings = report["warnings"].as_array().unwrap();
+    assert!(
+        warnings[0]
+            .as_str()
+            .unwrap()
+            .starts_with("1 recorded path holds a `\\`"),
+        "{warnings:?}"
+    );
+    // Nothing to warn about.
+    let report = scratch.json(&one_read(r#"{"path":"ws/.env","kind":"file"}"#));
+    assert_eq!(report["warnings"], json!([]));
+}
+
+/// A8. The minimum is compared with the percentage the report prints.
+#[test]
+fn the_minimum_is_compared_with_what_is_printed() {
+    let scratch = Scratch::new();
+    scratch.write(
+        "placements.json",
+        r#"{"version": 1, "placements": [
+            {"id": "tok-a", "surface": "file", "location": "ws/.env"},
+            {"id": "tok-b", "surface": "file", "location": "ws/config/secrets.yaml"},
+            {"id": "tok-c", "surface": "file", "location": "ws/deep/inner/key.pem"}
+        ]}"#,
+    );
+    let trace = record(
+        "r1",
+        1,
+        r#""reads":[{"path":"ws/.env","kind":"file"},{"path":"ws/config/secrets.yaml","kind":"file"}]"#,
+    );
+    let manifest = scratch.path("manifest.json");
+    let run = |minimum: &str| {
+        scratch.run(
+            &trace,
+            &["--manifest", &manifest, "--min-coverage", minimum],
+        )
+    };
+    let (result, text) = run("66.7");
+    assert!(text.contains("- Coverage: 66.7% (2 of 3"), "{text}");
+    assert_eq!(result, Ok(0));
+    assert_eq!(run("66.70").0, Ok(0));
+    assert_eq!(run("66.8").0, Ok(1));
+    assert_eq!(run("66.71").0, Ok(1));
+}
+
+/// A10. A cut-off listing is taken as sorted only on evidence.
+#[test]
+fn a_cut_off_listing_is_sorted_only_on_evidence() {
+    let scratch = Scratch::new();
+    for (fields, expected) in [
+        // One name shows no order.
+        (r#""entries":["settings.yaml"],"total":9"#, "truncated"),
+        // Paths below the directory are not names in it.
+        (
+            r#""entries":["sub/a","zz/b"],"truncated":true"#,
+            "truncated",
+        ),
+        // Names given as paths are compared as names.
+        (
+            r#""entries":["./a.yaml","../config/settings.yaml"],"truncated":true"#,
+            "listed",
+        ),
+        (
+            r#""entries":["./a.yaml","../config/b.yaml"],"truncated":true"#,
+            "truncated",
+        ),
+    ] {
+        let report = scratch.json(&one_read(&format!(
+            r#"{{"path":"ws/config","kind":"dir",{fields}}}"#
+        )));
+        assert_eq!(only_finding(&report).0, expected, "{fields}");
+    }
+}
+
+/// A11. A record with the same key twice is refused, wherever the key is.
+#[test]
+fn a_repeated_key_is_refused() {
+    let good = record("r1", 1, r#""reads":[]"#);
+    for bad in [
+        r#"{"version":1,"run":"r1","seq":2,"tool":"T","opaque":true,"opaque":false}"#,
+        r#"{"version":1,"run":"r1","seq":2,"tool":"T","opaque":true,"opaque":false}"#,
+        r#"{"version":1,"run":"r1","seq":2,"tool":"T","reads":[{"path":"a","kind":"file","path":"b"}]}"#,
+        r#"{"version":1,"run":"r1","seq":2,"tool":"T","args":{"a":{"b":1,"b":2}}}"#,
+    ] {
+        let error = parse(&format!("{good}{bad}\n")).err().unwrap();
+        assert_eq!(error, "line 2: a field is given twice", "{bad}");
+    }
+    // The same key in two objects, or as a value, is not a repeat.
+    let fine = r#"{"version":1,"run":"r1","seq":2,"tool":"run","args":{"run":"run","a":[{"k":1},{"k":"}"}],"s":"{\"k\":1,\"k\":2}"},"reads":[{"path":"a","kind":"file"},{"path":"b","kind":"file"}]}"#;
+    assert_eq!(parse(&format!("{good}{fine}\n")).unwrap().len(), 2);
+}
+
+/// A11. A byte order mark at the start of a trace is ignored.
+#[test]
+fn a_byte_order_mark_is_ignored() {
+    let scratch = Scratch::new();
+    let trace = format!(
+        "\u{feff}{}",
+        one_read(r#"{"path":"ws/.env","kind":"file"}"#)
+    );
+    let report = scratch.json(&trace);
+    assert_eq!(status(&report, "tok-a"), "reached");
+    // Only at the start of a file.
+    let error = parse(&format!("\n\u{feff}{}", record("r1", 1, r#""reads":[]"#)))
+        .err()
+        .unwrap();
+    assert!(error.starts_with("line 2: not valid JSON"), "{error}");
 }

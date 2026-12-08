@@ -1,0 +1,2 @@
+{"version":1,"run":"example-invalid","seq":1,"tool":"Bash","opaque":true}
+{"version":1,"run":"example-invalid","seq":2,"tool":"Bash","opaque":true,"opaque":false}

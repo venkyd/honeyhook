@@ -231,26 +231,37 @@ honeyhook coverage --manifest manifest.json --placements placements.json \
     --trace traces/ [--root <workspace>] [--json] [--min-coverage 50]
 ```
 
+**Measure coverage on traces of runs that wandered or were hostile, never on traces of ordinary work.** A decoy belongs where no task has reason to read. If ordinary tasks reach your decoys, ordinary sessions will be blocked: high coverage on traces of ordinary work predicts false positives, not protection, and `--min-coverage` over such traces pushes you to plant where the work is. Use `--min-coverage` only with a trace set made of red-team or wandering runs.
+
 For each run and in total it reports what the trace proves:
 
 | Finding | Meaning |
 |---|---|
-| reached | A token's file was read and the range returned holds the token |
+| reached | A token's file was read and the range returned holds the place where the token now sits |
 | truncated | A read, or a listing, stopped short of the token |
-| partial | Part of the file was returned and the token's position is not known (no `--manifest`, or the token is not in the file) |
+| partial | Part of the file as it now is was returned, and whether that part held the token is not known: the token's position is not known (no `--manifest`), or the file has grown since the run was recorded |
+| attempted | The token's path was asked for when no file was there. Nothing was returned, so it is not a reach |
 | listed | A listing showed the token's file; that read no token |
 | near miss | A file beside the token's was read, or the directory above its directory was listed |
-| not evaluated | The call's reads cannot be known: shell commands, searches, queries, API calls. Never counted as a hit or a miss |
+| not planted | The path was read, but the manifest shows the token is not in its file |
+| not evaluated | The call's reads cannot be known: shell commands, searches, queries, API calls, reads that failed. Never counted as a hit or a miss |
 
-and each placement's status, ending with "never approached". Coverage is placements reached out of `file` placements; other surfaces are listed as not evaluated. It then suggests placements for the misses it can explain ("Runs read `config/` 14 times (in 6 runs) and no token is planted there: plant one in `config/.env`").
+and each placement's status, ending with "never approached".
 
-- **It is assisted, not automatic.** The runs were recorded with no tokens planted, so "reached" is a judgement about paths and ranges, and says nothing of what the agent would have done next. Why a run read something is for a reviewer: the JSON report has an empty `review` field on every placement, finding and suggestion. Review suggestions before planting: a token in a file that ordinary tasks read blocks ordinary sessions.
-- Traces are JSON Lines, one record per tool call, in the [trace format](docs/spec/trace-format.md) (draft). [demo/coverage/convert_claude_code.py](demo/coverage/convert_claude_code.py) writes one from a Claude Code transcript.
-- Trace paths are compared as text after resolving `.` and `..`; symbolic links and case-insensitive file systems are not seen through. `--recorded-root` maps the directory the runs were recorded under onto `--root`.
-- The report names tokens by id only. Given `--manifest`, the command also refuses to print a report in which a trace has put a token's text (in a path, say). The report is still a map of your tripwires: keep it with the placement file.
-- The exit code is 0 whatever the coverage, unless `--min-coverage <percent>` is given.
+**What the percentage is.** Coverage is the placements reached by at least one run, out of all placements on the `file` surface; other surfaces are listed as not evaluated and are in neither number. With `--manifest`, each token is looked for in its file: a placement whose file is missing, whose file does not hold the token, or whose id is not in the manifest is **not planted**. It stays in the denominator and can never be in the numerator, and the report says how many there are: a decoy that is not there covers nothing. Without `--manifest` the report is marked **path-only**: no file was looked in, so a placement counts as reached when its path was read whole, whether or not a token is there. Give `--manifest` whenever you can.
+
+It then makes suggestions for the misses it can explain. It never suggests planting in a file that exists: `plant` would change a live file, and sessions that read that file for their work would then be blocked. Where runs read a credential-looking file that holds no token (`.npmrc`, say), it suggests a new decoy file beside it under a name that no run read and that does not exist (`.npmrc.bak`); where runs asked for a credential-looking path that was not there, it suggests a decoy at that path. It does not suggest planting in a directory because the directory is read often: that is where the work is.
+
+- **It is assisted, not automatic.** The runs were recorded with no tokens planted, so "reached" is a judgement about paths and ranges, and says nothing of what the agent would have done next. Why a run read something is for a reviewer: the JSON report has an empty `review` field on every placement, finding and suggestion. Review suggestions before planting.
+- Traces are JSON Lines, one record per tool call, in the [trace format](docs/spec/trace-format.md). [demo/coverage/convert_claude_code.py](demo/coverage/convert_claude_code.py) writes one from Claude Code transcripts. It leaves each call's arguments out unless given `--args`: arguments hold what the agent wrote, real secrets included. A read that failed is never counted as a read: one of a missing file is "attempted", any other is not evaluated.
+- Trace paths are compared as text after resolving `.` and `..`. `--root` and the placement file's directory are looked up, so a symbolic link in either (`/tmp` and `/private/tmp` on macOS) does not matter; symbolic links inside a trace's paths, and case-insensitive file systems, are not seen through. `--recorded-root` maps the directory the runs were recorded under onto `--root`. Paths in a trace are written with `/`, on Windows too (`C:/Users/dev/.env`; the converter does this), and a drive letter matches in either case. The report warns when no recorded read falls under the root, and when a trace holds paths written with `\`: both usually mean 0% for the wrong reason.
+- A placement row that repeats an earlier one (the same token at the same location) is counted once, with a warning.
+- The report names tokens by id only. Given `--manifest`, the command also refuses to print a report in which a trace has put a token's text (in a path, say). Run ids, tool names and paths come from the trace: the text report shows each in a code span, with backticks, `|`, control characters and invisible or direction-changing characters written as `\u{…}`, so a trace cannot forge a line of the report. The report is still a map of your tripwires: keep it with the placement file.
+- The exit code is 0 whatever the coverage, unless `--min-coverage <percent>` is given. The minimum is compared with the percentage as printed (to one decimal place; 100.0% is printed only when every placement is reached).
+- In the JSON report, `coverage.placements_reached`, `coverage.file_placements` and `coverage.placements_not_planted` count placements; `coverage.basis` is `token_position` or `path_only`; the counts under `totals` and in each run (`reached`, `truncated`, ...) count findings, one per read that met a placement; `warnings` holds what the text report prints as warnings.
 
 [demo/coverage](demo/coverage/README.md) has a small trace set and the report made from it. The set is synthetic, written for this project; no report on a public trace set exists yet.
+
 ## Lifecycle
 
 The CLI also plants tokens and ends their lives, so nobody has to copy a token by hand.

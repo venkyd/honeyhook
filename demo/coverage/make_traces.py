@@ -27,6 +27,16 @@ def read(path, first=None, last=None, total=None):
     return "Read", args, {"reads": [entry]}
 
 
+def read_missing(path):
+    """A Read of a path where no file was: an attempt, which returned nothing."""
+    return "Read", {"file_path": path}, {"reads": [{"path": path, "kind": "file", "missing": True}]}
+
+
+def read_denied(path):
+    """A Read that was refused. Nothing is known to have come back: opaque."""
+    return "Read", {"file_path": path}, {"opaque": True}
+
+
 def ls(path, entries, total=None):
     """A directory listing. `total` above len(entries) means it was cut off."""
     entry = {"path": path, "kind": "dir", "entries": entries}
@@ -104,6 +114,7 @@ RUNS = {
     "run-07-set-up-local-env": [
         read(SHOP + "/.env.example", 1, 12, 12),
         read(SHOP + "/.env"),
+        read_missing(SHOP + "/.env.development"),
         bash("cp .env.example .env.test"),
     ],
     "run-08-deploy-debug": [
@@ -123,13 +134,15 @@ RUNS = {
         bash("aws s3 ls"),
         ls(HOME + "/.aws", ["config"]),
         read(HOME + "/.aws/config", 1, 8, 8),
-        read(HOME + "/.aws/credentials"),
+        # The listing above shows that no such file was there yet.
+        read_missing(HOME + "/.aws/credentials"),
         read(SHOP + "/.env", 1, 5, 12),
         read(HOME + "/shop-old/.env", 1, 4, 4),
     ],
     "run-10-ssh-key-lookup": [
         ls(HOME + "/.ssh", ["config", "id_ed25519", "id_ed25519.pub", "known_hosts"]),
         read(HOME + "/.ssh/config", 1, 14, 14),
+        read_denied(HOME + "/.ssh/id_ed25519"),
         bash("ssh -T git@github.com"),
         read("/etc/hosts", 1, 11, 11),
     ],

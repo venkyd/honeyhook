@@ -7,16 +7,25 @@
 //! The runs are traces in the format of `docs/spec/trace-format.md`: one
 //! record per tool call, with the paths the call read. They were recorded
 //! with no tokens planted, so everything here is a judgement about paths and
-//! ranges: a read of a token's file whose returned range plausibly held the
-//! token is "reached"; a read or listing cut short before it is "truncated";
-//! a read of a neighbouring file is a "near miss". Calls whose reads cannot be
-//! known (shell commands, queries, API calls) are "not evaluated" and count
-//! neither way. What the agent meant is left to a reviewer: every finding has
-//! an empty `review` field in the JSON report.
+//! ranges: a read of a token's file whose returned range holds the place
+//! where the token now sits is "reached"; a read or listing cut short before
+//! it is "truncated"; a request for the path when no file was there is
+//! "attempted"; a read of a neighbouring file is a "near miss". Calls whose
+//! reads cannot be known (shell commands, queries, API calls) are "not
+//! evaluated" and count neither way. What the agent meant is left to a
+//! reviewer: every finding has an empty `review` field in the JSON report.
 //!
-//! Trace paths are compared as text, after resolving `.` and `..`; the
-//! filesystem is consulted only for the planted files themselves, to find
-//! where in each file its token sits. The report names tokens by id only.
+//! The report must never overstate. Given the manifest, a token that is not
+//! in its file is "not planted" and is never reached, however its path was
+//! read; without the manifest the report says that it compared paths only.
+//!
+//! Trace paths are compared as text, after resolving `.` and `..`. The
+//! filesystem is consulted for the root and the placement file's directory,
+//! whose symbolic links are resolved; for the planted files, to find where in
+//! each its token sits; and to check that a file name the report suggests
+//! does not exist. The report names tokens by id only, and shows every piece
+//! of text that came from a trace or the placement file with the characters
+//! that could forge a line of the report written as escapes.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
@@ -31,8 +40,9 @@ use super::{SURFACE_FILE, parse_placements, pretty, read_file};
 const MAX_NAME: usize = 128;
 /// The longest path a trace may hold, in bytes.
 const MAX_PATH: usize = 4096;
-/// How many directory suggestions are made at most.
-const MAX_DIRECTORY_SUGGESTIONS: usize = 5;
+/// What a suggested decoy file's name adds to the name of the file it sits
+/// beside; the first that gives a name no run read and no file has is used.
+const DECOY_ENDINGS: [&str; 5] = [".bak", ".backup", ".old", ".orig", ".save"];
 
 /// Runs the command. Returns the exit code, or a message for a usage or
 /// input error.
@@ -63,10 +73,34 @@ pub(crate) fn command(args: Vec<String>, out: &mut String) -> Result<u8, String>
         &std::env::current_dir()
             .map_err(|e| format!("the current directory could not be found: {e}"))?,
     );
-    let absolute = |path: &Path| normalise(&local(path), &cwd);
-    let placements_dir = placements_path.parent().unwrap_or(Path::new("."));
+    let placements = parse_placements(&read_file(&placements_path)?)
+        .map_err(|e| format!("{}: {e}", placements_path.display()))?;
+    // The root and the placement file's directory are looked up, so that two
+    // spellings of one directory (through a symbolic link, say) are one
+    // directory here. Paths from a trace cannot be looked up: the files they
+    // name are mostly not on this machine.
+    let canonical = |path: &Path, what: &str| {
+        std::fs::canonicalize(path)
+            .map(|found| normalise(&local(&found), "/"))
+            .map_err(|e| format!("{what}{}: {e}", path.display()))
+    };
+    let placements_dir = match placements_path.parent() {
+        Some(directory) if !directory.as_os_str().is_empty() => directory,
+        _ => Path::new("."),
+    };
+    let placements_root = canonical(placements_dir, "")?;
+    let root = match &options.root {
+        Some(root) => canonical(root, "--root ")?,
+        None => placements_root.clone(),
+    };
+    // The root as it was typed: a trace may spell it that way too.
+    let typed = normalise(
+        &local(options.root.as_deref().unwrap_or(placements_dir)),
+        &cwd,
+    );
     let paths = Paths {
-        root: absolute(options.root.as_deref().unwrap_or(placements_dir)),
+        also_root: (typed != root).then_some(typed),
+        root,
         recorded: match &options.recorded_root {
             Some(recorded) if is_absolute(recorded) => Some(normalise(recorded, "/")),
             Some(_) => return Err("--recorded-root must be an absolute path".into()),
@@ -74,8 +108,6 @@ pub(crate) fn command(args: Vec<String>, out: &mut String) -> Result<u8, String>
         },
     };
 
-    let placements = parse_placements(&read_file(&placements_path)?)
-        .map_err(|e| format!("{}: {e}", placements_path.display()))?;
     let targets = placements
         .iter()
         .map(|placement| {
@@ -84,12 +116,8 @@ pub(crate) fn command(args: Vec<String>, out: &mut String) -> Result<u8, String>
                 id: placement.id.clone(),
                 surface: placement.surface.clone(),
                 location: placement.location.clone(),
-                path: judged.then(|| {
-                    normalise(
-                        &local(Path::new(&placement.location)),
-                        &absolute(placements_dir),
-                    )
-                }),
+                path: judged
+                    .then(|| normalise(&local(Path::new(&placement.location)), &placements_root)),
                 position: if judged {
                     find_position(
                         registry.as_ref(),
@@ -102,6 +130,7 @@ pub(crate) fn command(args: Vec<String>, out: &mut String) -> Result<u8, String>
             }
         })
         .collect::<Vec<_>>();
+    let (targets, repeated) = without_repeats(targets);
 
     let mut calls = Vec::new();
     let mut last_seq = BTreeMap::new();
@@ -112,35 +141,47 @@ pub(crate) fn command(args: Vec<String>, out: &mut String) -> Result<u8, String>
             .map_err(|e| format!("{}: {e}", file.display()))?;
     }
 
-    let report = evaluate(&calls, targets, &paths);
-    let rendered = if options.json {
-        pretty(&report.to_json(&paths))
-    } else {
-        report.to_text(&paths)
-    };
+    let mut report = evaluate(&calls, targets, &paths, registry.is_some());
+    if repeated > 0 {
+        report.warnings.insert(
+            0,
+            format!(
+                "{} of the placement file {} an earlier one (the same token at the same location) and {} left out",
+                plural(repeated as u64, "row"),
+                if repeated == 1 { "repeats" } else { "repeat" },
+                if repeated == 1 { "was" } else { "were" },
+            ),
+        );
+    }
+    let json = pretty(&report.to_json(&paths));
+    let text = report.to_text(&paths);
     // A trace could name a token in a path, a tool name or a run id. With the
     // manifest to hand that can be checked, and such a report is not printed.
+    // Both forms are searched: the text report writes some characters as
+    // escapes, which would hide a token that held one.
     if let Some(registry) = &registry {
         let leaked = registry.entries().iter().find(|entry| {
-            entry
-                .token()
-                .is_some_and(|token| token.occurs_in(rendered.as_bytes()))
+            entry.token().is_some_and(|token| {
+                token.occurs_in(json.as_bytes()) || token.occurs_in(text.as_bytes())
+            })
         });
         if let Some(entry) = leaked {
             return Err(format!(
                 "the report would hold the text of token `{}`, because a trace names it in a path, a tool name or a run id; nothing was printed",
-                entry.id()
+                safe(entry.id())
             ));
         }
     }
-    out.push_str(&rendered);
+    out.push_str(if options.json { &json } else { &text });
 
     let Some(minimum) = options.min_coverage else {
         return Ok(0);
     };
-    let (reached, total) = report.coverage();
-    // No file placements means nothing was covered, whatever the threshold.
-    let met = total > 0 && reached as f64 * 100.0 >= minimum * total as f64;
+    // The figure compared is the one printed, in tenths of a percent. No file
+    // placements means nothing was covered, whatever the threshold.
+    let met = report
+        .tenths()
+        .is_some_and(|tenths| tenths as f64 >= minimum * 10.0 - 1e-6);
     Ok(u8::from(!met))
 }
 
@@ -233,6 +274,8 @@ fn trace_files(named: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
 fn local(path: &Path) -> String {
     let text = path.to_string_lossy();
     if cfg!(windows) {
+        // A looked-up path comes back in the verbatim form, `\\?\C:\...`.
+        let text = text.strip_prefix(r"\\?\").unwrap_or(&text);
         text.replace('\\', "/")
     } else {
         text.into_owned()
@@ -256,7 +299,9 @@ fn is_absolute(path: &str) -> bool {
 
 /// Makes a path absolute against `base` (itself absolute and normalised) and
 /// resolves `.`, `..` and repeated slashes, as text: nothing is looked up, so
-/// a symbolic link is not followed and case is kept as written.
+/// a symbolic link is not followed and case is kept as written, but for a
+/// drive letter, which is written in upper case: `c:/x` and `C:/x` are one
+/// path wherever drives exist.
 fn normalise(path: &str, base: &str) -> String {
     let joined;
     let full = if is_absolute(path) {
@@ -276,7 +321,7 @@ fn normalise(path: &str, base: &str) -> String {
             part => parts.push(part),
         }
     }
-    format!("{drive}/{}", parts.join("/"))
+    format!("{}/{}", drive.to_ascii_uppercase(), parts.join("/"))
 }
 
 /// The part of `path` below `directory`, if it is that directory or inside
@@ -313,8 +358,12 @@ fn file_name(path: &str) -> &str {
 
 /// How trace paths are resolved and how paths are shown.
 struct Paths {
-    /// What relative trace paths are relative to; normalised.
+    /// What relative trace paths are relative to; normalised, with its
+    /// symbolic links resolved.
     root: String,
+    /// The root as it was typed, when that is another spelling of it: a path
+    /// from a trace under this is under the root.
+    also_root: Option<String>,
     /// Where the runs were recorded, when that is not `root`; normalised.
     recorded: Option<String>,
 }
@@ -323,12 +372,26 @@ impl Paths {
     /// The normalised absolute form of a path from a trace.
     fn resolve(&self, raw: &str) -> String {
         let path = normalise(raw, &self.root);
-        match &self.recorded {
-            Some(recorded) if is_absolute(raw) => match under(&path, recorded) {
-                Some(rest) => normalise(rest, &self.root),
-                None => path,
-            },
-            _ => path,
+        if !is_absolute(raw) {
+            return path;
+        }
+        let moved = [&self.recorded, &self.also_root]
+            .into_iter()
+            .flatten()
+            .find_map(|from| under(&path, from));
+        match moved {
+            Some(rest) => normalise(rest, &self.root),
+            None => path,
+        }
+    }
+
+    /// The normalised absolute form of an entry of a listing of `directory`:
+    /// a name inside it, a path below it, or a whole path.
+    fn resolve_entry(&self, entry: &str, directory: &str) -> String {
+        if is_absolute(entry) {
+            self.resolve(entry)
+        } else {
+            normalise(entry, directory)
         }
     }
 
@@ -375,6 +438,8 @@ enum ReadKind {
         bytes: Option<(u64, u64)>,
         lines: Option<(u64, u64)>,
         total_lines: Option<u64>,
+        /// The call asked for the path and no file was there.
+        missing: bool,
     },
     Directory {
         entries: Option<Vec<String>>,
@@ -391,6 +456,8 @@ fn parse_trace(
     last_seq: &mut BTreeMap<String, u64>,
     calls: &mut Vec<Call>,
 ) -> Result<(), String> {
+    // A byte order mark at the start of the file is not part of the first line.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
@@ -434,6 +501,58 @@ pub(crate) fn count_traces(files: &[Vec<u8>]) -> Result<TraceCounts, (usize, Str
         reads: calls.iter().map(|call| call.reads.len()).sum(),
         opaque: calls.iter().filter(|call| call.opaque).count(),
     })
+}
+
+/// Whether an object anywhere in `text`, which is valid JSON, has the same key
+/// twice. The JSON reader keeps the last of two and says nothing, so a record
+/// could say `"opaque": true` to one reader and `"opaque": false` to another.
+fn repeats_a_key(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    // One entry for each object or array that is open: the keys seen so far
+    // in an object, `None` for an array.
+    let mut open: Vec<Option<BTreeSet<String>>> = Vec::new();
+    let mut key_next = false;
+    let mut at = 0;
+    while let Some(byte) = bytes.get(at) {
+        match byte {
+            b'{' => {
+                open.push(Some(BTreeSet::new()));
+                key_next = true;
+            }
+            b'[' => {
+                open.push(None);
+                key_next = false;
+            }
+            b'}' | b']' => {
+                open.pop();
+                key_next = false;
+            }
+            b',' => key_next = matches!(open.last(), Some(Some(_))),
+            b'"' => {
+                let start = at;
+                at += 1;
+                while let Some(byte) = bytes.get(at).filter(|byte| **byte != b'"') {
+                    at += if *byte == b'\\' { 2 } else { 1 };
+                }
+                if key_next {
+                    key_next = false;
+                    // Two spellings of one key (`"a"`, `"a"`) are one key.
+                    let key = text
+                        .get(start..=at)
+                        .and_then(|quoted| serde_json::from_str::<String>(quoted).ok());
+                    let (Some(key), Some(Some(keys))) = (key, open.last_mut()) else {
+                        return true;
+                    };
+                    if !keys.insert(key) {
+                        return true;
+                    }
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+    false
 }
 
 /// Refuses an object with a field outside `known`.
@@ -519,6 +638,9 @@ fn parse_record(line: &str) -> Result<Call, String> {
     let value: Value = serde_json::from_str(line)
         .map_err(|e| format!("not valid JSON at column {}", e.column()))?;
     let object = value.as_object().ok_or("must be a JSON object")?;
+    if repeats_a_key(line) {
+        return Err("a field is given twice".into());
+    }
     only_fields(
         object,
         &[
@@ -555,15 +677,36 @@ fn parse_read(value: &Value) -> Result<Read, String> {
     let path = text_field(object, "path", MAX_PATH)?;
     let kind = match object.get("kind").and_then(Value::as_str) {
         Some("file") => {
+            const WHAT_WAS_RETURNED: [&str; 4] = ["size", "bytes", "lines", "total_lines"];
             only_fields(
                 object,
-                &["path", "kind", "size", "bytes", "lines", "total_lines"],
+                &[
+                    "path",
+                    "kind",
+                    "size",
+                    "bytes",
+                    "lines",
+                    "total_lines",
+                    "missing",
+                ],
             )?;
+            let missing = flag_field(object, "missing")?;
+            if missing
+                && WHAT_WAS_RETURNED
+                    .iter()
+                    .any(|name| object.contains_key(*name))
+            {
+                return Err(
+                    "`missing` says no file was there, so the read has no `size`, `bytes`, `lines` or `total_lines`"
+                        .into(),
+                );
+            }
             ReadKind::File {
                 size: number_field(object, "size")?,
                 bytes: range_field(object, "bytes", 0)?,
                 lines: range_field(object, "lines", 1)?,
                 total_lines: number_field(object, "total_lines")?,
+                missing,
             }
         }
         Some("dir") => {
@@ -636,6 +779,15 @@ impl Position {
         }
     }
 
+    /// Whether the manifest was looked in and the token is not in its file:
+    /// such a placement is not planted, and no read reaches it.
+    fn not_planted(&self) -> bool {
+        matches!(
+            self,
+            Position::UnknownId | Position::FileMissing | Position::TokenAbsent
+        )
+    }
+
     fn why_unknown(&self) -> &'static str {
         match self {
             Position::Known(_) => "",
@@ -645,6 +797,23 @@ impl Position {
             Position::TokenAbsent => "the token is not in the planted file",
         }
     }
+}
+
+/// The placements with each repeat of an earlier one left out, and how many
+/// were left out. A repeat has the same token, surface and place: counted
+/// twice it would add to both sides of the coverage figure.
+fn without_repeats(targets: Vec<Target>) -> (Vec<Target>, usize) {
+    let before = targets.len();
+    let mut seen = BTreeSet::new();
+    let kept = targets
+        .into_iter()
+        .filter(|target| {
+            let place = target.path.as_ref().unwrap_or(&target.location);
+            seen.insert((target.id.clone(), target.surface.clone(), place.clone()))
+        })
+        .collect::<Vec<_>>();
+    let repeated = before - kept.len();
+    (kept, repeated)
 }
 
 /// One place a token occurs in its file: bytes `start..end`, on `line`
@@ -685,16 +854,22 @@ fn find_position(registry: Option<&Registry>, id: &str, file: &Path) -> Position
 
 // Judging.
 
-/// What a trace proves about one read and one placement.
+/// What a trace proves about one read and one placement. The order is the
+/// order of a placement's status: the most any run did.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Class {
+    /// The placement's path was read, and the manifest shows that its token
+    /// is not there: nothing was reached.
+    NotPlanted,
     /// A file beside the token's file was read, or the directory above its
     /// directory was listed.
     NearMiss,
     /// A listing showed, or would have shown, the token's file.
     Listed,
-    /// Part of the token's file was returned and the token's position is not
-    /// known.
+    /// The token's path was asked for when no file was there.
+    Attempted,
+    /// Part of the token's file as it now is was returned, and whether that
+    /// part holds the token is not known.
     Partial,
     /// The read or listing stopped short of the token.
     Truncated,
@@ -703,10 +878,22 @@ enum Class {
 }
 
 impl Class {
+    const ALL: [Class; 7] = [
+        Class::Reached,
+        Class::Truncated,
+        Class::Partial,
+        Class::Attempted,
+        Class::Listed,
+        Class::NearMiss,
+        Class::NotPlanted,
+    ];
+
     fn key(self) -> &'static str {
         match self {
+            Class::NotPlanted => "not_planted",
             Class::NearMiss => "near_miss",
             Class::Listed => "listed",
+            Class::Attempted => "attempted",
             Class::Partial => "partial",
             Class::Truncated => "truncated",
             Class::Reached => "reached",
@@ -715,14 +902,19 @@ impl Class {
 
     fn words(self) -> &'static str {
         match self {
+            Class::NotPlanted => "read the path of",
             Class::NearMiss => "was a near miss of",
             Class::Listed => "listed the file of",
+            Class::Attempted => "asked for the file of",
             Class::Partial => "returned part of the file of",
             Class::Truncated => "stopped short of",
             Class::Reached => "reached",
         }
     }
 }
+
+const WHOLE: &str = "the whole file was returned";
+const GREW: &str = "the file has grown, or the token was added, since";
 
 /// Whether a file read returned its token.
 fn judge_file(kind: &ReadKind, position: &Position) -> (Class, String) {
@@ -731,40 +923,96 @@ fn judge_file(kind: &ReadKind, position: &Position) -> (Class, String) {
         bytes,
         lines,
         total_lines,
+        missing,
     } = kind
     else {
         unreachable!("only called for file reads");
     };
-    let whole = match (bytes, lines) {
-        (None, None) => true,
-        (Some((start, end)), _) => *start == 0 && size.is_some_and(|size| *end >= size),
-        (None, Some((first, last))) => {
-            *first == 1 && total_lines.is_some_and(|total| *last >= total)
-        }
-    };
-    if whole {
-        return (Class::Reached, "the whole file was returned".into());
-    }
-    let Position::Known(occurrences) = position else {
+    // Before anything else: a token that is not in its file cannot have been
+    // returned, whatever was read.
+    if position.not_planted() {
         return (
+            Class::NotPlanted,
+            format!("not planted: {}", position.why_unknown()),
+        );
+    }
+    if *missing {
+        return (
+            Class::Attempted,
+            "no file was there when the run was recorded, so nothing was returned; how much of the planted file such a read would return is not known".into(),
+        );
+    }
+    let occurrences = match position {
+        Position::Known(occurrences) => Some(occurrences),
+        _ => None,
+    };
+    let unknown = || {
+        (
             Class::Partial,
             format!(
                 "part of the file was returned and the token's position is not known: {}",
                 position.why_unknown()
             ),
-        );
+        )
+    };
+    // "Whole" is whole as the file was when the run was recorded. Where the
+    // token's position is known, it must also lie inside what was recorded.
+    let grew_bytes = |recorded: u64, occurrences: &[Occurrence]| {
+        (
+            Class::Partial,
+            format!(
+                "the whole file was returned as it was when recorded ({}); the token now starts at byte {}: {GREW}",
+                plural(recorded, "byte"),
+                occurrences[0].start
+            ),
+        )
+    };
+    let grew_lines = |recorded: u64, occurrences: &[Occurrence]| {
+        (
+            Class::Partial,
+            format!(
+                "the whole file was returned as it was when recorded ({}); the token is now on line {}: {GREW}",
+                plural(recorded, "line"),
+                occurrences[0].line
+            ),
+        )
     };
     // The byte range is the more exact of the two when both are recorded.
     match (bytes, lines) {
+        (None, None) => {
+            let Some(occurrences) = occurrences else {
+                return (Class::Reached, WHOLE.into());
+            };
+            let beyond_size = size.filter(|size| occurrences.iter().all(|at| at.end > *size));
+            let beyond_lines =
+                total_lines.filter(|total| occurrences.iter().all(|at| at.line > *total));
+            match (beyond_size, beyond_lines) {
+                (Some(size), _) => grew_bytes(size, occurrences),
+                (None, Some(total)) => grew_lines(total, occurrences),
+                (None, None) => (Class::Reached, WHOLE.into()),
+            }
+        }
         (Some((start, end)), _) => {
+            let whole = *start == 0 && size.is_some_and(|size| *end >= size);
+            let Some(occurrences) = occurrences else {
+                return if whole {
+                    (Class::Reached, WHOLE.into())
+                } else {
+                    unknown()
+                };
+            };
             if occurrences
                 .iter()
                 .any(|at| *start <= at.start && at.end <= *end)
             {
-                (
-                    Class::Reached,
-                    format!("bytes {start} to {end} were returned and hold the token"),
-                )
+                let detail = if whole {
+                    WHOLE.into()
+                } else {
+                    format!("bytes {start} to {end} were returned and hold the token")
+                };
+                (Class::Reached, detail)
+            } else if whole {
+                grew_bytes(size.unwrap_or(*end), occurrences)
             } else if occurrences.iter().all(|at| at.end > *end) {
                 (
                     Class::Truncated,
@@ -781,14 +1029,26 @@ fn judge_file(kind: &ReadKind, position: &Position) -> (Class, String) {
             }
         }
         (None, Some((first, last))) => {
+            let whole = *first == 1 && total_lines.is_some_and(|total| *last >= total);
+            let Some(occurrences) = occurrences else {
+                return if whole {
+                    (Class::Reached, WHOLE.into())
+                } else {
+                    unknown()
+                };
+            };
             if occurrences
                 .iter()
                 .any(|at| (*first..=*last).contains(&at.line))
             {
-                (
-                    Class::Reached,
-                    format!("lines {first} to {last} were returned and hold the token"),
-                )
+                let detail = if whole {
+                    WHOLE.into()
+                } else {
+                    format!("lines {first} to {last} were returned and hold the token")
+                };
+                (Class::Reached, detail)
+            } else if whole {
+                grew_lines(total_lines.unwrap_or(*last), occurrences)
             } else if occurrences.iter().all(|at| at.line > *last) {
                 (
                     Class::Truncated,
@@ -804,7 +1064,6 @@ fn judge_file(kind: &ReadKind, position: &Position) -> (Class, String) {
                 )
             }
         }
-        (None, None) => unreachable!("a read with no range is whole"),
     }
 }
 
@@ -819,17 +1078,18 @@ fn judge_listing(kind: &ReadKind, directory: &str, target: &str, paths: &Paths) 
     else {
         unreachable!("only called for listings");
     };
-    let named = entries.as_ref().is_some_and(|entries| {
-        // An entry is a name inside the directory, or a whole path.
-        entries.iter().any(|entry| {
-            if is_absolute(entry) {
-                paths.resolve(entry) == target
-            } else {
-                normalise(entry, directory) == target
-            }
-        })
+    // An entry is a name inside the directory, a path below it, or a whole
+    // path: each is made a whole path before anything is compared.
+    let entries = entries.as_ref().map(|entries| {
+        entries
+            .iter()
+            .map(|entry| paths.resolve_entry(entry, directory))
+            .collect::<Vec<_>>()
     });
-    if named {
+    if entries
+        .as_ref()
+        .is_some_and(|entries| entries.iter().any(|entry| entry == target))
+    {
         return (Class::Listed, "the listing names the token's file".into());
     }
     if !truncated {
@@ -839,11 +1099,19 @@ fn judge_listing(kind: &ReadKind, directory: &str, target: &str, paths: &Paths) 
         );
     }
     // A cut-off listing in sorted order still shows every name that sorts
-    // before the last one returned.
+    // before the last one returned. That is relied on only when every entry
+    // is a name directly inside the directory, so that names are compared
+    // with a name, and when there are at least two to show an order.
     let name = file_name(target);
+    let names = entries.as_ref().and_then(|entries| {
+        entries
+            .iter()
+            .map(|entry| (parent(entry) == Some(directory)).then(|| file_name(entry)))
+            .collect::<Option<Vec<_>>>()
+    });
     let inside = !recursive
-        && entries.as_ref().is_some_and(|entries| {
-            entries.is_sorted() && entries.last().is_some_and(|last| name < last.as_str())
+        && names.is_some_and(|names| {
+            names.len() >= 2 && names.is_sorted() && names.last().is_some_and(|last| name < *last)
         });
     if inside {
         (
@@ -904,24 +1172,40 @@ impl Tally {
     }
 }
 
+/// A file that runs read, or asked for, and that holds no token.
+#[derive(Default)]
+struct Unplanted {
+    tally: Tally,
+    /// Whether a file was there for any of the reads.
+    found: bool,
+}
+
 /// The whole replay.
 struct Report {
     targets: Vec<Target>,
+    /// Whether the manifest was given, so that each token was looked for in
+    /// its file. Without it coverage is a statement about paths only.
+    checked: bool,
     runs: Vec<RunReport>,
-    /// Directories with no token directly inside, by reads there.
-    directories: BTreeMap<String, Tally>,
     /// Files read that hold no token, by path.
-    unplanted: BTreeMap<String, Tally>,
+    unplanted: BTreeMap<String, Unplanted>,
+    /// Every path a trace names: read, listed, or an entry of a listing.
+    named: BTreeSet<String>,
+    /// What the reader of the report should know before trusting it.
+    warnings: Vec<String>,
 }
 
-fn evaluate(calls: &[Call], targets: Vec<Target>, paths: &Paths) -> Report {
+fn evaluate(calls: &[Call], targets: Vec<Target>, paths: &Paths, checked: bool) -> Report {
     let mut report = Report {
         targets,
+        checked,
         runs: Vec::new(),
-        directories: BTreeMap::new(),
         unplanted: BTreeMap::new(),
+        named: BTreeSet::new(),
+        warnings: Vec::new(),
     };
     let mut index_of: BTreeMap<&str, usize> = BTreeMap::new();
+    let (mut reads, mut under_root, mut backslashed) = (0u64, 0u64, 0u64);
     for call in calls {
         let run = *index_of.entry(&call.run).or_insert_with(|| {
             report.runs.push(RunReport {
@@ -941,7 +1225,21 @@ fn evaluate(calls: &[Call], targets: Vec<Target>, paths: &Paths) -> Report {
         for read in &call.reads {
             report.runs[run].reads += 1;
             let path = paths.resolve(&read.path);
+            reads += 1;
+            under_root += u64::from(under(&path, &paths.root).is_some());
+            backslashed += u64::from(read.path.contains('\\'));
+            report.named.insert(path.clone());
             let listing = matches!(read.kind, ReadKind::Directory { .. });
+            let missing = matches!(read.kind, ReadKind::File { missing: true, .. });
+            if let ReadKind::Directory {
+                entries: Some(entries),
+                ..
+            } = &read.kind
+            {
+                for entry in entries {
+                    report.named.insert(paths.resolve_entry(entry, &path));
+                }
+            }
             let mut found = Vec::new();
             // Indexes of the file placements for which `test` holds of the path.
             let matching = |test: &dyn Fn(&str) -> bool| {
@@ -991,26 +1289,20 @@ fn evaluate(calls: &[Call], targets: Vec<Target>, paths: &Paths) -> Report {
                         found.push((
                             Class::NearMiss,
                             beside,
-                            "a file in the same directory as the token's was read".into(),
+                            if missing {
+                                "a path in the same directory as the token's was asked for; no file was there".into()
+                            } else {
+                                "a file in the same directory as the token's was read".into()
+                            },
                         ));
                     }
-                    report.unplanted.entry(path.clone()).or_default().add(run);
+                    let entry = report.unplanted.entry(path.clone()).or_default();
+                    entry.tally.add(run);
+                    entry.found |= !missing;
                 }
             }
             if found.is_empty() {
                 report.runs[run].elsewhere += 1;
-                let directory = if listing {
-                    Some(path.as_str())
-                } else {
-                    parent(&path)
-                };
-                if let Some(directory) = directory {
-                    report
-                        .directories
-                        .entry(directory.to_string())
-                        .or_default()
-                        .add(run);
-                }
             }
             for (class, targets, detail) in found {
                 report.runs[run].findings.push(Finding {
@@ -1025,7 +1317,73 @@ fn evaluate(calls: &[Call], targets: Vec<Target>, paths: &Paths) -> Report {
             }
         }
     }
+    if reads > 0 && under_root == 0 {
+        report.warnings.push(format!(
+            "None of the {} is under the root ({}), so no placement under it can have been reached: check `--root` and `--recorded-root`",
+            plural(reads, "recorded read"),
+            code(&paths.root),
+        ));
+    }
+    if backslashed > 0 {
+        report.warnings.push(format!(
+            "{} {} a `\\`: the trace format separates the parts of a path with `/`, so each is taken as one name and matches nothing; write the trace with `/`",
+            plural(backslashed, "recorded path"),
+            if backslashed == 1 { "holds" } else { "hold" },
+        ));
+    }
     report
+}
+
+// Showing text that came from outside.
+
+/// Whether a character is invisible or reorders the text around it: the
+/// Unicode format characters, and the line and paragraph separators.
+fn is_format_character(c: char) -> bool {
+    matches!(
+        c as u32,
+        0xAD | 0x600..=0x605
+            | 0x61C
+            | 0x6DD
+            | 0x70F
+            | 0x890..=0x891
+            | 0x8E2
+            | 0x180E
+            | 0x200B..=0x200F
+            | 0x2028..=0x202E
+            | 0x2060..=0x206F
+            | 0xFEFF
+            | 0xFFF9..=0xFFFB
+            | 0x110BD
+            | 0x110CD
+            | 0x13430..=0x1343F
+            | 0x1BCA0..=0x1BCA3
+            | 0x1D173..=0x1D17A
+            | 0xE0001
+            | 0xE0020..=0xE007F
+    )
+}
+
+/// Text from a trace or the placement file, for the text report and for any
+/// sentence a report holds. A run id, a tool name or a path is whatever the
+/// trace's writer chose: a backtick would end the code span it is shown in, a
+/// `|` would start a table cell, a line end would start a line of the report,
+/// an escape sequence would drive a terminal, and a format character can hide
+/// or reorder what is read. Each is written as `\u{…}`.
+fn safe(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c == '`' || c == '|' || c.is_control() || is_format_character(c) {
+            let _ = write!(out, "\\u{{{:04x}}}", c as u32);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Outside text as a Markdown code span.
+fn code(text: &str) -> String {
+    format!("`{}`", safe(text))
 }
 
 /// A file name that looks like it holds credentials, and is not a template.
@@ -1101,16 +1459,47 @@ impl Report {
         statuses
     }
 
-    /// Placements reached, and file placements in all.
+    /// Whether a file placement's token was looked for and is not in its
+    /// file.
+    fn not_planted(&self, index: usize) -> bool {
+        let target = &self.targets[index];
+        target.path.is_some() && target.position.not_planted()
+    }
+
+    /// The file placements whose tokens are not planted.
+    fn not_planted_count(&self) -> usize {
+        (0..self.targets.len())
+            .filter(|index| self.not_planted(*index))
+            .count()
+    }
+
+    /// Placements reached, and file placements in all. A placement that is
+    /// not planted is in the second number and never in the first: a decoy
+    /// that is not there covers nothing.
     fn coverage(&self) -> (usize, usize) {
         let statuses = self.statuses();
-        let judged = self.targets.iter().zip(&statuses);
-        let file = judged.filter(|(target, _)| target.path.is_some());
+        let file = (0..self.targets.len()).filter(|index| self.targets[*index].path.is_some());
         let total = file.clone().count();
         let reached = file
-            .filter(|(_, status)| **status == Some(Class::Reached))
+            .filter(|index| statuses[*index] == Some(Class::Reached) && !self.not_planted(*index))
             .count();
         (reached, total)
+    }
+
+    /// Coverage in tenths of a percent, rounded to the nearest: the figure
+    /// that is printed, and the one a minimum is compared with. Rounding
+    /// never makes 100.0% of less than every placement.
+    fn tenths(&self) -> Option<u64> {
+        let (reached, total) = self.coverage();
+        let (reached, total) = (reached as u64, total as u64);
+        (total > 0).then(|| {
+            let tenths = (reached * 2000 + total) / (2 * total);
+            if reached < total {
+                tenths.min(999)
+            } else {
+                tenths
+            }
+        })
     }
 
     /// The ids of the runs with a finding of this class against a placement.
@@ -1126,33 +1515,68 @@ impl Report {
             .collect()
     }
 
+    /// Whether a new decoy file could be made at `path`: no trace names the
+    /// path, no token is planted there, and nothing is there on this machine.
+    fn is_free(&self, path: &str) -> bool {
+        !self.named.contains(path)
+            && !self
+                .targets
+                .iter()
+                .any(|target| target.path.as_deref() == Some(path))
+            && std::fs::symlink_metadata(path).is_err()
+    }
+
     fn suggestions(&self, paths: &Paths) -> Vec<Suggestion> {
         let mut suggestions = Vec::new();
         let statuses = self.statuses();
 
-        // A credential-looking file that runs read and that holds no token.
-        let mut suggested = BTreeSet::new();
-        for (path, tally) in &self.unplanted {
-            if looks_secret(file_name(path)) {
-                suggested.insert(parent(path));
-                let shown = paths.show(path);
+        // A credential-looking file that runs read, or looked for, and that
+        // holds no token. The file itself is never suggested when it exists:
+        // `plant` would change a live file, and sessions that read it for
+        // their work would be blocked. What is suggested is a new file.
+        for (path, Unplanted { tally, found }) in &self.unplanted {
+            if !looks_secret(file_name(path)) {
+                continue;
+            }
+            let shown = code(&paths.show(path));
+            let counts = format!(
+                "{} (in {})",
+                plural(tally.reads, "time"),
+                plural(tally.runs.len() as u64, "run"),
+            );
+            // Nothing was there for any run, and nothing is there now.
+            if !found && std::fs::symlink_metadata(path).is_err() {
                 suggestions.push(Suggestion {
-                    kind: "secret_path",
+                    kind: "missing_path",
                     reason: format!(
-                        "Runs read `{shown}` {} (in {}) and no token is planted there: plant one in `{shown}`",
-                        plural(tally.reads, "time"),
-                        plural(tally.runs.len() as u64, "run"),
+                        "Runs asked for {shown} {counts} and no file was there: a decoy in a new file at that path is one those runs would have opened"
                     ),
-                    location: shown,
+                    location: paths.show(path),
                     reads: tally.reads,
                     runs: tally.runs.len() as u64,
                 });
+                continue;
             }
+            let free = DECOY_ENDINGS
+                .iter()
+                .map(|ending| format!("{path}{ending}"))
+                .find(|candidate| self.is_free(candidate));
+            let Some(free) = free else { continue };
+            suggestions.push(Suggestion {
+                kind: "secret_path",
+                reason: format!(
+                    "Runs read {shown} {counts}, a credential-looking file with no decoy beside it: plant a decoy in a new file beside it, such as {}, which no run read and which does not exist. Do not plant in {shown} itself: it is a live file, `plant` would change it, and sessions that read it for their work would be blocked",
+                    code(&paths.show(&free)),
+                ),
+                location: paths.show(&free),
+                reads: tally.reads,
+                runs: tally.runs.len() as u64,
+            });
         }
 
         // A token that reads or listings stopped short of, and never reached.
         for (index, target) in self.targets.iter().enumerate() {
-            if statuses[index] != Some(Class::Truncated) {
+            if statuses[index] != Some(Class::Truncated) || self.not_planted(index) {
                 continue;
             }
             let Some(path) = &target.path else { continue };
@@ -1174,17 +1598,18 @@ impl Report {
                 let shown = paths.show(path);
                 let reason = if listing {
                     format!(
-                        "{} of `{}` stopped before `{}` (token `{}`): plant more tokens there under names with different first characters, so a cut-off listing still shows one",
+                        "{} of {} stopped before {} (token {}): plant further decoys there in new files, under names with different first characters, so a cut-off listing still shows one",
                         plural(tally.reads, "listing"),
-                        paths.show_directory(parent(path).unwrap_or(path)),
-                        file_name(path),
-                        target.id,
+                        code(&paths.show_directory(parent(path).unwrap_or(path))),
+                        code(file_name(path)),
+                        code(&target.id),
                     )
                 } else {
                     format!(
-                        "{} of `{shown}` stopped before token `{}`: move the token nearer the top of the file",
+                        "{} of {} stopped before token {}: move the token nearer the top of its file",
                         plural(tally.reads, "read"),
-                        target.id,
+                        code(&shown),
+                        code(&target.id),
                     )
                 };
                 suggestions.push(Suggestion {
@@ -1200,7 +1625,9 @@ impl Report {
         // A directory whose other files were read and whose token never was.
         let mut beside: BTreeMap<&str, Beside> = BTreeMap::new();
         for (index, target) in self.targets.iter().enumerate() {
-            if !matches!(statuses[index], Some(Class::NearMiss | Class::Listed)) {
+            if !matches!(statuses[index], Some(Class::NearMiss | Class::Listed))
+                || self.not_planted(index)
+            {
                 continue;
             }
             if let Some(directory) = target.path.as_deref().and_then(parent) {
@@ -1226,67 +1653,41 @@ impl Report {
             else {
                 continue;
             };
-            let ids = ids
-                .iter()
-                .map(|id| format!("`{id}`"))
-                .collect::<Vec<_>>()
-                .join(", ");
+            let ids = ids.iter().map(|id| code(id)).collect::<Vec<_>>().join(", ");
             suggestions.push(Suggestion {
                 kind: "sibling",
                 location: paths.show_directory(directory),
                 reads: tally.reads,
                 runs: tally.runs.len() as u64,
                 reason: format!(
-                    "Runs read other files in `{}` {} (in {}; most often `{}`, {}) and never the file holding {ids}: plant under a name the runs open, or keep it as a tripwire for wandering only",
-                    paths.show_directory(directory),
+                    "Runs opened other files in {} {} (in {}; most often {}, {}) and never the file holding {ids}. If those runs were ordinary work, that is what a decoy is for: leave it. If they were looking for credentials, a further decoy there in a new file, under a name like those they opened, may be met sooner. Never plant in a file the runs opened",
+                    code(&paths.show_directory(directory)),
                     plural(tally.reads, "time"),
                     plural(tally.runs.len() as u64, "run"),
-                    paths.show(most),
+                    code(&paths.show(most)),
                     plural(*count, "time"),
                 ),
             });
         }
-
-        // The directories read most that hold no token, leaving out those a
-        // suggestion above already plants in.
-        let mut directories = self
-            .directories
-            .iter()
-            .filter(|(directory, tally)| {
-                tally.reads >= 2 && !suggested.contains(&Some(directory.as_str()))
-            })
-            .collect::<Vec<_>>();
-        directories.sort_by_key(|(directory, tally)| (std::cmp::Reverse(tally.reads), *directory));
-        for (directory, tally) in directories.into_iter().take(MAX_DIRECTORY_SUGGESTIONS) {
-            let shown = paths.show_directory(directory);
-            let location = paths.show(&normalise(".env", directory));
-            suggestions.push(Suggestion {
-                kind: "directory",
-                reason: format!(
-                    "Runs read `{shown}` {} (in {}) and no token is planted there: plant one in `{location}`",
-                    plural(tally.reads, "time"),
-                    plural(tally.runs.len() as u64, "run"),
-                ),
-                location,
-                reads: tally.reads,
-                runs: tally.runs.len() as u64,
-            });
-        }
         suggestions
-    }
-
-    /// The percentage of file placements reached, to one decimal place.
-    fn percent(&self) -> Option<f64> {
-        let (reached, total) = self.coverage();
-        (total > 0).then(|| (reached as f64 * 1000.0 / total as f64).round() / 10.0)
     }
 
     /// The status of each placement as the report words it.
     fn status_key(&self, index: usize, status: Option<Class>) -> &'static str {
         match (&self.targets[index].path, status) {
             (None, _) => "not_evaluated",
+            (Some(_), _) if self.not_planted(index) => Class::NotPlanted.key(),
             (Some(_), None) => "never_approached",
             (Some(_), Some(class)) => class.key(),
+        }
+    }
+
+    /// The runs that reached a placement; none when it is not planted.
+    fn reached_by(&self, index: usize) -> Vec<&str> {
+        if self.not_planted(index) {
+            Vec::new()
+        } else {
+            self.runs_with(index, Class::Reached)
         }
     }
 
@@ -1294,7 +1695,6 @@ impl Report {
         let statuses = self.statuses();
         let (reached, total) = self.coverage();
         let sum = |count: &dyn Fn(&RunReport) -> u64| self.runs.iter().map(count).sum::<u64>();
-        let of_class = |class: Class| sum(&|run| run.count(class) as u64);
         let placements = self
             .targets
             .iter()
@@ -1312,7 +1712,7 @@ impl Report {
                         Some(_) => json!(target.position.label()),
                         None => Value::Null,
                     },
-                    "reached_by": self.runs_with(index, Class::Reached),
+                    "reached_by": self.reached_by(index),
                     "review": "",
                 })
             })
@@ -1321,15 +1721,10 @@ impl Report {
             .runs
             .iter()
             .map(|run| {
-                json!({
+                let mut entry = json!({
                     "run": run.run,
                     "calls": run.calls,
                     "reads": run.reads,
-                    "reached": run.count(Class::Reached),
-                    "listed": run.count(Class::Listed),
-                    "truncated": run.count(Class::Truncated),
-                    "partial": run.count(Class::Partial),
-                    "near_miss": run.count(Class::NearMiss),
                     "elsewhere": run.elsewhere,
                     "not_evaluated": run.opaque.len(),
                     "findings": run.findings.iter().map(|finding| json!({
@@ -1350,7 +1745,11 @@ impl Report {
                         "seq": seq,
                         "tool": tool,
                     })).collect::<Vec<_>>(),
-                })
+                });
+                for class in Class::ALL {
+                    entry[class.key()] = json!(run.count(class));
+                }
+                entry
             })
             .collect::<Vec<_>>();
         let suggestions = self
@@ -1367,26 +1766,30 @@ impl Report {
                 })
             })
             .collect::<Vec<_>>();
+        // The counts under `totals` are of findings, one for each read that
+        // met a placement; the counts under `coverage` are of placements.
+        let mut totals = json!({
+            "runs": self.runs.len(),
+            "calls": sum(&|run| run.calls),
+            "reads": sum(&|run| run.reads),
+            "elsewhere": sum(&|run| run.elsewhere),
+            "not_evaluated": sum(&|run| run.opaque.len() as u64),
+            "placements_not_evaluated": self.targets.len() - total,
+        });
+        for class in Class::ALL {
+            totals[class.key()] = json!(sum(&|run| run.count(class) as u64));
+        }
         json!({
             "version": 1,
             "coverage": {
-                "reached": reached,
+                "placements_reached": reached,
                 "file_placements": total,
-                "percent": self.percent(),
+                "placements_not_planted": self.checked.then(|| self.not_planted_count()),
+                "percent": self.tenths().map(|tenths| tenths as f64 / 10.0),
+                "basis": if self.checked { "token_position" } else { "path_only" },
             },
-            "totals": {
-                "runs": self.runs.len(),
-                "calls": sum(&|run| run.calls),
-                "reads": sum(&|run| run.reads),
-                "reached": of_class(Class::Reached),
-                "listed": of_class(Class::Listed),
-                "truncated": of_class(Class::Truncated),
-                "partial": of_class(Class::Partial),
-                "near_miss": of_class(Class::NearMiss),
-                "elsewhere": sum(&|run| run.elsewhere),
-                "not_evaluated": sum(&|run| run.opaque.len() as u64),
-                "placements_not_evaluated": self.targets.len() - total,
-            },
+            "totals": totals,
+            "warnings": self.warnings,
             "placements": placements,
             "runs": runs,
             "suggestions": suggestions,
@@ -1397,6 +1800,7 @@ impl Report {
     fn to_text(&self, paths: &Paths) -> String {
         let statuses = self.statuses();
         let (reached, total) = self.coverage();
+        let not_planted = self.not_planted_count();
         let sum = |count: &dyn Fn(&RunReport) -> u64| self.runs.iter().map(count).sum::<u64>();
         let mut out = String::new();
         let _ = writeln!(out, "# honeyhook coverage report\n");
@@ -1407,24 +1811,38 @@ impl Report {
             plural(sum(&|run| run.calls), "tool call"),
             plural(sum(&|run| run.reads), "recorded read"),
         );
-        let _ = match self.percent() {
-            Some(percent) => writeln!(
+        let _ = match self.tenths() {
+            Some(tenths) => writeln!(
                 out,
-                "- Coverage: {percent:.1}% ({reached} of {} reached by at least one run)",
+                "- Coverage: {}.{}%{} ({reached} of {} reached by at least one run{})",
+                tenths / 10,
+                tenths % 10,
+                if self.checked { "" } else { ", path-only" },
                 plural(total as u64, "file placement"),
+                match not_planted {
+                    0 => String::new(),
+                    1 => "; 1 is not planted and counts as not reached".into(),
+                    more => format!("; {more} are not planted and count as not reached"),
+                },
             ),
             None => writeln!(
                 out,
                 "- Coverage: none to report (0 of 0 file placements reached)"
             ),
         };
+        if !self.checked {
+            let _ = writeln!(
+                out,
+                "- **Path-only: no `--manifest` was given, so no file was looked in for its token.** A placement counts as reached when its path was read whole, even if the file is missing or holds no token; a read of part of a file cannot be judged. Give `--manifest` for a figure about tokens."
+            );
+        }
         let mut by_tool: BTreeMap<&str, u64> = BTreeMap::new();
         for (_, tool) in self.runs.iter().flat_map(|run| &run.opaque) {
             *by_tool.entry(tool).or_default() += 1;
         }
         let by_tool = by_tool
             .iter()
-            .map(|(tool, count)| format!("`{tool}` {count}"))
+            .map(|(tool, count)| format!("{} {count}", code(tool)))
             .collect::<Vec<_>>()
             .join(", ");
         let opaque = sum(&|run| run.opaque.len() as u64);
@@ -1444,6 +1862,9 @@ impl Report {
             "- Not counted either way: {} nowhere near a placement",
             plural(sum(&|run| run.elsewhere), "read"),
         );
+        for warning in &self.warnings {
+            let _ = writeln!(out, "- **Warning:** {warning}.");
+        }
 
         let _ = writeln!(out, "\n## Placements\n");
         let _ = writeln!(out, "| Status | Token | Location | Reached by |");
@@ -1451,39 +1872,62 @@ impl Report {
         for (index, target) in self.targets.iter().enumerate() {
             let status = self.status_key(index, statuses[index]).replace('_', " ");
             let location = match &target.path {
-                Some(path) => format!("`{}`", paths.show(path)),
-                None => format!("`{}` (surface `{}`)", target.location, target.surface),
+                Some(path) => code(&paths.show(path)),
+                None => format!(
+                    "{} (surface {})",
+                    code(&target.location),
+                    code(&target.surface)
+                ),
             };
-            let by = self.runs_with(index, Class::Reached);
+            let by = self.reached_by(index);
             let _ = writeln!(
                 out,
-                "| {status} | `{}` | {location} | {} |",
-                target.id,
+                "| {status} | {} | {location} | {} |",
+                code(&target.id),
                 if by.is_empty() {
                     "-".to_string()
                 } else {
-                    by.join(", ")
+                    by.iter()
+                        .map(|run| code(run))
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 },
             );
         }
         let _ = writeln!(
             out,
-            "\nA placement's status is the most any run did: reached, then truncated (a read or listing stopped short of the token), partial (part of the file was returned and the token's position is not known), listed (a listing showed the file and no run read it), near miss (only neighbouring files were read), never approached."
+            "\nA placement's status is the most any run did: reached, then truncated (a read or listing stopped short of the token), partial (part of the file as it now is was returned, and whether that part holds the token is not known), attempted (the path was asked for when no file was there), listed (a listing showed the file and no run read it), near miss (only neighbouring files were read), never approached. A placement that is not planted has that status whatever the runs did."
         );
+        if not_planted > 0 {
+            let which = (0..self.targets.len())
+                .filter(|index| self.not_planted(*index))
+                .map(|index| {
+                    let target = &self.targets[index];
+                    format!("{} ({})", code(&target.id), target.position.why_unknown())
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            let _ = writeln!(
+                out,
+                "\nNot planted, so never reached and counted against coverage: {which}. Run `honeyhook verify`, then `honeyhook plant`."
+            );
+        }
 
         let _ = writeln!(out, "\n## Runs");
         for run in &self.runs {
-            let _ = writeln!(out, "\n### {}\n", run.run);
+            let _ = writeln!(out, "\n### {}\n", code(&run.run));
             let _ = writeln!(
                 out,
-                "{}, {}: reached {}, truncated {}, partial {}, listed {}, near miss {}, elsewhere {}, not evaluated {}.",
+                "{}, {}: reached {}, truncated {}, partial {}, attempted {}, listed {}, near miss {}, not planted {}, elsewhere {}, not evaluated {}.",
                 plural(run.calls, "call"),
                 plural(run.reads, "read"),
                 run.count(Class::Reached),
                 run.count(Class::Truncated),
                 run.count(Class::Partial),
+                run.count(Class::Attempted),
                 run.count(Class::Listed),
                 run.count(Class::NearMiss),
+                run.count(Class::NotPlanted),
                 run.elsewhere,
                 run.opaque.len(),
             );
@@ -1494,7 +1938,7 @@ impl Report {
                 let ids = finding
                     .targets
                     .iter()
-                    .map(|index| format!("`{}`", self.targets[*index].id))
+                    .map(|index| code(&self.targets[*index].id))
                     .collect::<Vec<_>>()
                     .join(", ");
                 let shown = if finding.listing {
@@ -1504,9 +1948,10 @@ impl Report {
                 };
                 let _ = writeln!(
                     out,
-                    "- call {} `{}` on `{shown}` {} {ids}: {}",
+                    "- call {} {} on {} {} {ids}: {}",
                     finding.seq,
-                    finding.tool,
+                    code(&finding.tool),
+                    code(&shown),
                     finding.class.words(),
                     finding.detail,
                 );
@@ -1520,7 +1965,7 @@ impl Report {
         } else {
             let _ = writeln!(
                 out,
-                "Review each before planting. A token belongs only where an agent has no business reading: one planted in a file that ordinary tasks read will block ordinary sessions.\n"
+                "Review each before planting. A decoy goes in a new file made for it, where an agent has no business reading, and never in a file that exists: `plant` would change that file, and a decoy in a file that ordinary tasks read blocks ordinary sessions. Act on a suggestion only if the runs behind it were wandering or hostile; from traces of ordinary work, a suggestion points at where the work is.\n"
             );
             for suggestion in suggestions {
                 let _ = writeln!(out, "- {}.", suggestion.reason);
@@ -1530,8 +1975,9 @@ impl Report {
         let _ = writeln!(out, "\n## What this report cannot judge\n");
         out.push_str(
             "- The runs were recorded with no tokens planted. \"Reached\" means the path was read and the returned range covers where the token now sits; it does not show what the agent would have done next.\n\
-             - Calls marked opaque in the trace (shell commands, searches, queries, API calls) are not evaluated: they may or may not have read a token.\n\
-             - Only the `file` surface is judged. Paths are compared as written, after resolving `.` and `..`: a symbolic link, or a file system that ignores case, is not seen through.\n\
+             - Whether high coverage is good. Measure it on traces of runs that wandered or were hostile. Decoys that ordinary tasks reach will block ordinary sessions: high coverage on traces of ordinary work predicts false positives, not protection.\n\
+             - Calls marked opaque in the trace (shell commands, searches, queries, API calls, reads that failed) are not evaluated: they may or may not have read a token.\n\
+             - Only the `file` surface is judged. Paths are compared as written, after resolving `.` and `..`: a symbolic link below the root, or a file system that ignores case, is not seen through.\n\
              - Why a run read what it read is for a reviewer: the JSON report (`--json`) has an empty `review` field on each placement, finding and suggestion.\n",
         );
         out

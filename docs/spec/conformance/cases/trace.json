@@ -25,8 +25,8 @@
           },
           "expect": {
             "result": "accepted",
-            "calls": 4,
-            "reads": 3,
+            "calls": 5,
+            "reads": 4,
             "opaque": 0
           }
         },
@@ -42,8 +42,8 @@
           },
           "expect": {
             "result": "accepted",
-            "calls": 3,
-            "reads": 3,
+            "calls": 4,
+            "reads": 4,
             "opaque": 0
           }
         },
@@ -372,6 +372,74 @@
             "reads": 0,
             "opaque": 0
           }
+        },
+        {
+          "name": "missing-read",
+          "about": "missing: the call asked for the path and no file was there.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \".env.local\", \"kind\": \"file\", \"missing\": true}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "missing-false",
+          "about": "missing may be written as false, and then the read may have a range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"src/cart.py\", \"kind\": \"file\", \"missing\": false, \"lines\": [1, 4]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 1,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "byte-order-mark",
+          "about": "A byte order mark at the start of the file is ignored.",
+          "request": {
+            "traces": [
+              {
+                "text": "\ufeff{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 0,
+            "opaque": 0
+          }
+        },
+        {
+          "name": "same-field-in-two-objects",
+          "about": "A member name may be used again in another object: two reads each have a path, and args may have a run.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": {\"run\": \"x\", \"list\": [{\"k\": 1}, {\"k\": 2}], \"text\": \"{\\\"k\\\": 1, \\\"k\\\": 2}\"}, \"reads\": [{\"path\": \"a\", \"kind\": \"file\"}, {\"path\": \"b\", \"kind\": \"file\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "accepted",
+            "calls": 1,
+            "reads": 2,
+            "opaque": 0
+          }
         }
       ]
     },
@@ -413,6 +481,36 @@
           "expect": {
             "result": "refused",
             "line": 1
+          }
+        },
+        {
+          "name": "spec-vector-missing-with-range",
+          "about": "invalid-missing-with-range.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-missing-with-range.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "spec-vector-repeated-field",
+          "about": "invalid-repeated-field.jsonl of docs/spec/vectors.",
+          "request": {
+            "traces": [
+              {
+                "file": "../../vectors/traces/invalid-repeated-field.jsonl"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
           }
         },
         {
@@ -1261,6 +1359,186 @@
           "secrets": [
             "a-made-up-value-that-must-not-be-echoed-0001"
           ]
+        },
+        {
+          "name": "missing-with-lines",
+          "about": "A missing read returned nothing, so it has no range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"lines\": [1, 2]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-bytes",
+          "about": "A missing read returned nothing, so it has no range.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"bytes\": [0, 0]}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-size",
+          "about": "No file was there, so it has no size.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"size\": 0}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-with-total-lines",
+          "about": "No file was there, so it has no line count.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": true, \"total_lines\": 0}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-as-text",
+          "about": "missing is true or false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"missing\": \"true\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "missing-on-a-directory",
+          "about": "missing belongs to a file read.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"/home/dev\", \"kind\": \"dir\", \"missing\": true}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-record-field",
+          "about": "The same member twice in a record: here opaque, true and then false.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Bash\", \"opaque\": true, \"opaque\": false}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
+        },
+        {
+          "name": "repeated-field-same-value",
+          "about": "Twice with the same value is still twice.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-read-field",
+          "about": "The same member twice in a read.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"reads\": [{\"path\": \"a\", \"kind\": \"file\", \"path\": \"b\"}]}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-field-in-args",
+          "about": "The same member twice in an object inside args.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\", \"args\": {\"a\": {\"b\": 1, \"b\": 2}}}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "repeated-field-spelt-with-an-escape",
+          "about": "Two spellings of one member name are one name.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Bash\", \"opaque\": true, \"\\u006fpaque\": false}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 1
+          }
+        },
+        {
+          "name": "byte-order-mark-on-a-later-line",
+          "about": "A byte order mark is ignored only at the start of the file.",
+          "request": {
+            "traces": [
+              {
+                "text": "{\"version\": 1, \"run\": \"r1\", \"seq\": 1, \"tool\": \"Read\"}\n\ufeff{\"version\": 1, \"run\": \"r1\", \"seq\": 2, \"tool\": \"Read\"}\n"
+              }
+            ]
+          },
+          "expect": {
+            "result": "refused",
+            "line": 2
+          }
         }
       ]
     }
