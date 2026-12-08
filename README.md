@@ -22,12 +22,16 @@ In the box: a Rust core library, a command-line tool, a hook server, a gateway m
 ## Install
 
 ```sh
-cargo install honeyhook-cli       # the `honeyhook` command: generate, plant, verify, rotate
-cargo install honeyhook-server    # the hook server for Claude Enterprise
-pip install honeyhook             # the same matcher for Python
+cargo install honeyhook-cli           # the `honeyhook` command: generate, plant, verify, rotate
+cargo install honeyhook-server        # the hook server for Claude Enterprise
+cargo install honeyhook-mcp-proxy     # screens what MCP tools return
+cargo install honeyhook-envoy-filter  # for model traffic that goes through Envoy
+pip install honeyhook                 # the same matcher for Python
 ```
 
-Cargo needs Rust 1.85 or later; the Python package needs CPython 3.11 or later. Prebuilt binaries, the MCP proxy and the Envoy filter are covered in the [install guide](docs/INSTALL.md). In a Rust gateway, add the middleware with `cargo add honeyhook-gateway`.
+Cargo needs Rust 1.85 or later; the Python package needs CPython 3.11 or later. In a Rust gateway, add the middleware with `cargo add honeyhook-gateway`. Prebuilt binaries are in the [install guide](docs/INSTALL.md).
+
+To use the MCP proxy, start it in place of the MCP server in your client's configuration, with the real server's command after `--`: `honeyhook-mcp-proxy tokens.txt -- <server command>`. See the [MCP proxy guide](crates/mcp-proxy/README.md).
 
 ## Quickstart
 
