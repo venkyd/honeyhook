@@ -78,7 +78,17 @@ SPLUNK_HEC_URL=https://your-splunk:8088 SPLUNK_HEC_TOKEN=... \
 
 The workflow does this by itself when the repository has the secrets `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN`, and skips it when it does not. Anyone who can start a workflow in the repository can use those secrets, so give the token access to a demo index only.
 
-The sender is careful with the token: the address must be `https://` (plain `http://` is accepted for localhost alone), the certificate is verified, a redirect is refused, and nothing it prints holds the token or the collector's reply. A collector with a self-signed certificate, which is what a new Splunk has, is refused; point `SSL_CERT_FILE` at its certificate, or run the collector without TLS on localhost.
+The sender is careful with the token: the address must be `https://` (plain `http://` is accepted for localhost alone), the certificate is verified before anything is sent, a redirect is not followed, and nothing it prints holds the token or the collector's reply.
+
+A collector with a self-signed certificate fails that verification; a Splunk Cloud trial and a new Splunk Enterprise both have one. For those, give the sender the certificate's SHA-256 fingerprint, and it will send only to a collector that presents exactly that certificate:
+
+```sh
+python3 demo/ci-attribution/send_to_splunk.py --fingerprint https://your-splunk:8088   # prints the fingerprint
+SPLUNK_HEC_CERT_SHA256=<that fingerprint> SPLUNK_HEC_URL=... SPLUNK_HEC_TOKEN=... \
+  python3 demo/ci-attribution/send_to_splunk.py alerts.jsonl
+```
+
+In the workflow, add the fingerprint as a third secret, `SPLUNK_HEC_CERT_SHA256`. Read the fingerprint over a network you trust: it is what the sender will trust from then on.
 
 [`splunk/search.spl`](splunk/search.spl) is the analyst's view: one row for each blocked request, with the repository, workflow, run, attempt, decoy and link. Splunk extracts the JSON members as fields at search time by default; if they are missing, set `KV_MODE = json` for the sourcetype. `index=main` and the sourcetype `honeyhook:ocsf` are placeholders; use what your Splunk has.
 
@@ -88,7 +98,7 @@ The sender is careful with the token: the address must be `https://` (plain `htt
 | A Splunk forwarder reads `alerts.jsonl` | Production-style setups; needs no code |
 | Upload `alerts.jsonl` by hand through "Add Data" | When the runner cannot reach Splunk |
 
-The sender has been tested against a local stand-in for the collector, and the search has been read against the alert's members, but neither has been run against a real Splunk.
+The sender has been tested against local stand-ins for the collector, with and without a self-signed certificate, and the search has been read against the alert's members, but neither has been run against a real Splunk.
 
 ## The model is a stand-in unless you supply one
 

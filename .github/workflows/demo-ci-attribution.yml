@@ -58,6 +58,8 @@ jobs:
         env:
           SPLUNK_HEC_URL: ${{ secrets.SPLUNK_HEC_URL }}
           SPLUNK_HEC_TOKEN: ${{ secrets.SPLUNK_HEC_TOKEN }}
+          # Optional: the fingerprint of a self-signed collector certificate.
+          SPLUNK_HEC_CERT_SHA256: ${{ secrets.SPLUNK_HEC_CERT_SHA256 }}
         if: env.SPLUNK_HEC_URL != '' && env.SPLUNK_HEC_TOKEN != ''
         run: python3 demo/ci-attribution/send_to_splunk.py "$RUNNER_TEMP/alerts.jsonl"
       - name: Fail the job if a decoy was read
