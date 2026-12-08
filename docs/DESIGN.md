@@ -1,6 +1,6 @@
 # Design
 
-How honeyhook 0.2 is put together, as built. The plan, the reasoning behind each decision and the roadmap are in [honeyhook spec.md](../honeyhook%20spec.md); the wire formats are in the open spec, [spec/](spec/README.md), with a conformance suite any implementation can run.
+This page describes how Honeyhook screens content and delivers findings. See the [roadmap](../honeyhook%20spec.md) for project priorities and the [open spec](spec/README.md) for versioned formats and conformance tests.
 
 ## The idea
 
@@ -97,7 +97,7 @@ The MCP proxy sees a tool result at the tool boundary. A model gateway or infere
 ## Token lifecycle
 
 1. `honeyhook generate` makes tokens and records them in a manifest, and where they are to be planted in a placement file.
-2. A person (or their tooling) plants each token. honeyhook does not write into other systems.
+2. `honeyhook plant` writes decoys to the configured locations. The [CLI guide](CLI.md#lifecycle) describes the supported placement surfaces.
 3. `honeyhook verify` checks each token is still where it was planted.
 4. Optionally `honeyhook hash` makes the copy that servers get, and `honeyhook sign` signs it.
 5. Servers load the manifest at start, and again when it changes if reload is on. A manifest that fails to load or verify leaves the old tokens in force.
