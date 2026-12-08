@@ -28,7 +28,9 @@ use std::task::{Context, Poll, Waker};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
-use honeyhook_core::alert::{Alert, Finding, Outcome};
+use honeyhook_core::alert::{
+    Alert, AlertContext, AlertLabels, Finding, Outcome, screen_context_value,
+};
 use honeyhook_core::signature::PublicKey;
 use honeyhook_core::{Limits, Passes, Registry, State, Verdict};
 use honeyhook_enforce::{DENY_UNSCREENED, deny_reply, parse_passes};
@@ -40,7 +42,7 @@ use serde_json::{Value, json};
 use tower::{Layer, Service};
 
 /// What this adapter implements, in the suite's words.
-const CLAIMS: [&str; 15] = [
+const CLAIMS: [&str; 16] = [
     "manifest",
     "manifest-hashed",
     "signature",
@@ -54,6 +56,7 @@ const CLAIMS: [&str; 15] = [
     "deny-reply-hook",
     "deny-reply-http",
     "alert",
+    "alert-context",
     "trace",
     "placement",
 ];
@@ -93,7 +96,7 @@ fn handle(request: &Value) -> Result<Value, String> {
             "result": "ok",
             "name": "honeyhook",
             "version": env!("CARGO_PKG_VERSION"),
-            "spec": "1.0",
+            "spec": "1.1",
             "claims": CLAIMS,
         })),
         Some("load-manifest") => Ok(load_manifest(&bytes(request, "manifest")?)),
@@ -414,13 +417,36 @@ fn http_reply(request: &Value) -> Result<Value, String> {
 fn alert(request: &Value) -> Result<Value, String> {
     let screening = Screening::of(request)?;
     let matchers = screening.matchers()?;
-    let verdict = matchers
-        .matcher_for(screening.tenant.as_deref())
-        .scan(&screening.body);
+    let matcher = matchers.matcher_for(screening.tenant.as_deref());
+    let verdict = matcher.scan(&screening.body);
     screening.check(&verdict)?;
     let Some(finding) = Finding::from_verdict(&verdict) else {
         return Ok(json!({"result": "none"}));
     };
+    // Everything in `context` counts as taken from the request, so each
+    // value goes through the check an enforcement point uses, with the
+    // matcher that screened the body.
+    let given = request.get("context");
+    let member = |name: &str| {
+        let value = given?.get(name)?.as_str()?;
+        screen_context_value(matcher, value)
+    };
+    let mut labels = AlertLabels::new();
+    let offered = given.and_then(|context| context.get("labels")?.as_object());
+    for (key, value) in offered.into_iter().flatten() {
+        if let Some(value) = value.as_str() {
+            labels.offer(matcher, key, value);
+        }
+    }
+    let context = AlertContext::new()
+        .actor_id(member("actor_id"))
+        .source_application(member("source_application"))
+        .session_id(member("session_id"))
+        .model(member("model"))
+        .agent_id(member("agent_id"))
+        .run_id(member("run_id"))
+        .task_id(member("task_id"))
+        .labels(&labels);
     let outcome = match text(request, "outcome")? {
         "denied" => Outcome::Denied,
         "allowed" => Outcome::Allowed,
@@ -438,7 +464,7 @@ fn alert(request: &Value) -> Result<Value, String> {
         finding,
         outcome,
     }
-    .to_ocsf();
+    .to_ocsf_with_context(None, &context);
     Ok(json!({"result": "alert", "event": event}))
 }
 
@@ -514,7 +540,7 @@ mod tests {
             .collect();
         assert_eq!(replies.len(), 3);
         assert_eq!(replies[0]["id"], 1);
-        assert_eq!(replies[0]["spec"], "1.0");
+        assert_eq!(replies[0]["spec"], "1.1");
         assert_eq!(replies[1]["result"], "error");
         assert_eq!(replies[2], json!({"id": 2, "result": "unsupported"}));
     }

@@ -1,6 +1,6 @@
 # Conformance suite
 
-The suite for the [honeyhook open spec](../README.md), version 1.0. It is a set of case files, a contract for a small program you write (an **adapter**), and a runner that puts every case to your adapter and reports what passed.
+The suite for the [honeyhook open spec](../README.md), version 1.1. It is a set of case files, a contract for a small program you write (an **adapter**), and a runner that puts every case to your adapter and reports what passed.
 
 It is meant to be run by any implementation, in any language. Nothing in it needs honeyhook, Rust, or anything beyond Python's standard library for the runner.
 
@@ -52,6 +52,7 @@ A case is **passed**, **failed** or **unsupported**. A failure is any of: a repl
 | verdict | combined | decoding | `scan` and all four | One encoding inside another |
 | deny-reply | hook, http | | `deny-reply-hook`, `deny-reply-http` | The reply body, with and without echoing, and for HTTP the status |
 | alert | event, event-decoding | | `alert` (and `pass-base64`) | The event for each finding and outcome; no token text |
+| alert | context, context-decoding | | `alert` and `alert-context` (and `pass-base64`) | New in 1.1. The caller context and labels: written when given; left out when a value holds a token, is too long, empty or has a control character; at most 16 labels, by order of key |
 | trace | valid, refused | | `trace` | Traces to accept, with their counts, and traces to refuse, with the line |
 | placement | valid, refused | | `placement` | Placement files to load and to refuse |
 
@@ -90,7 +91,7 @@ Sent first. Says who the adapter is and what it claims.
 {"id":1,"result":"ok","name":"my-gateway","version":"2.1","spec":"1.0","claims":["manifest","scan"]}
 ```
 
-`claims` lists what the adapter implements, from: `manifest`, `manifest-hashed`, `signature`, `scan`, `scan-hashed`, `scan-stream`, `pass-json`, `pass-percent`, `pass-base64`, `pass-hex`, `deny-reply-hook`, `deny-reply-http`, `alert`, `trace`, `placement`. Each group of cases says which claims it needs. An adapter that makes every claim a group needs must not answer `unsupported` to a case in it.
+`claims` lists what the adapter implements, from: `manifest`, `manifest-hashed`, `signature`, `scan`, `scan-hashed`, `scan-stream`, `pass-json`, `pass-percent`, `pass-base64`, `pass-hex`, `deny-reply-hook`, `deny-reply-http`, `alert`, `alert-context`, `trace`, `placement`. Each group of cases says which claims it needs. An adapter that makes every claim a group needs must not answer `unsupported` to a case in it.
 
 ### `load-manifest`
 
@@ -157,6 +158,11 @@ The adapter screens the body and returns the alert for the verdict, or `none` wh
 - `time_ms`, `uid`, `enforcement_point` and `request_reference` (optional) are what the event must carry.
 - `condition` is as in `deny-reply`; only `budget-exceeded` is used.
 - `event` is the event as a string, exactly as it would be written: one line.
+- `context`, when present, is what the request said about its caller (new in 1.1; only sent to an adapter that claims `alert-context`). It is an object with any of `actor_id`, `source_application`, `session_id`, `model`, `agent_id`, `run_id` and `task_id`, and `labels`, an object. The adapter treats every value in it as taken from the request: it screens each with the manifest and passes of this request, and writes the alert's caller context and labels as [alert-format.md](../alert-format.md#caller-context) says. A value that is not a string is left out.
+
+```json
+{"id":6,"op":"alert","manifest":"<base64>","body":"<base64>","passes":[],"outcome":"denied","time_ms":1796000000000,"uid":"gateway-1796000000000-1","enforcement_point":"gateway","context":{"actor_id":"user_made_up_0001","session_id":"session-made-up-41","labels":{"env":"prod"}}}
+```
 
 ### `parse-trace`
 
@@ -204,7 +210,7 @@ Each file is one area:
 - A case's request is the group's `request` with the case's own laid over it.
 - `level` is `exact` or `decoding`, or absent for areas that have no levels. `optional` marks a group that `--require` does not demand.
 - In a case file, bytes are written as a **source**, an object with one member: `text` (the bytes of the string in UTF-8), `base64`, `json` (the value, serialised by the runner), or `file` (a path, from the case file's directory). `manifest` may also be the name of an entry in the file's `manifests`. The runner turns every source into base64 before the adapter sees it, so an adapter never opens a file.
-- `expect` is compared with the reply as each operation above says. For an `alert`, `contains` is a tree of members the event must have with those values, `present` lists members that must be there, and `absent` members that must not.
+- `expect` is compared with the reply as each operation above says. For an `alert`, `contains` is a tree of members the event must have with those values, `present` lists members that must be there, `absent` members that must not, and `equal` maps a member to the value it must be exactly (an object must then have those members and no others).
 - `secrets` lists further strings the reply must not hold.
 
 The signed vectors are not copied into the cases. Cases that need signed bytes refer to the files in [../vectors/](../vectors/), which Git is told not to convert (`.gitattributes`), or give the bytes in base64.
@@ -226,8 +232,8 @@ The second line writes `RESULTS.md` again.
 
 ## The reference adapter
 
-[reference_adapter.py](reference_adapter.py) is under 200 lines of Python, written from the spec's text. It loads plaintext manifests and gives the verdict at level exact, with tenants, and answers `unsupported` to everything else. It passes every case it claims. It is not a conforming enforcement point, since level exact also requires hashed manifests; it is here to show that the cases can be passed without honeyhook's code, and it is the place to start reading if you are writing an adapter.
+[reference_adapter.py](reference_adapter.py) is under 200 lines of Python, written from the spec's text. It loads plaintext manifests and gives the verdict at level exact, with tenants, and answers `unsupported` to everything else. It passes every case it claims. It describes itself as an adapter for spec 1.0 and was not changed for 1.1: it shows that an adapter which knows nothing of a later revision keeps passing. It is not a conforming enforcement point, since level exact also requires hashed manifests; it is here to show that the cases can be passed without honeyhook's code, and it is the place to start reading if you are writing an adapter.
 
 ## Adding a case
 
-Add it to the group it belongs to, run both adapters, and write `RESULTS.md` again. A case must follow from the text of the spec; if honeyhook passes it and the text does not say why, fix the text first. Under the versioning policy, a case may be added in 1.x only for behaviour a 1.0 implementation already had to have, and a case is never reversed.
+Add it to the group it belongs to, run both adapters, and write `RESULTS.md` again. A case must follow from the text of the spec; if honeyhook passes it and the text does not say why, fix the text first. Under the versioning policy, a case may be added in 1.x only for behaviour a 1.0 implementation already had to have, and a case is never reversed. Cases for something a 1.x revision adds go in a group of their own that needs a new claim, as the `context` groups need `alert-context`, so that an adapter written before it is not held to them.

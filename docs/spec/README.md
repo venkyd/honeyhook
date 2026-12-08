@@ -1,6 +1,6 @@
-# honeyhook open spec 1.0
+# honeyhook open spec 1.1
 
-Status: **1.0.** These documents describe what honeyhook 0.3 reads and writes, so that another tool can produce a manifest honeyhook will load, answer a request the way honeyhook does, or consume its alerts. The formats are stable under the policy below.
+Status: **1.1.** Spec 1.0 shipped with honeyhook 0.3. Spec 1.1 adds optional members to the alert and changes nothing else; it is what the code in this repository does, and is not in a release yet. Only [alert-format.md](alert-format.md) and the conformance suite changed, so the other documents still say 1.0. These documents describe what honeyhook reads and writes, so that another tool can produce a manifest honeyhook will load, answer a request the way honeyhook does, or consume its alerts. The formats are stable under the policy below.
 
 **Nobody outside this project has implemented the spec yet.** The only implementations are honeyhook itself and a small reference adapter in this repository, written from these documents to check that the conformance suite can be passed by something else. If you implement any part of it, please open an issue with what was unclear: that is how a 1.1 will be written.
 
@@ -82,6 +82,15 @@ A 2.0 would say how readers of both versions live side by side. Nothing in 1.0 p
 - Expiry warnings. honeyhook's enforcement points write a log line for a token near or past its `expires` date. The line is not an alert, and its form is not fixed here.
 
 ## Change log
+
+### 1.1 (not yet in a release of honeyhook)
+
+An addition to the alert, under the rule that a 1.x revision may "add members to the alert". No file format changed, and every `version` is still `1`.
+
+- Alert: new optional members under `unmapped` that say who and what made the request: `actor_id`, `source_application`, `session_id`, `model`, `agent_id`, `run_id` and `task_id`; and `labels`, an object of at most 16 string values. See [alert-format.md](alert-format.md#caller-context). An event without them is a 1.0 event. A reader of 1.0 accepts a 1.1 event, since it ignores members it does not know.
+- Alert: `unmapped.session`, the MCP proxy's session name, is unchanged, and is not the new `unmapped.session_id`.
+- Alert: the document now groups the members by what they are for, and has an example with every optional member.
+- Conformance suite: a new claim, `alert-context`, and two groups of cases that need it, `context` and `context-decoding`. The `alert` operation's request may carry `context`. An adapter written for 1.0 does not make the claim, is not held to those cases, and passes as before: the reference adapter is such an adapter and is unchanged. No existing case changed. The runner understands `equal` in an alert case's `expect`.
 
 ### 1.0 (honeyhook 0.3)
 

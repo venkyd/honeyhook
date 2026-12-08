@@ -21,7 +21,7 @@ import subprocess
 import sys
 import threading
 
-SPEC = "1.0"
+SPEC = "1.1"
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 # The members of a request that hold bytes. A case file writes each as a
@@ -225,6 +225,9 @@ def check(op, expected, reply):
             expect(lookup(event, path) is not None, "event.%s is missing" % path)
         for path in expected.get("absent", []):
             expect(lookup(event, path) is None, "event.%s should not be there" % path)
+        for path, value in expected.get("equal", {}).items():
+            # Never the value found: it may be what should have been left out.
+            expect(lookup(event, path) == value, "event.%s is not exactly what it should be" % path)
     elif op == "parse-trace" and result == "accepted":
         for member in ("calls", "reads", "opaque"):
             if member in expected:

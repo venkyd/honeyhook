@@ -1,8 +1,8 @@
 # Conformance results: honeyhook
 
-Written by `run.py --results`; do not edit. Spec 1.0.
+Written by `run.py --results`; do not edit. Spec 1.1.
 
-Claims: `manifest`, `manifest-hashed`, `signature`, `scan`, `scan-hashed`, `scan-stream`, `pass-json`, `pass-percent`, `pass-base64`, `pass-hex`, `deny-reply-hook`, `deny-reply-http`, `alert`, `trace`, `placement`.
+Claims: `manifest`, `manifest-hashed`, `signature`, `scan`, `scan-hashed`, `scan-stream`, `pass-json`, `pass-percent`, `pass-base64`, `pass-hex`, `deny-reply-hook`, `deny-reply-http`, `alert`, `alert-context`, `trace`, `placement`.
 
 Levels required of it: exact, decoding.
 
@@ -10,6 +10,8 @@ Levels required of it: exact, decoding.
 |---|---|---|---:|---:|---:|---:|
 | alert | event | - | 11 | 11 | 0 | 0 |
 | alert | event-decoding | - | 1 | 1 | 0 | 0 |
+| alert | context | - | 26 | 26 | 0 | 0 |
+| alert | context-decoding | - | 2 | 2 | 0 | 0 |
 | deny-reply | hook | - | 9 | 9 | 0 | 0 |
 | deny-reply | http | - | 13 | 13 | 0 | 0 |
 | manifest | plaintext-valid | exact | 13 | 13 | 0 | 0 |
@@ -31,6 +33,6 @@ Levels required of it: exact, decoding.
 | verdict | tenant | exact | 8 | 8 | 0 | 0 |
 | verdict | hashed | exact | 20 | 20 | 0 | 0 |
 | verdict | stream | exact | 11 | 11 | 0 | 0 |
-| total |  |  | 436 | 436 | 0 | 0 |
+| total |  |  | 464 | 464 | 0 | 0 |
 
 No case failed.
