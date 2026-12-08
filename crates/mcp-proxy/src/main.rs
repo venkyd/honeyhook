@@ -235,9 +235,9 @@ impl Config {
                 "--reload-secs" => return Err(USAGE.into()),
                 "--state-dir" => config.state_dir = Some(PathBuf::from(flag.value()?)),
                 "--session" => config.session = Some(session_name(flag.value()?)?),
-                "--agent" => config.agent = Some(context_value("--agent", flag.value()?)?),
-                "--run" => config.run = Some(context_value("--run", flag.value()?)?),
-                "--task" => config.task = Some(context_value("--task", flag.value()?)?),
+                "--agent" => config.agent = Some(context_option("--agent", flag.value()?)?),
+                "--run" => config.run = Some(context_option("--run", flag.value()?)?),
+                "--task" => config.task = Some(context_option("--task", flag.value()?)?),
                 "--alert-label" => add_alert_label(&mut config.labels, &flag.value()?)?,
                 _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
@@ -262,6 +262,20 @@ fn session_name(name: String) -> Result<String, String> {
     Ok(name)
 }
 
+/// The value of `--agent`, `--run` or `--task`. One that starts with `--` is
+/// refused: it is the next option, after a value that was forgotten, and
+/// taking it would also leave that option unset (`--agent --dry-run` would
+/// run with enforcement on). An id that does start that way can be given in
+/// the environment variable.
+fn context_option(option: &str, value: String) -> Result<String, String> {
+    if value.starts_with("--") {
+        return Err(format!(
+            "{option} needs a value, and was given what looks like another option\n{USAGE}"
+        ));
+    }
+    context_value(option, value)
+}
+
 /// A value for an alert's caller context, from the command line or the
 /// environment. `source` is the option or variable it came from. The value
 /// is the operator's own, so it is checked once, here, and not screened for
@@ -271,7 +285,8 @@ fn context_value(source: &str, value: String) -> Result<String, String> {
         Ok(value)
     } else {
         Err(format!(
-            "{source} must be 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and hold no control character"
+            "{source} must be 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and hold no control, \
+             line-separator or invisible format character"
         ))
     }
 }

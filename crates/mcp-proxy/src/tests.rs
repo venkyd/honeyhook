@@ -1145,9 +1145,8 @@ fn the_expiry_warning_option_parses() {
 
 // What alerts say about who the proxy serves.
 
-#[test]
-fn the_agent_the_task_and_labels_go_into_every_alert() {
-    let mut bench = Bench::new();
+/// `bench` with an agent, a run, a task and a label configured.
+fn with_caller(mut bench: Bench) -> Bench {
     let mut labels = AlertLabels::new();
     labels.set("env", "prod").unwrap();
     bench.relay = bench.relay.caller(
@@ -1156,6 +1155,12 @@ fn the_agent_the_task_and_labels_go_into_every_alert() {
         Some("nightly-triage".to_string()),
         labels,
     );
+    bench
+}
+
+#[test]
+fn an_alert_for_a_response_says_which_agent_run_and_task() {
+    let bench = with_caller(Bench::new());
     bench.call(1, "read_file");
     bench.server(text_result(json!(1), TOKEN));
     let alerts = bench.alerts();
@@ -1181,6 +1186,83 @@ fn the_agent_the_task_and_labels_go_into_every_alert() {
     );
     assert!(alerts[0]["unmapped"].get("session_id").is_none());
     assert!(!bench.shown().contains(TOKEN));
+}
+
+#[test]
+fn every_kind_of_alert_says_which_agent_run_and_task() {
+    let exact = || with_caller(Bench::new());
+    let unscreened = "QUJD".repeat(40);
+    // What the server sends, the alert it raises (`mcp_message`), and the
+    // bench it is sent to.
+    let response = text_result(json!(1), TOKEN).to_string();
+    let request = json!({"jsonrpc": "2.0", "id": "s1", "method": "sampling/createMessage", "params": {"messages": [{"content": {"text": TOKEN}}]}}).to_string();
+    let notification = json!({"jsonrpc": "2.0", "method": "notifications/message", "params": {"level": "info", "data": TOKEN}}).to_string();
+    let batch = json!([
+        {"jsonrpc": "2.0", "id": 1, "result": {"content": [{"type": "text", "text": TOKEN}]}},
+        {"jsonrpc": "2.0", "id": 2, "result": {"tools": []}},
+    ])
+    .to_string();
+    let not_json_rpc = format!("log: read {TOKEN}");
+    let over_budget = text_result(json!(1), &unscreened).to_string();
+    let tight = |policy, dry_run| with_caller(Bench::with(Passes::ALL, tight(), policy, dry_run));
+    let dry = || {
+        with_caller(Bench::with(
+            Passes::EXACT,
+            Limits::default(),
+            BudgetPolicy::Deny,
+            true,
+        ))
+    };
+    let cases = [
+        ("a response", exact(), &response, Some("response")),
+        ("a request", exact(), &request, Some("request")),
+        (
+            "a notification",
+            exact(),
+            &notification,
+            Some("notification"),
+        ),
+        ("a batch", exact(), &batch, None),
+        ("not JSON-RPC", exact(), &not_json_rpc, Some("not-json-rpc")),
+        (
+            "budget, denied",
+            tight(BudgetPolicy::Deny, false),
+            &over_budget,
+            None,
+        ),
+        (
+            "budget, allowed",
+            tight(BudgetPolicy::Allow, false),
+            &over_budget,
+            None,
+        ),
+        ("dry run", dry(), &response, Some("response")),
+        (
+            "dry run, budget",
+            tight(BudgetPolicy::Deny, true),
+            &over_budget,
+            None,
+        ),
+    ];
+    for (case, bench, line, message) in cases {
+        bench.call(1, "read_file");
+        bench.relay.on_server_line(format!("{line}\n").as_bytes());
+        let alerts = bench.alerts();
+        assert!(!alerts.is_empty(), "{case}: no alert");
+        assert!(!bench.shown().contains(TOKEN), "{case}: token text shown");
+        for alert in &alerts {
+            let unmapped = &alert["unmapped"];
+            if let Some(message) = message {
+                assert_eq!(unmapped["mcp_message"], message, "{case}");
+            }
+            assert_eq!(unmapped["agent_id"], "build-fixer", "{case}");
+            assert_eq!(unmapped["run_id"], "run-0007", "{case}");
+            assert_eq!(unmapped["task_id"], "nightly-triage", "{case}");
+            assert_eq!(unmapped["labels"], json!({"env": "prod"}), "{case}");
+            assert_eq!(unmapped["dry_run"], case.starts_with("dry run"), "{case}");
+            assert!(unmapped.get("session_id").is_none(), "{case}");
+        }
+    }
 }
 
 #[test]
@@ -1222,6 +1304,25 @@ fn the_caller_options_parse_and_are_checked_at_start() {
         ),
         (
             "--alert-label env tokens.txt -- server".to_string(),
+            "--alert-label needs key=value",
+        ),
+        // A forgotten value does not take the next option for one: that
+        // would start with enforcement on and an agent called `--dry-run`.
+        (
+            "--agent --dry-run tokens.txt -- server".to_string(),
+            "--agent needs a value",
+        ),
+        (
+            "--run --task nightly tokens.txt -- server".to_string(),
+            "--run needs a value",
+        ),
+        ("--task -- server".to_string(), "--task needs a value"),
+        (
+            "--agent=--dry-run tokens.txt -- server".to_string(),
+            "--agent needs a value",
+        ),
+        (
+            "--alert-label --dry-run tokens.txt -- server".to_string(),
             "--alert-label needs key=value",
         ),
     ] {

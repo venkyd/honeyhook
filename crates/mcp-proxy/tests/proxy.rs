@@ -113,6 +113,11 @@ impl Sandbox {
             .arg("--")
             .arg(fake_server())
             .env("FAKE_SERVER_LOG", self.path("server.log"))
+            // Whatever the machine running the tests exports, a test sees
+            // only what it sets itself.
+            .env_remove("HONEYHOOK_AGENT")
+            .env_remove("HONEYHOOK_RUN")
+            .env_remove("HONEYHOOK_TASK")
             .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
