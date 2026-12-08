@@ -52,14 +52,14 @@ Where the transport lets the enforcement point return a body, a refusal is this 
 {"action":"deny","deny_reason":"This request contains a string your organization has blocked.","reference_id":"env-prod-01"}
 ```
 
-- `reference_id` is the token's `id`, or one of the reserved values below.
+- In the default reply, `reference_id` is the token's `id` or one of the reserved values below. The Claude hook also supports an opaque audit reference.
 - With echoing on, `deny_reason` ends with `: ` and the token as planted (not as encoded in the request), in place of the full stop. The purpose: when a subagent's request is refused, its error text reaches the parent agent's next request, which is then refused as well.
 
 Reserved `reference_id` values:
 
 | Value | Meaning |
 |---|---|
-| `budget-exceeded` | A decoding limit was reached and the policy is deny |
+| `budget-exceeded` | A screening limit was reached and the policy is deny |
 | `body-too-large` | The body was over the enforcement point's size limit |
 | `body-encoded` | The body has a `content-encoding` (it is compressed), so it was not screened |
 | `body-not-fully-seen` | The host did not give the enforcement point the whole body |
@@ -76,6 +76,10 @@ The hook is called over HTTPS with a signed request (Standard Webhooks: `webhook
 - A request without a valid signature: status 401, and nothing is screened.
 
 This is the protocol of `anthropics/honeytokens`; honeyhook's server passes that project's tests unchanged.
+
+The optional server-side deadline starts when honeyhook accepts the connection. If a verified body exhausts the screening budget, honeyhook applies its screening policy. If the request cannot be received and verified, the platform's webhook failure policy applies.
+
+With `--audit-reference-ids`, the hook derives a compact, opaque `reference_id` from the signed `webhook-id` for each denial. Retries with the same delivery ID get the same reference. Claude records it in the Activity Feed, and honeyhook includes it in the finding to support a join.
 
 ### HTTP gateway
 
@@ -123,12 +127,13 @@ Fields that carry honeyhook's meaning:
 | `action_id` / `disposition_id` | 2 / 2 (Denied, Blocked); 1 / 1 (Allowed); 1 / 17 (Allowed, Logged) for dry run |
 | `finding_info.analytic.uid` | The pass name, or `decode-budget` |
 | `unmapped.token_id`, `unmapped.tenant`, `unmapped.pass` | For a token |
+| `unmapped.verdict_reference_id` | The hook's opaque verdict reference when audit references are enabled |
 | `unmapped.enforcement_point` | `hook-server`, `gateway`, `envoy-filter` or `mcp-proxy` |
 | `unmapped.dry_run` | `true` or `false` |
 
 An enforcement point may add further members under `unmapped` (the MCP proxy adds `tool_name`, `mcp_method`, `session`, `quarantined`).
 
-Delivery is best effort and must not delay the verdict: if alerts cannot be delivered they are dropped and the drop is logged.
+Delivery is best effort. Each target has an independent bounded queue. The hook reports cumulative delivery counts, including queue drops and failed deliveries.
 
 ## Open points in this draft
 

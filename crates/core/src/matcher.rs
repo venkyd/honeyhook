@@ -274,22 +274,43 @@ impl Matcher {
     /// if there is none, or [`Verdict::BudgetExceeded`] if the decoding passes
     /// hit a limit before finishing.
     pub fn scan(&self, body: &[u8]) -> Verdict<'_> {
+        self.scan_inner(body, None)
+    }
+
+    /// Scans with a caller's deadline as well as the configured decoding limits.
+    /// The clock is checked between stages. A match already found still denies;
+    /// an expired deadline with no match is reported as incomplete screening.
+    pub fn scan_before(&self, body: &[u8], deadline: Instant) -> Verdict<'_> {
+        self.scan_inner(body, Some(deadline))
+    }
+
+    fn scan_inner(&self, body: &[u8], deadline: Option<Instant>) -> Verdict<'_> {
+        let expired = || deadline.is_some_and(|limit| Instant::now() >= limit);
+        if expired() {
+            return Verdict::BudgetExceeded;
+        }
         let mut scan = Scan {
             matcher: self,
             decoded: 0,
-            deadline: None,
+            deadline,
         };
         let outcome = match scan.exact(body, Pass::Exact, true) {
             Ok(()) if self.passes == Passes::EXACT => Ok(()),
+            Ok(()) if expired() => Err(Stop::Budget),
             Ok(()) => {
-                // The clock is read only when decoding is about to start, and
-                // only if a time limit is set.
-                scan.deadline = self.limits.max_time.map(|limit| Instant::now() + limit);
+                if let Some(decode_deadline) = self
+                    .limits
+                    .max_time
+                    .and_then(|limit| Instant::now().checked_add(limit))
+                {
+                    scan.deadline = Some(deadline.map_or(decode_deadline, |d| d.min(decode_deadline)));
+                }
                 scan.decode(body, 0)
             }
             Err(stop) => Err(stop),
         };
         match outcome {
+            Ok(()) if expired() => Verdict::BudgetExceeded,
             Ok(()) => Verdict::Allow,
             Err(Stop::Hit(hit)) => Verdict::Deny(hit),
             Err(Stop::Budget) => Verdict::BudgetExceeded,

@@ -42,8 +42,10 @@ def compare(rust, python):
     for case, rust_answers in rust.items():
         python_answers = python[case]
         requests += len(rust_answers)
-        rust_denies += rust_answers.count("deny")
-        python_denies += python_answers.count("deny")
+        # Both outcomes block under the hook's policy. Compare the original
+        # answers below so a match and an incomplete scan never compare equal.
+        rust_denies += rust_answers.count("deny") + rust_answers.count("incomplete")
+        python_denies += python_answers.count("deny") + python_answers.count("incomplete")
         errors += rust_answers.count("error") + python_answers.count("error")
         if rust_answers != python_answers:
             differing.append(case)

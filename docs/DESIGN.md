@@ -4,34 +4,55 @@ How honeyhook 0.2 is put together, as built. The plan, the reasoning behind each
 
 ## The idea
 
-A honeytoken is a decoy secret planted where an agent has no reason to look. If its text turns up in content on its way to a model, the agent read that place. honeyhook sits where that content passes, looks for the tokens, and stops the request.
+A honeytoken is a decoy secret planted outside an agent's intended scope. When that token appears in a governed request or a tool result, honeyhook can block the content at the point where it is screened. The hook may receive the result after the tool has already read the decoy.
 
 ## Parts
 
+```mermaid
+flowchart TB
+    subgraph Tokens["Token management"]
+        CLI["Honeyhook CLI"] --> Manifest["Plain or hashed manifest"]
+        CLI --> Placement["Private placement map"]
+    end
+
+    Traffic["Governed request or tool result"] --> Adapter["Claude hook · gateway · MCP proxy · Python host"]
+    Adapter --> Matcher["Shared Rust matcher"]
+    Manifest -. "Token registry" .-> Matcher
+    Matcher --> Decision{"Verdict"}
+
+    Decision -->|Allow| Continue["Continue"]
+    Decision -->|Deny| Block["Withhold content"]
+    Decision -->|Incomplete| Policy["Apply screening policy"]
+
+    Block -. "Finding" .-> Alert["OCSF event"]
+    Policy -. "Finding" .-> Alert
+    Alert --> Queues["Independent delivery queues"]
+    Queues --> SOC["Collector or SIEM"]
+    Queues -. "Delivery counters" .-> Metrics["Hook server logs"]
+
+    classDef setup fill:#EDF7F1,stroke:#6B9983,color:#163E30,stroke-width:1.5px;
+    classDef traffic fill:#EDF3FC,stroke:#7192BF,color:#1B3356,stroke-width:1.5px;
+    classDef core fill:#234E68,stroke:#234E68,color:#FFFFFF,stroke-width:2px;
+    classDef allow fill:#E3F4EA,stroke:#5A9875,color:#163E30,stroke-width:1.5px;
+    classDef deny fill:#FCEBEA,stroke:#BC7271,color:#6D282C,stroke-width:1.5px;
+    classDef policy fill:#FFF3D9,stroke:#BC9143,color:#61441C,stroke-width:1.5px;
+    classDef evidence fill:#F1EBFA,stroke:#9B85BB,color:#463361,stroke-width:1.5px;
+    class CLI,Manifest,Placement setup;
+    class Traffic,Adapter traffic;
+    class Matcher,Decision core;
+    class Continue allow;
+    class Block deny;
+    class Policy policy;
+    class Alert,Queues,SOC,Metrics evidence;
+    style Tokens fill:#F7FBF8,stroke:#A9C2B6,color:#163E30;
 ```
-                     manifest (plain or hashed) + optional .sig
-                                     |
-  honeyhook CLI ---- writes ---->    v
-  generate, verify,        +------------------+
-  hash, keygen, sign       |  honeyhook-core  |   registry, matcher, stream scanner,
-                           +------------------+   verdict, alert event. No I/O, no async.
-                             ^   ^   ^   ^   ^
-        +--------------------+   |   |   |   +----------------------+
-        |              +---------+   |   +-----------+              |
-  hook server    Tower middleware   Envoy filter   MCP proxy   Python package
-  (Claude        (your Rust         (ext_proc for  (stdio, in  (PyO3; your
-  Enterprise     gateway)           Envoy)         front of a  Python gateway
-  calls it)                                        tool server) or framework)
-        |              |                 |              |
-        +--------------+--------+--------+--------------+
-                                v
-                  honeyhook-alert: stdout, file, webhook
-```
+
+The host applies the verdict. In dry-run mode it allows the content and records what it found. The Python package returns the verdict to the host for enforcement and alerting. The gateway can use Tower or Envoy.
 
 | Crate | Role |
 |---|---|
 | `crates/core` | Everything that decides. Pure library: no network, no files except what callers pass in, no async runtime, `unsafe` forbidden. |
-| `crates/alert` | Delivers alert lines. A bounded queue and a worker thread, so delivery never delays a verdict. |
+| `crates/alert` | Delivers OCSF events through a bounded queue and writer per target. Delivery counters record successes, drops, and failures. |
 | `crates/enforce` | What the three binaries share: option parsing, loading and verifying the tokens file, reload, and the deny reply. |
 | `crates/server` | The hook server, derived from `anthropics/honeytokens` and passing its tests unchanged. |
 | `crates/gateway` | A Tower layer. |
@@ -51,7 +72,7 @@ Each enforcement point is thin: it gets bytes to the core, turns the verdict int
 
 - *Exact pass*: one Aho-Corasick automaton over all tokens; a DFA up to 4 MiB of token text, a compact NFA above. Always on.
 - *Decoding passes* (optional): JSON unescaping, percent-decoding, base64 and hex. Each produces decoded text that is searched again, to a bounded depth.
-- *Budget*: decoded bytes, time and depth are capped. Hitting a cap gives the verdict `BudgetExceeded`, not a silent allow; the operator must say whether that means allow or deny.
+- *Budget*: the byte allowance and time budget can give a `BudgetExceeded` verdict, which the host handles under its configured policy. The maximum depth defines how far the decoding passes look. The hook can also pass a server-side deadline that includes request reading and signature verification.
 
 **Stream scanner.** For bodies that arrive in pieces. It keeps a window of the previous bytes (longest token minus one for the exact pass; wider when decoding) and scans the seam plus the new piece with the same matcher. A deny latches.
 
@@ -65,13 +86,13 @@ Each enforcement point is thin: it gets bytes to the core, turns the verdict int
 
 | | Sees | On a hit | Can it prevent? |
 |---|---|---|---|
-| Hook server | The whole request Anthropic is about to send to the model | Answers deny | Yes |
+| Hook server | The signed frame Anthropic sends for inspection | Answers deny for that frame | Yes, while verdict enforcement is on |
 | Tower middleware | The request body, streaming | 403, inner service not called | Yes |
 | Envoy filter | The request body as Envoy sends it | 403 through Envoy | Yes in buffered modes; in streamed mode earlier chunks have already gone upstream |
 | MCP proxy | Everything an MCP server writes | Replaces the message with an error and quarantines the session | Yes for that message; quarantine holds only if the agent cannot reach the state directory |
 | Python package | Whatever the host passes it | Returns a verdict; the host acts | Depends on the host |
 
-The MCP proxy is the only one that sees a tool result before the model does. The others see it one step later, in the agent's next request.
+The MCP proxy sees a tool result at the tool boundary. A model gateway or inference hook can see the same result in a subsequent request before it reaches the model. The hook can emit an opaque verdict reference that joins the Claude Activity Feed denial to the OCSF event. The token ID remains available in the event.
 
 ## Token lifecycle
 

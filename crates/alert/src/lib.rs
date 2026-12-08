@@ -5,14 +5,15 @@
 //!
 //! An alert is one line of JSON, built by `honeyhook_core::alert`. Every
 //! enforcement point (hook server, gateway, MCP proxy) hands its alerts to an
-//! [`Alerts`] value, which writes them on a thread of its own so that a slow
-//! disk or a slow receiver never delays a verdict.
+//! [`Alerts`] value. Each target has its own queue and writer, so a slow
+//! receiver does not delay a verdict or delivery to the other targets.
 //!
 //! # Delivery
 //!
-//! - Alerts wait in a queue of [`QUEUE`] events. If the queue is full, a new
-//!   alert is dropped and [`Alerts::send`] returns `false`, so the caller can
-//!   log it. A verdict is never held up for an alert.
+//! - Each target can queue [`QUEUE`] alerts. A full queue drops the new alert
+//!   for that target, and [`Alerts::send`] returns `false`.
+//! - [`Alerts::metrics`] reports queue drops and completed deliveries across
+//!   all targets.
 //! - A webhook delivery is tried twice, then given up and reported.
 //! - A webhook must be a plain `http://` address, such as a collector on the
 //!   same host or a sidecar. There is no TLS client here, on purpose: it would
@@ -26,8 +27,11 @@ use std::io::Write;
 use std::net::TcpStream;
 use std::net::ToSocketAddrs;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::SyncSender;
-use std::sync::mpsc::TrySendError;
 use std::thread::JoinHandle;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -39,7 +43,7 @@ use hmac::Hmac;
 use hmac::Mac;
 use sha2::Sha256;
 
-/// How many alerts can wait to be written.
+/// How many alerts can wait to be written per target.
 pub const QUEUE: usize = 1024;
 
 /// How long one webhook delivery may take to connect, send and be answered.
@@ -291,16 +295,40 @@ impl Sink {
     }
 }
 
-/// A running alert writer. Cheap to share by reference between threads.
+/// Cumulative delivery attempts across all targets. One alert sent to two
+/// targets counts twice. The counters can advance while a snapshot is read.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryMetrics {
+    /// Alerts accepted into a target's queue.
+    pub queued: u64,
+    /// Alerts dropped because a target's queue was full or closed.
+    pub queue_dropped: u64,
+    /// Alerts successfully written to a target.
+    pub delivered: u64,
+    /// Alerts that could not be written after the target's retry policy.
+    pub delivery_failed: u64,
+}
+
+#[derive(Default)]
+struct DeliveryCounters {
+    queued: AtomicU64,
+    queue_dropped: AtomicU64,
+    delivered: AtomicU64,
+    delivery_failed: AtomicU64,
+}
+
+/// The running alert writers. Cheap to share by reference between threads.
 pub struct Alerts {
-    sender: Option<SyncSender<String>>,
-    worker: Option<JoinHandle<()>>,
+    senders: Vec<SyncSender<(u64, Arc<str>)>>,
+    workers: Vec<JoinHandle<()>>,
+    sequence: AtomicU64,
+    counters: Arc<DeliveryCounters>,
 }
 
 impl Alerts {
-    /// Opens the targets and starts the writer thread.
+    /// Opens the targets and starts one writer thread per target.
     ///
-    /// `report` is called, on the writer thread, with a line describing each
+    /// `report` is called, on a writer thread, with a line describing each
     /// alert that could not be written. That line never holds the alert.
     /// Fails if a file cannot be opened; a webhook is not contacted until the
     /// first alert.
@@ -308,51 +336,76 @@ impl Alerts {
         targets: Vec<Target>,
         report: impl Fn(&str) + Send + 'static,
     ) -> Result<Alerts, String> {
-        let mut sinks = targets
+        let sinks = targets
             .into_iter()
             .map(Sink::open)
             .collect::<Result<Vec<_>, _>>()?;
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(QUEUE);
-        let worker = std::thread::Builder::new()
-            .name("honeyhook-alerts".into())
-            .spawn(move || {
-                for (sequence, event) in (1u64..).zip(receiver) {
-                    for sink in &mut sinks {
+        let report = Arc::new(Mutex::new(report));
+        let mut alerts = Alerts {
+            senders: Vec::with_capacity(sinks.len()),
+            workers: Vec::with_capacity(sinks.len()),
+            sequence: AtomicU64::new(0),
+            counters: Arc::new(DeliveryCounters::default()),
+        };
+        for mut sink in sinks {
+            let counters = Arc::clone(&alerts.counters);
+            let report = Arc::clone(&report);
+            let (sender, receiver) = std::sync::mpsc::sync_channel::<(u64, Arc<str>)>(QUEUE);
+            let worker = std::thread::Builder::new()
+                .name("honeyhook-alerts".into())
+                .spawn(move || {
+                    for (sequence, event) in receiver {
                         if let Err(error) = sink.write(&event, sequence) {
+                            counters.delivery_failed.fetch_add(1, Ordering::Relaxed);
+                            let report = report.lock().unwrap_or_else(|e| e.into_inner());
                             report(&format!("alert not written to {}: {error}", sink.name()));
+                        } else {
+                            counters.delivered.fetch_add(1, Ordering::Relaxed);
                         }
                     }
-                }
-            })
-            .map_err(|error| format!("cannot start the alert thread: {error}"))?;
-        Ok(Alerts {
-            sender: Some(sender),
-            worker: Some(worker),
-        })
+                })
+                .map_err(|error| format!("cannot start an alert writer: {error}"))?;
+            alerts.senders.push(sender);
+            alerts.workers.push(worker);
+        }
+        Ok(alerts)
     }
 
-    /// Queues one alert, a single line of JSON. Never blocks. Returns `false`
-    /// if the alert was dropped because the queue is full or the writer has
-    /// stopped.
+    /// Queues one alert, a single line of JSON, for each configured target.
+    /// Never waits for a writer. Returns `false` if any queue dropped the alert.
     pub fn send(&self, event: String) -> bool {
-        match &self.sender {
-            Some(sender) => match sender.try_send(event) {
-                Ok(()) => true,
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => false,
-            },
-            None => false,
+        let sequence = self.sequence.fetch_add(1, Ordering::Relaxed) + 1;
+        let event: Arc<str> = event.into();
+        let mut accepted = true;
+        for sender in &self.senders {
+            if sender.try_send((sequence, Arc::clone(&event))).is_ok() {
+                self.counters.queued.fetch_add(1, Ordering::Relaxed);
+            } else {
+                self.counters.queue_dropped.fetch_add(1, Ordering::Relaxed);
+                accepted = false;
+            }
+        }
+        accepted
+    }
+
+    /// Reads the delivery counters without waiting for a writer.
+    pub fn metrics(&self) -> DeliveryMetrics {
+        DeliveryMetrics {
+            queued: self.counters.queued.load(Ordering::Relaxed),
+            queue_dropped: self.counters.queue_dropped.load(Ordering::Relaxed),
+            delivered: self.counters.delivered.load(Ordering::Relaxed),
+            delivery_failed: self.counters.delivery_failed.load(Ordering::Relaxed),
         }
     }
 
-    /// Writes every queued alert, then stops the writer.
+    /// Drains the queues, then stops the writers.
     pub fn close(mut self) {
         self.finish();
     }
 
     fn finish(&mut self) {
-        // Dropping the sender ends the writer's loop once the queue is empty.
-        self.sender = None;
-        if let Some(worker) = self.worker.take() {
+        self.senders.clear();
+        for worker in self.workers.drain(..) {
             let _ = worker.join();
         }
     }
@@ -568,9 +621,12 @@ mod tests {
         let (lines, report) = reports();
         let alerts = Alerts::start(vec![Target::Webhook(webhook)], report).unwrap();
         alerts.send(r#"{"secret-looking":"content"}"#.to_string());
+        let counters = Arc::clone(&alerts.counters);
         alerts.close();
 
         assert_eq!(received.join().unwrap().len(), 2);
+        assert_eq!(counters.delivery_failed.load(Ordering::Relaxed), 1);
+        assert_eq!(counters.delivered.load(Ordering::Relaxed), 0);
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 1);
         assert!(
@@ -606,10 +662,38 @@ mod tests {
         let targets = vec![Target::File(path.clone()), Target::Webhook(webhook)];
         let alerts = Alerts::start(targets, |_| {}).unwrap();
         alerts.send(r#"{"n":1}"#.to_string());
+        let counters = Arc::clone(&alerts.counters);
         alerts.close();
+        assert_eq!(counters.delivered.load(Ordering::Relaxed), 2);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"n\":1}\n");
         assert!(received.join().unwrap()[0].ends_with(r#"{"n":1}"#));
         std::fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_full_queue_drops_only_for_its_own_target() {
+        let (busy, busy_queue) = std::sync::mpsc::sync_channel(1);
+        let (open, open_queue) = std::sync::mpsc::sync_channel(2);
+        let alerts = Alerts {
+            senders: vec![busy, open],
+            workers: Vec::new(),
+            sequence: AtomicU64::new(0),
+            counters: Arc::new(DeliveryCounters::default()),
+        };
+
+        assert!(alerts.send("first".into()));
+        assert!(!alerts.send("second".into()));
+        assert_eq!(&*busy_queue.try_recv().unwrap().1, "first");
+        assert_eq!(&*open_queue.try_recv().unwrap().1, "first");
+        assert_eq!(&*open_queue.try_recv().unwrap().1, "second");
+        assert_eq!(
+            alerts.metrics(),
+            DeliveryMetrics {
+                queued: 3,
+                queue_dropped: 1,
+                ..DeliveryMetrics::default()
+            }
+        );
     }
 
     #[test]

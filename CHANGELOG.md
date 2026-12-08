@@ -2,6 +2,13 @@
 
 Pre-1.0: the library API, the manifest format and the command line may change between minor versions.
 
+## Unreleased
+
+- The hook defaults to a three-second decoding budget and accepts an optional server-side verdict deadline.
+- Optional audit references join Claude Activity Feed denials to OCSF findings.
+- Each alert destination has an independent delivery queue. The hook reports cumulative delivery, drop, and failure counts.
+- The benchmark reports matches, incomplete screens, and errors. The design page diagrams the path from token management to verdict and alert delivery.
+
 ## 0.2.0 (release candidate)
 
 Added:

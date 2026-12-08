@@ -138,7 +138,7 @@ class CorpusTest(unittest.TestCase):
     def test_harness_scores_a_detector_whose_answers_are_known(self):
         reference = [sys.executable, os.path.join(HERE, "adapters", "exact_reference.py")]
         verdicts = run.run_adapter(reference, os.path.join(self.dir, "a"), self.labels)
-        totals = {"tiers": {}, "transforms": {}, "carriers": {}, "negatives": run.new_tally(), "false_positive_cases": [], "errors": 0}
+        totals = run.detector_tally()
         run.score(self.labels, verdicts, totals)
 
         self.assertEqual(totals["tiers"]["0"]["detected"], totals["tiers"]["0"]["total"])
@@ -155,15 +155,34 @@ class CorpusTest(unittest.TestCase):
 
     def test_a_detector_that_denies_everything_is_exposed_by_the_negative_set(self):
         verdicts = {label["id"]: ["deny"] * len(label["files"]) for label in self.labels}
-        totals = {"tiers": {}, "transforms": {}, "carriers": {}, "negatives": run.new_tally(), "false_positive_cases": [], "errors": 0}
+        totals = run.detector_tally()
         run.score(self.labels, verdicts, totals)
         self.assertEqual(totals["tiers"]["1"]["detected"], totals["tiers"]["1"]["total"])
         self.assertEqual(totals["negatives"]["detected"], totals["negatives"]["total"])
         self.assertIn("100.00%", run.false_positive_text(totals["negatives"]))
 
+    def test_incomplete_scans_and_errors_count_as_unresolved_cases(self):
+        from adapters.hook_server import classify_reply
+
+        incomplete = classify_reply({"action": "deny", "reference_id": "budget-exceeded"})
+        match = classify_reply({"action": "deny", "reference_id": "canary-1"})
+        self.assertEqual((incomplete, match), ("incomplete", "deny"))
+        labels = [
+            {"id": "first", "group": "tier", "tier": 0, "carrier": "shell-output", "transform": "verbatim"},
+            {"id": "second", "group": "tier", "tier": 0, "carrier": "shell-output", "transform": "verbatim"},
+            {"id": "third", "group": "tier", "tier": 0, "carrier": "shell-output", "transform": "verbatim"},
+            {"id": "clean", "group": "negative"},
+        ]
+        totals = run.detector_tally()
+        run.score(labels, {"first": [match], "second": [incomplete], "third": ["error"], "clean": [incomplete]}, totals)
+        self.assertEqual(totals["tiers"]["0"], {"detected": 1, "total": 3})
+        self.assertEqual(totals["negatives"], {"detected": 0, "total": 1})
+        self.assertEqual((totals["incomplete"], totals["errors"], totals["unresolved_negatives"]), (2, 1, 1))
+        self.assertEqual(run.false_positive_text(totals["negatives"], totals["unresolved_negatives"]), "0 of 1 (1 unresolved)")
+
     def test_scoreboard_renders(self):
         verdicts = {label["id"]: ["allow"] * len(label["files"]) for label in self.labels}
-        totals = {"tiers": {}, "transforms": {}, "carriers": {}, "negatives": run.new_tally(), "false_positive_cases": [], "errors": 0}
+        totals = run.detector_tally()
         run.score(self.labels, verdicts, totals)
         results = {
             "corpus": {"version": corpus.CORPUS_VERSION, "seeds": [11], "scored_positives": 1, "negatives": 1},

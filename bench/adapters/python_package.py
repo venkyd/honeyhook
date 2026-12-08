@@ -9,12 +9,12 @@ Run it with the Python that has the package installed (see python/README.md).
     python_package.py [--passes <name>[,<name>]...] <tokens-file>
 
 `--passes` takes the names the package takes: exact (the default), json,
-percent, base64, hex, all. A request that could not be fully screened because
-a decoding limit was hit counts as a deny, which is how the Rust server is run
-in the benchmark (`--on-budget-exceeded deny`).
+percent, base64, hex, all. A request that hits a decoding limit is reported as
+incomplete, independently of the enforcement policy in the host application.
 
 Adapter protocol (see ../README.md): print "ready", then for each line on
-stdin, which is the path of one request, print "allow", "deny" or "error".
+stdin, which is the path of one request, print "allow", "deny", "incomplete"
+or "error".
 """
 
 import argparse
@@ -38,7 +38,10 @@ def main():
         try:
             with open(line.rstrip("\n"), "rb") as f:
                 verdict = matcher.scan(f.read())
-            answer = "allow" if verdict.allowed else "deny"
+            if verdict.budget_exceeded:
+                answer = "incomplete"
+            else:
+                answer = "allow" if verdict.allowed else "deny"
         except Exception:  # the harness scores "error"; the reason is not ours to print
             answer = "error"
         print(answer, flush=True)

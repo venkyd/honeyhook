@@ -37,6 +37,7 @@ use std::time::UNIX_EPOCH;
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as B64;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hmac::Hmac;
 use hmac::Mac;
 use honeyhook_alert::Alerts;
@@ -57,9 +58,12 @@ use honeyhook_enforce::LoadError;
 use honeyhook_enforce::Options;
 use honeyhook_enforce::Reloadable;
 use honeyhook_enforce::Reloader;
+use honeyhook_enforce::UNSCREENED_REASON;
 use honeyhook_enforce::compile;
 use honeyhook_enforce::deny_reply;
+use honeyhook_enforce::refusal_reply;
 use honeyhook_enforce::signature_path;
+use sha2::Digest;
 use sha2::Sha256;
 
 // For what only the tests call; see the `Screener` methods at the end of this file.
@@ -80,6 +84,9 @@ const CHUNK: usize = 64 << 10;
 /// (The organization's verdict timeout is at most 10 s, so a slower request
 /// has already failed.) Shorter under test, so the tests that wait for it are quick.
 const TIMEOUT: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 10 });
+/// Leave headroom below Claude's default five-second webhook deadline.
+const HOOK_DECODE_TIME: Duration = Duration::from_secs(3);
+const ALERT_METRICS_INTERVAL: Duration = Duration::from_secs(60);
 /// A signed timestamp further than this from our clock is rejected (Standard Webhooks).
 const TIMESTAMP_TOLERANCE_SECS: u64 = 300;
 /// Connections are served by this many threads, unless HONEYTOKENS_THREADS says
@@ -94,6 +101,7 @@ const USAGE: &str = "usage: honeyhook-server [options] <tokens-file> [listen-add
 
 options:
   --no-echo-token            leave the token out of the deny reason
+  --audit-reference-ids     use an opaque per-request reference in denies and alerts
   --manifest                 the tokens file is a honeyhook JSON manifest, not one token per line
   --manifest-key <file>      the manifest must be signed: <file> holds the public key
                              (hhpk_...), and the signature is read from <tokens-file>.sig.
@@ -103,10 +111,11 @@ options:
   --passes <list>            decoding passes to run besides the exact search: a comma-separated
                              list of json, percent, base64, hex; or all; or exact (the default)
   --on-budget-exceeded <allow|deny>
-                             what to answer when the decoding passes hit a limit before they
-                             finish. Required when --passes enables any decoding.
+                             what to answer when screening cannot finish. Required when
+                             --passes enables any decoding.
   --decode-limit-mib <n>     most bytes the decoding passes may produce per request (default 256)
-  --decode-time-ms <n>       most time the decoding passes may take per request (default 5000)
+  --decode-time-ms <n>       time budget for decoding per request (default 3000)
+  --verdict-timeout-ms <n>   optional server-side budget for reading and screening (1 to 10000)
   --decode-depth <n>         layers of base64 or hex decoded (default 2)
   --alerts <target>          write an alert (one line of OCSF JSON) for every request that is
                              denied, would be denied in dry-run, or is not fully screened.
@@ -124,6 +133,8 @@ struct Config {
     path: String,
     addr: String,
     echo: bool,
+    audit_reference_ids: bool,
+    verdict_timeout: Option<Duration>,
     /// The options this server shares with the other enforcement points.
     common: Options,
 }
@@ -136,8 +147,11 @@ impl Config {
             path: String::new(),
             addr: "127.0.0.1:8000".to_string(),
             echo: true,
+            audit_reference_ids: false,
+            verdict_timeout: None,
             common: Options::new(),
         };
+        config.common.limits.max_time = Some(HOOK_DECODE_TIME);
         let mut positional = Vec::new();
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
@@ -148,6 +162,14 @@ impl Config {
             let mut flag = Flag::new(&arg, &mut args, USAGE);
             match flag.name() {
                 "--no-echo-token" => config.echo = false,
+                "--audit-reference-ids" => config.audit_reference_ids = true,
+                "--verdict-timeout-ms" => {
+                    let millis = flag.number()?;
+                    if !(1..=10_000).contains(&millis) {
+                        return Err("--verdict-timeout-ms must be between 1 and 10000".into());
+                    }
+                    config.verdict_timeout = Some(Duration::from_millis(millis));
+                }
                 _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
@@ -171,6 +193,8 @@ struct Screener {
     keys: Vec<Vec<u8>>,
     /// Whether a deny's reason names the token found (off with --no-echo-token).
     echo: bool,
+    audit_reference_ids: bool,
+    verdict_timeout: Option<Duration>,
     /// Whether every request is allowed, with would-be denies only logged.
     dry_run: bool,
     /// What to answer when the decoding passes could not finish.
@@ -202,6 +226,8 @@ impl Screener {
             matcher: RwLock::new(Arc::new(matcher)),
             keys,
             echo: true,
+            audit_reference_ids: false,
+            verdict_timeout: None,
             dry_run: false,
             on_budget: BudgetPolicy::Deny,
             alerts: None,
@@ -233,17 +259,39 @@ impl Screener {
         self.decide_for(body, "")
     }
 
-    /// As `decide`, for the request whose `webhook-id` is `request_id`, which
-    /// goes into any alert raised.
+    #[cfg(test)]
     fn decide_for(&self, body: &[u8], request_id: &str) -> (String, String) {
+        self.decide_before(body, request_id, None)
+    }
+
+    /// Screens the verified body and returns the reply and its redacted log line.
+    fn decide_before(
+        &self,
+        body: &[u8],
+        request_id: &str,
+        deadline: Option<Instant>,
+    ) -> (String, String) {
         let matcher = self.matcher();
-        let verdict = matcher.scan(body);
+        let verdict = match deadline {
+            Some(deadline) => matcher.scan_before(body, deadline),
+            None => matcher.scan(body),
+        };
         let Some(finding) = Finding::from_verdict(&verdict) else {
             return (ALLOW.into(), ALLOW.into());
         };
+        let reference = (self.audit_reference_ids && !request_id.is_empty()).then(|| {
+            // The signed delivery id is stable across retries. The digest fits
+            // Claude's 50-character limit and keeps the delivery id out of the verdict.
+            format!(
+                "hh-{}",
+                URL_SAFE_NO_PAD.encode(Sha256::digest(request_id.as_bytes()))
+            )
+        });
+        let reference = reference.as_deref();
         let (reply, what) = match verdict {
             Verdict::Deny(hit) => {
-                let quiet = deny_reply(hit.token_id(), None);
+                let id = reference.unwrap_or(hit.token_id());
+                let quiet = deny_reply(id, None);
                 let what = match hit.pass() {
                     Pass::Exact => quiet,
                     pass => format!("{quiet} pass={}", pass.name()),
@@ -253,34 +301,45 @@ impl Screener {
                 // it byte for byte and is stopped by the exact search.
                 // A hashed manifest holds no token text, so there is nothing to echo.
                 let token = hit.token().filter(|_| self.echo).map(|t| t.as_str());
-                (deny_reply(hit.token_id(), token), what)
+                (deny_reply(id, token), what)
             }
-            // The decode budget ran out, or a verdict this build does not know:
+            // The screening budget ran out, or a verdict this build does not know:
             // either way the body was not fully screened.
             _ => match self.on_budget {
-                BudgetPolicy::Deny => (
-                    DENY_UNSCREENED.to_string(),
-                    format!("{DENY_UNSCREENED} decode budget exceeded"),
-                ),
+                BudgetPolicy::Deny => {
+                    let reply = match reference {
+                        Some(id) => refusal_reply(UNSCREENED_REASON, id),
+                        None => DENY_UNSCREENED.to_string(),
+                    };
+                    let what = format!("{reply} screening budget exceeded");
+                    (reply, what)
+                }
                 BudgetPolicy::Allow => {
-                    self.alert(finding, Outcome::Allowed, request_id);
-                    let what = format!("{ALLOW} decode budget exceeded, not fully screened");
+                    self.alert(finding, Outcome::Allowed, request_id, reference, &matcher);
+                    let what = format!("{ALLOW} screening budget exceeded, not fully screened");
                     return (ALLOW.into(), what);
                 }
             },
         };
         if self.dry_run {
-            self.alert(finding, Outcome::DryRun, request_id);
+            self.alert(finding, Outcome::DryRun, request_id, reference, &matcher);
             (ALLOW.into(), format!("dry-run, would have answered {what}"))
         } else {
-            self.alert(finding, Outcome::Denied, request_id);
+            self.alert(finding, Outcome::Denied, request_id, reference, &matcher);
             (reply, what)
         }
     }
 
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
     /// queued is dropped, and the log says so.
-    fn alert(&self, finding: Finding<'_>, outcome: Outcome, request_id: &str) {
+    fn alert(
+        &self,
+        finding: Finding<'_>,
+        outcome: Outcome,
+        request_id: &str,
+        reference: Option<&str>,
+        matcher: &Matcher,
+    ) {
         let Some(alerts) = &self.alerts else {
             return;
         };
@@ -294,13 +353,13 @@ impl Screener {
             enforcement_point: "hook-server",
             // An id that holds a token is left out, so that the alert cannot.
             request_reference: Some(request_id).filter(|id| {
-                !id.is_empty() && matches!(self.matcher().scan(id.as_bytes()), Verdict::Allow)
+                !id.is_empty() && matches!(matcher.scan(id.as_bytes()), Verdict::Allow)
             }),
             finding,
             outcome,
         };
-        if !alerts.send(alert.to_ocsf()) {
-            log_line("alert dropped: the alert queue is full or the alert writer has stopped");
+        if !alerts.send(alert.to_ocsf_with_verdict_reference(reference)) {
+            log_line("alert dropped by at least one target: queue full or writer stopped");
         }
     }
 
@@ -404,8 +463,9 @@ fn main() {
         .unwrap_or_else(|e| fail(&e))
         .decoding(common.passes, common.limits);
     screener.echo = config.echo;
+    screener.audit_reference_ids = config.audit_reference_ids;
+    screener.verdict_timeout = config.verdict_timeout;
     screener.dry_run = common.dry_run;
-    // Without decoding the budget cannot be exceeded, so the fallback is never used.
     screener.on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
     if !common.alerts.is_empty() {
         let secret = env("ALERT_SECRET").ok();
@@ -446,6 +506,12 @@ fn main() {
         eprintln!(
             "honeyhook-server: decoding limits: {:?}; when exceeded: {:?}",
             common.limits, screener.on_budget
+        );
+    }
+    if let Some(timeout) = config.verdict_timeout {
+        eprintln!(
+            "honeyhook-server: server-side verdict budget: {} ms",
+            timeout.as_millis()
         );
     }
     if common.dry_run {
@@ -492,6 +558,16 @@ fn serve_reloading(
 ) {
     let listener = &listener;
     std::thread::scope(|scope| {
+        if let Some(alerts) = &screener.alerts {
+            scope.spawn(move || loop {
+                std::thread::sleep(ALERT_METRICS_INTERVAL);
+                let metrics = alerts.metrics();
+                log_line(&format!(
+                    "alert_delivery queued_total={} delivered_total={} queue_dropped_total={} delivery_failed_total={}",
+                    metrics.queued, metrics.delivered, metrics.queue_dropped, metrics.delivery_failed
+                ));
+            });
+        }
         if let Some((mut reloader, every)) = reloader {
             scope.spawn(move || {
                 loop {
@@ -519,7 +595,8 @@ fn serve_reloading(
 /// Reads one request, answers it, and closes the connection.
 fn handle(mut stream: TcpStream, screener: &Screener) {
     let started = Instant::now();
-    let deadline = started + TIMEOUT;
+    let verdict_deadline = screener.verdict_timeout.map(|timeout| started + timeout);
+    let deadline = verdict_deadline.map_or(started + TIMEOUT, |end| end.min(started + TIMEOUT));
     let _ = stream.set_write_timeout(Some(TIMEOUT));
     // Headers: read until the blank line, and never past MAX_HEAD. A connection that
     // does not get that far is dropped without an answer.
@@ -541,7 +618,14 @@ fn handle(mut stream: TcpStream, screener: &Screener) {
     };
     // Whatever came after the blank line is the start of the body.
     let mut body = head.split_off(head_len);
-    let (status, reply, what) = answer(&mut stream, &head, &mut body, deadline, screener);
+    let (status, reply, what) = answer(
+        &mut stream,
+        &head,
+        &mut body,
+        deadline,
+        verdict_deadline,
+        screener,
+    );
     // The log gets what the screener says happened, which never holds a token;
     // for a refusal, the first line of our answer.
     let what = what.unwrap_or_else(|| reply.lines().next().unwrap_or_default().to_string());
@@ -558,6 +642,7 @@ fn answer(
     head: &[u8],
     body: &mut Vec<u8>,
     deadline: Instant,
+    verdict_deadline: Option<Instant>,
     screener: &Screener,
 ) -> (u16, String, Option<String>) {
     let refuse = |status, why: &str| (status, format!("{why}\n"), None);
@@ -631,7 +716,7 @@ fn answer(
             "signature or timestamp missing or wrong\ncheck that HONEYTOKENS_SECRET is the current signing secret and that this server's clock is within 5 minutes of the correct time",
         );
     }
-    let (reply, what) = screener.decide_for(body, id);
+    let (reply, what) = screener.decide_before(body, id, verdict_deadline);
     (200, reply, Some(what))
 }
 

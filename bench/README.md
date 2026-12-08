@@ -48,8 +48,8 @@ The transform list is not any detector's feature list. It includes transforms ho
 
 ## Metrics
 
-- Recall per tier, per transform and per carrier.
-- False positives on the negative set, with the count. When there are none, the scoreboard gives the 95% upper bound (about 3 divided by the number of negatives) instead of claiming zero.
+- Recall per tier, per transform and per carrier. Confirmed token matches count toward recall. Incomplete scans and errors stay in the denominator and have their own counts.
+- False positives on the negative set. The scoreboard gives a 95% upper bound when there are zero false positives and every negative was screened. Otherwise, it reports any unresolved negatives or the observed false-positive rate.
 
 Speed is measured separately; see [Speed](#speed) below.
 
@@ -61,7 +61,7 @@ An adapter is a program the harness starts once:
 adapter <tokens-file>
 ```
 
-It prints `ready` when it can take requests. The harness then writes the path of one request file per line to its stdin, and the adapter answers each with `allow`, `deny` or `error` on stdout. It exits when stdin closes.
+It prints `ready` when it can take requests. The harness writes the path of one request file per line to its stdin. The adapter responds with `allow` for a clean verdict, `deny` for a token match, `incomplete` for an unfinished scan, or `error` if it did not get a verdict. It exits when stdin closes.
 
 [`adapters/exact_reference.py`](adapters/exact_reference.py) is a complete adapter in twenty lines. [`adapters/hook_server.py`](adapters/hook_server.py) drives any server that speaks the Claude Inference hooks protocol through its real interface, signing each request.
 
