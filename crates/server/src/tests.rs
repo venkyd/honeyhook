@@ -618,12 +618,14 @@ fn a_deny_raises_one_alert_and_an_allow_raises_none() {
 fn audit_verdict_references_match_alerts_and_fit_claudes_limit() {
     let id = "a".repeat(64);
     let manifest = serde_json::json!({"version": 1, "tokens": [{"id": id, "token": TOKEN}]});
-    let mut screener = Screener::from_manifest(&manifest.to_string(), SECRET).unwrap();
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let mut screener = Screener::from_manifest(&manifest, SECRET).unwrap();
     screener.audit_reference_ids = true;
     screener.echo = false;
     let body = frame(TOKEN);
     let reply = |request_id| {
-        serde_json::from_str::<serde_json::Value>(&screener.decide_for(&body, request_id).0).unwrap()
+        serde_json::from_str::<serde_json::Value>(&screener.decide_for(&body, request_id).0)
+            .unwrap()
     };
     let first = reply("req_one");
     let reference = first["reference_id"].as_str().unwrap();

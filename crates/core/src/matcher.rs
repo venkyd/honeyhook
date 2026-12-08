@@ -303,7 +303,8 @@ impl Matcher {
                     .max_time
                     .and_then(|limit| Instant::now().checked_add(limit))
                 {
-                    scan.deadline = Some(deadline.map_or(decode_deadline, |d| d.min(decode_deadline)));
+                    scan.deadline =
+                        Some(deadline.map_or(decode_deadline, |d| d.min(decode_deadline)));
                 }
                 scan.decode(body, 0)
             }
