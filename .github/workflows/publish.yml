@@ -35,6 +35,10 @@ on:
         description: Dry run (package and check, upload nothing)
         type: boolean
         default: true
+      packages:
+        description: Only these crates, in order, separated by spaces (empty means all)
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -71,11 +75,37 @@ jobs:
         with:
           toolchain: stable
       # If this stops part-way, the crates already uploaded stay published.
-      # Run it again with those left out: add --exclude <crate> for each.
+      # Run it again with the rest named in "packages", in dependency order.
+      #
+      # crates.io lets an account create five new crates at once and then
+      # one every ten minutes. On that answer (429) this waits and tries the
+      # same crate again, so a first release of many crates takes a while.
       - name: Publish, in dependency order
-        run: cargo publish --workspace --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          PACKAGES: ${{ inputs.packages }}
+        run: |
+          if [ -z "$PACKAGES" ]; then
+            PACKAGES="honeyhook-core honeyhook-alert honeyhook-enforce honeyhook-gateway honeyhook-server honeyhook-mcp-proxy honeyhook-envoy-filter honeyhook-cli"
+          fi
+          for package in $PACKAGES; do
+            attempt=1
+            until cargo publish -p "$package" --locked 2> publish.log; do
+              cat publish.log
+              if grep -q "already exists\|already uploaded" publish.log; then
+                echo "$package is already published; skipping."
+                break
+              fi
+              if ! grep -q "429" publish.log || [ "$attempt" -ge 8 ]; then
+                echo "Giving up on $package."
+                exit 1
+              fi
+              echo "Rate limited; waiting eleven minutes before trying $package again."
+              sleep 660
+              attempt=$((attempt + 1))
+            done
+            cat publish.log
+          done
 
   wheels:
     name: Wheels
