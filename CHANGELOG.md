@@ -15,6 +15,10 @@ Added:
 - **Expiry warnings.** The hook server and the Envoy filter write a log line for every active token within `--expiry-warning-days` of its expiry date (default 30; 0 turns it off), and for every expired one: at start, after each reload and once a day. The MCP proxy does so at start. An expired token is still matched. The warning is a log line, not an alert event.
 - **Agent skill.** `skills/honeyhook/SKILL.md` lets a coding agent run the lifecycle commands without seeing token text.
 
+Changed:
+
+- The repository is public. Release archives built from now on carry signed build provenance (`gh attestation verify`). Nothing is published to crates.io or PyPI yet.
+
 Known limits:
 
 - The Kubernetes planter was tested against a stand-in `kubectl`, not a cluster.
