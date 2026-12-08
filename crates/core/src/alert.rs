@@ -34,7 +34,7 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::json;
 
@@ -50,7 +50,8 @@ pub const OCSF_VERSION: &str = "1.3.0";
 pub const CONTEXT_VALUE_MAX_BYTES: usize = 256;
 
 /// Whether `value` has the form of a caller-context value: not empty, at
-/// most [`CONTEXT_VALUE_MAX_BYTES`] bytes, and without control characters.
+/// most [`CONTEXT_VALUE_MAX_BYTES`] bytes, and without a character that
+/// [`breaks_a_line_or_hides`].
 ///
 /// This is the whole check for a value the operator gave on a command line
 /// or in configuration. A value that came from a request must also be
@@ -58,7 +59,32 @@ pub const CONTEXT_VALUE_MAX_BYTES: usize = 256;
 pub fn context_value_fits(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= CONTEXT_VALUE_MAX_BYTES
-        && !value.chars().any(char::is_control)
+        && !value.chars().any(breaks_a_line_or_hides)
+}
+
+/// Whether `character` is one a caller-context value may not hold, because
+/// it can end a line for whatever reads the alert file, or hide or reorder
+/// what a terminal shows:
+///
+/// - every control character (Unicode category Cc: U+0000 to U+001F and
+///   U+007F to U+009F);
+/// - the line and paragraph separators U+2028 and U+2029;
+/// - the format characters U+061C, U+200B to U+200F, U+202A to U+202E,
+///   U+2060 to U+2069 and U+FEFF.
+///
+/// The list is fixed, and is the one the specification gives: it does not
+/// grow with the Unicode version this was built against.
+pub fn breaks_a_line_or_hides(character: char) -> bool {
+    matches!(
+        character,
+        '\u{0}'..='\u{1f}'
+            | '\u{7f}'..='\u{9f}'
+            | '\u{61c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{2069}'
+            | '\u{feff}'
+    )
 }
 
 /// A value taken from a request, if it is safe to put in an alert as caller
@@ -70,7 +96,9 @@ pub fn context_value_fits(value: &str) -> bool {
 /// value cannot carry a token into the alert.
 ///
 /// Every enforcement point puts each request-supplied context value through
-/// this one function, with the matcher the request was screened with.
+/// this one function, with the matcher the request was screened with. That
+/// is half of the rule: the values that pass are then screened together, by
+/// [`AlertContext::screened`], which calls this for each member itself.
 pub fn screen_context_value<'v>(matcher: &Matcher, value: &'v str) -> Option<&'v str> {
     (context_value_fits(value) && matches!(matcher.scan(value.as_bytes()), Verdict::Allow))
         .then_some(value)
@@ -119,8 +147,8 @@ impl std::fmt::Display for AlertLabelError {
             ),
             Self::Value => write!(
                 f,
-                "a label value is 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and holds no control \
-                 character"
+                "a label value is 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and holds no control, \
+                 line-separator or invisible format character"
             ),
             Self::Duplicate => f.write_str("a label with this key has been set already"),
             Self::TooMany => write!(f, "an alert carries at most {MAX_LABELS} labels"),
@@ -142,7 +170,9 @@ impl std::error::Error for AlertLabelError {}
 ///   in whose key or value the matcher finds anything, is dropped without
 ///   an error. Offered labels fill the room the set ones leave, in order of
 ///   key; the rest are dropped. A set label wins over an offered one with
-///   the same key, and the first offer of a key wins over later ones.
+///   the same key. Only the first offer of a key counts: if it is dropped
+///   for its value, a later offer of the same key is dropped too, so a
+///   request cannot choose which of two values is written.
 ///
 /// A value is never cut short to make it fit.
 ///
@@ -165,6 +195,10 @@ pub struct AlertLabels {
     /// What requests offered and was kept. Shares no key with `set`, and
     /// with it holds at most `MAX_LABELS`.
     offered: BTreeMap<String, String>,
+    /// Keys whose first offer was dropped for its value. One entry for each
+    /// distinct key offered, so whoever offers labels bounds how many it
+    /// offers.
+    refused: BTreeSet<String>,
 }
 
 impl AlertLabels {
@@ -223,10 +257,14 @@ impl AlertLabels {
     /// matters.
     fn offer_if(&mut self, key: &str, value: &str, clean: impl FnOnce() -> bool) {
         if !label_key_fits(key)
-            || !context_value_fits(value)
             || self.set.contains_key(key)
             || self.offered.contains_key(key)
+            || self.refused.contains(key)
         {
+            return;
+        }
+        if !context_value_fits(value) {
+            self.refused.insert(key.to_owned());
             return;
         }
         let full = self.len() >= MAX_LABELS;
@@ -236,7 +274,11 @@ impl AlertLabels {
             .keys()
             .next_back()
             .is_some_and(|last| key < last.as_str());
-        if (full && !displaces) || !clean() {
+        if full && !displaces {
+            return;
+        }
+        if !clean() {
+            self.refused.insert(key.to_owned());
             return;
         }
         if full {
@@ -257,7 +299,13 @@ impl AlertLabels {
 
     /// The labels, in order of key.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        let mut all: Vec<_> = self.set.iter().chain(&self.offered).collect();
+        self.written(true)
+    }
+
+    /// The labels in order of key: all of them, or only the set ones.
+    fn written(&self, offered: bool) -> impl Iterator<Item = (&str, &str)> {
+        let offered = offered.then_some(&self.offered).into_iter().flatten();
+        let mut all: Vec<_> = self.set.iter().chain(offered).collect();
         all.sort();
         all.into_iter()
             .map(|(key, value)| (key.as_str(), value.as_str()))
@@ -282,10 +330,11 @@ impl std::fmt::Debug for AlertLabels {
 /// These are what the request or the host said, not what anyone checked:
 /// they describe the caller and do not authenticate it.
 ///
-/// A value that came from a request must first go through
-/// [`screen_context_value`]. [`Alert::to_ocsf_with_context`] itself leaves
-/// out a value that [`context_value_fits`] refuses, but it has no matcher
-/// and cannot look for tokens.
+/// Values that came from a request must go through
+/// [`screened`](Self::screened) before the alert is written.
+/// [`Alert::to_ocsf_with_context`] itself leaves out a value that
+/// [`context_value_fits`] refuses, but it has no matcher and cannot look
+/// for tokens.
 ///
 /// ```
 /// use honeyhook_core::alert::AlertContext;
@@ -307,6 +356,8 @@ pub struct AlertContext<'a> {
     run_id: Option<&'a str>,
     task_id: Option<&'a str>,
     labels: Option<&'a AlertLabels>,
+    /// Whether the labels offered from a request are left out.
+    without_offered_labels: bool,
 }
 
 impl<'a> AlertContext<'a> {
@@ -372,6 +423,66 @@ impl<'a> AlertContext<'a> {
         self
     }
 
+    /// Screens what came from a request: every member set so far, and the
+    /// labels offered from a request, with the matcher the request was
+    /// screened with.
+    ///
+    /// 1. Each member goes through [`screen_context_value`] and is left out
+    ///    unless it passes. (Offered labels were screened one at a time when
+    ///    they were offered.)
+    /// 2. What is left is then screened as one text: the members in the
+    ///    order `actor_id`, `source_application`, `session_id`, `model`,
+    ///    `agent_id`, `run_id`, `task_id`, then each offered label in order
+    ///    of key, its key and then its value, all joined with nothing
+    ///    between them. Unless the verdict is an allow, every member and
+    ///    every offered label is left out of the alert: a token cut in
+    ///    pieces across several values must not reach the alert in pieces.
+    ///
+    /// Labels the operator set are not screened and are always written. A
+    /// member the operator configured is set after this call, which then
+    /// does not touch it. With more than one matcher to satisfy, call this
+    /// once for each.
+    #[must_use]
+    pub fn screened(mut self, matcher: &Matcher) -> Self {
+        for member in [
+            &mut self.actor_id,
+            &mut self.source_application,
+            &mut self.session_id,
+            &mut self.model,
+            &mut self.agent_id,
+            &mut self.run_id,
+            &mut self.task_id,
+        ] {
+            *member = member.and_then(|value| screen_context_value(matcher, value));
+        }
+        let mut joined = String::new();
+        for (_, value) in self.members() {
+            joined.push_str(value);
+        }
+        if !self.without_offered_labels {
+            for (key, value) in self.labels.into_iter().flat_map(|labels| &labels.offered) {
+                joined.push_str(key);
+                joined.push_str(value);
+            }
+        }
+        if !joined.is_empty() && !matches!(matcher.scan(joined.as_bytes()), Verdict::Allow) {
+            self = Self {
+                labels: self.labels,
+                without_offered_labels: true,
+                ..Self::default()
+            };
+        }
+        self
+    }
+
+    /// The labels that are written, in order of key.
+    fn written_labels(&self) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let offered = !self.without_offered_labels;
+        self.labels
+            .into_iter()
+            .flat_map(move |labels| labels.written(offered))
+    }
+
     /// The members that are set, with the names they have under `unmapped`.
     fn members(&self) -> impl Iterator<Item = (&'static str, &'a str)> {
         [
@@ -405,7 +516,7 @@ impl std::fmt::Debug for AlertContext<'_> {
             shown.field(name, &value.is_some());
         }
         shown
-            .field("labels", &self.labels.map_or(0, AlertLabels::len))
+            .field("labels", &self.written_labels().count())
             .finish()
     }
 }
@@ -501,7 +612,7 @@ impl Alert<'_> {
     ///
     /// A value that [`context_value_fits`] refuses is left out. Values taken
     /// from a request must already have been through
-    /// [`screen_context_value`]: this method has no matcher.
+    /// [`AlertContext::screened`]: this method has no matcher.
     pub fn to_ocsf_with_context(
         &self,
         verdict_reference: Option<&str>,
@@ -538,11 +649,12 @@ impl Alert<'_> {
                 unmapped[name] = json!(value);
             }
         }
-        if let Some(labels) = context.labels.filter(|labels| !labels.is_empty()) {
-            let labels = labels
-                .iter()
-                .map(|(key, value)| (key.to_owned(), json!(value)));
-            unmapped["labels"] = serde_json::Value::Object(labels.collect());
+        let labels: serde_json::Map<_, _> = context
+            .written_labels()
+            .map(|(key, value)| (key.to_owned(), json!(value)))
+            .collect();
+        if !labels.is_empty() {
+            unmapped["labels"] = serde_json::Value::Object(labels);
         }
         let mut analytic_uid = "decode-budget";
         if let Finding::Token {
@@ -843,6 +955,27 @@ mod tests {
             ("nul\0", false),
             ("del\u{7f}", false),
             ("c1\u{85}", false),
+            ("c1\u{80}", false),
+            ("c1\u{9f}", false),
+            ("cr\r", false),
+            ("esc\u{1b}[0m", false),
+            ("line\u{2028}separator", false),
+            ("paragraph\u{2029}separator", false),
+            ("override\u{202e}txt", false),
+            ("embed\u{202a}", false),
+            ("isolate\u{2066}", false),
+            ("pop\u{2069}", false),
+            ("zero\u{200b}width", false),
+            ("mark\u{200f}", false),
+            ("joiner\u{2060}", false),
+            ("invisible\u{2064}", false),
+            ("bom\u{feff}", false),
+            ("arabic\u{61c}mark", false),
+            ("no-break\u{a0}space", true),
+            ("soft\u{ad}hyphen", true),
+            ("before\u{200a}the-range", true),
+            ("after\u{2010}the-range", true),
+            ("after\u{206a}the-range", true),
         ] {
             assert_eq!(context_value_fits(value), fits, "{} bytes", value.len());
             let context = AlertContext::new().session_id(Some(value));
@@ -895,6 +1028,155 @@ mod tests {
         let unfinished = "QUJD".repeat(40);
         assert!(!matches!(tight.scan(unfinished.as_bytes()), Verdict::Allow));
         assert_eq!(screen_context_value(&tight, &unfinished), None);
+    }
+
+    /// The token in two halves, neither of which is the token.
+    fn halves() -> (&'static str, &'static str) {
+        TOKEN.split_at(TOKEN.len() / 2)
+    }
+
+    /// The `unmapped` object of an alert with `context`.
+    fn unmapped_of(context: &AlertContext<'_>) -> Value {
+        let line = bare().to_ocsf_with_context(None, context);
+        assert!(!line.contains(TOKEN), "the token is in the alert");
+        let event: Value = serde_json::from_str(&line).unwrap();
+        event["unmapped"].clone()
+    }
+
+    /// Whether `unmapped` has none of the caller-context members.
+    fn has_no_member(unmapped: &Value) -> bool {
+        [
+            "actor_id",
+            "source_application",
+            "session_id",
+            "model",
+            "agent_id",
+            "run_id",
+            "task_id",
+        ]
+        .iter()
+        .all(|name| unmapped.get(name).is_none())
+    }
+
+    #[test]
+    fn a_token_split_across_values_takes_all_request_context_out() {
+        let registry = Registry::from_token_list(TOKEN).unwrap();
+        let exact = Matcher::for_registry(&registry).unwrap();
+        let (first, second) = halves();
+        assert!(screen_context_value(&exact, first).is_some());
+        assert!(screen_context_value(&exact, second).is_some());
+
+        // Across two members that are written one after the other.
+        let context = AlertContext::new()
+            .actor_id(Some("user_made_up_01"))
+            .session_id(Some(first))
+            .model(Some(second))
+            .screened(&exact);
+        let unmapped = unmapped_of(&context);
+        assert!(has_no_member(&unmapped), "split across two members");
+
+        // Members with another between them do not join.
+        let context = AlertContext::new()
+            .session_id(Some(first))
+            .model(Some("made-up-model"))
+            .agent_id(Some(second))
+            .screened(&exact);
+        let unmapped = unmapped_of(&context);
+        assert!(
+            unmapped.get("session_id").is_some() && unmapped.get("agent_id").is_some(),
+            "not split: a value lies between the halves"
+        );
+
+        // Across two labels, across a key and its value, and across a member
+        // and a label. Labels the operator set stay.
+        let (key, rest) = second.split_at(4);
+        assert!(label_key_fits(first) && label_key_fits(key), "the fixture");
+        for (member, offers) in [
+            (None, vec![("a", first), ("b", second)]),
+            (None, vec![(first, second)]),
+            (Some(first), vec![(key, rest)]),
+        ] {
+            let mut labels = AlertLabels::new();
+            labels.set("env", "prod").unwrap();
+            for (key, value) in &offers {
+                // "a" then the second half, or "b" then it, is no token.
+                labels.offer(&exact, key, value);
+            }
+            assert!(labels.len() == offers.len() + 1, "each passes alone");
+            let context = AlertContext::new()
+                .task_id(member)
+                .labels(&labels)
+                .screened(&exact);
+            let joined_is_token = member.is_some() || offers.len() == 1;
+            let unmapped = unmapped_of(&context);
+            if joined_is_token {
+                assert!(has_no_member(&unmapped), "the members go");
+                assert!(
+                    unmapped["labels"] == json!({"env": "prod"}),
+                    "only the set label stays"
+                );
+            } else {
+                // "a", half, "b", half: the key "b" lies between the halves.
+                assert!(
+                    unmapped["labels"].as_object().unwrap().len() == 3,
+                    "not split: a key lies between the halves"
+                );
+            }
+        }
+
+        // Two labels whose values join: the first key sorts before the
+        // second, whose key is the second half's start.
+        let mut labels = AlertLabels::new();
+        labels.offer(&exact, "0", first);
+        labels.offer(&exact, key, rest);
+        assert!(labels.len() == 2, "each passes alone");
+        let context = AlertContext::new().labels(&labels).screened(&exact);
+        assert!(
+            unmapped_of(&context).get("labels").is_none(),
+            "split across two labels"
+        );
+
+        // What is set after the call is the operator's and is not touched.
+        let context = AlertContext::new()
+            .session_id(Some(first))
+            .model(Some(second))
+            .screened(&exact)
+            .agent_id(Some("build-fixer"));
+        let unmapped = unmapped_of(&context);
+        assert!(unmapped.get("session_id").is_none() && unmapped.get("model").is_none());
+        assert_eq!(unmapped["agent_id"], "build-fixer");
+
+        // Nothing split: nothing changes.
+        let mut labels = AlertLabels::new();
+        labels.offer(&exact, "ticket", "made-up-41");
+        let context = AlertContext::new()
+            .actor_id(Some("user_made_up_01"))
+            .session_id(Some("session-41"))
+            .labels(&labels);
+        assert!(context.screened(&exact) == context);
+    }
+
+    #[test]
+    fn a_hashed_manifest_screens_context_too() {
+        let registry = Registry::from_token_list(TOKEN).unwrap();
+        let manifest = registry
+            .to_hashed_manifest(&crate::hashed::Salt::new([1; 32]))
+            .unwrap();
+        let hashed = Registry::from_manifest(manifest.as_bytes()).unwrap();
+        assert!(hashed.is_hashed());
+        let matcher = Matcher::for_registry(&hashed).unwrap();
+        assert!(screen_context_value(&matcher, "session-41").is_some());
+        assert!(screen_context_value(&matcher, &format!("s-{TOKEN}")).is_none());
+        let mut labels = AlertLabels::new();
+        labels.offer(&matcher, "note", TOKEN);
+        labels.offer(&matcher, TOKEN, "v");
+        assert!(labels.is_empty(), "a token in a label");
+        let (first, second) = halves();
+        let context = AlertContext::new()
+            .session_id(Some(first))
+            .model(Some(second))
+            .screened(&matcher);
+        assert!(has_no_member(&unmapped_of(&context)), "a split token");
     }
 
     fn labels_of(context: &AlertContext<'_>) -> Value {
@@ -1004,9 +1286,19 @@ mod tests {
             label_key_fits(TOKEN),
             "the key is dropped for the token, not its form"
         );
-        let shown: Vec<_> = labels.iter().collect();
-        assert_eq!(shown.len(), 2);
-        assert_eq!(shown, [("env", "prod"), ("ticket", "made-up-41")]);
+        // Counted and compared without `assert_eq`: a failure must not print
+        // what a label holds.
+        assert!(labels.len() == 2, "only the set label and the clean offer");
+        assert!(
+            labels
+                .iter()
+                .eq([("env", "prod"), ("ticket", "made-up-41")]),
+            "the two clean labels, unchanged"
+        );
+        // Only the first offer of a key counts, kept or not.
+        labels.offer(&exact, "note", "clean");
+        labels.offer(&exact, "lines", "clean");
+        assert!(labels.len() == 2, "a later offer of a dropped key");
         let line = bare().to_ocsf_with_context(None, &AlertContext::new().labels(&labels));
         assert!(!line.contains(TOKEN));
 
