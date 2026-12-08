@@ -686,9 +686,9 @@ impl Stream {
 }
 
 /// How many entries of `labels` are looked at, in iteration order. The rest
-/// are ignored, so the work on a huge mapping is bounded. The hook server
-/// looks at as many members of a request's metadata.
-const LABELS_LOOKED_AT: usize = 64;
+/// are ignored, so the work on a huge mapping is bounded. It is the core's
+/// bound, the one the hook server keeps to for a request's metadata.
+const LABELS_LOOKED_AT: usize = honeyhook_core::alert::MAX_LABELS_OFFERED;
 
 /// The text of a caller-context argument, or None if it is a `str` that is
 /// not valid UTF-8 (one with a lone surrogate, which `json.loads` can make).

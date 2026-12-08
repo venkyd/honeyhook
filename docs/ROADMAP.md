@@ -48,7 +48,7 @@ v0.1 and v0.2 were built and tagged as release candidates only. v0.3 is the firs
 **v0.3**
 
 - *A coverage report on a public trace set.* Not met. The committed report ([demo/coverage](../demo/coverage/README.md)) is on a synthetic trace set written for this project.
-- *The conformance suite passes.* Met: honeyhook passes all 436 cases (464 since spec 1.1 added the alert's caller context). Nobody outside this project has implemented the spec or run the suite.
+- *The conformance suite passes.* Met: honeyhook passes all 436 cases (490 since spec 1.1 added the alert's caller context). Nobody outside this project has implemented the spec or run the suite.
 - Also untested against the real thing: the Kubernetes planter (a stand-in `kubectl`, not a cluster), the trufflehog, detect-secrets and GitHub allowlist forms (only the gitleaks form was checked against the tool), and the converter for Claude Code transcripts (made-up transcript lines only). The four model-written kinds of tier 4 variant have not been reviewed by a person.
 
 ## Later

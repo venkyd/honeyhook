@@ -76,7 +76,7 @@ The hook takes four values from the request body: `actor.id` becomes `unmapped.a
 - **No agent, run or task.** Claude's request does not name them, so `agent_id`, `run_id` and `task_id` are absent here. Add what you know yourself with `--alert-label`. A host that runs its own agents supplies them at the gateway, the MCP proxy or through the Python package.
 - **No email address.** The request has the account's email address. The hook does not read it. Look the person up from `actor_id` where your records allow it.
 - **Claims, not proof.** These are what the request said. Claude Code asserts `session_id` itself, and `source.application` is advisory. Use them to find the record, and trust the record.
-- **Safe to log.** Each value is screened as the request was, and left out if it holds a token, is over 256 bytes, is empty or has a control character. A value is never cut short.
+- **Safe to log.** Each value is screened as the request was, and left out if it holds a token, is over 256 bytes, is empty or has a control, line-separator or invisible format character. The values that pass are screened once more joined together, and all left out if that finds a token, so a token cut in two across values is not written either. A value is never cut short. The verdict is sent before the alert is made, so none of this delays the reply.
 - **No cost to an allowed request.** The body is read for these values only when an alert is written.
 
 Dry-run alerts carry the same members. After a week of `--dry-run`, group the alerts by `unmapped.session_id` to see how many conversations would have been stopped, by `unmapped.source_application` to see which product they came through, and by `unmapped.actor_id` to see whose. With `jq`, over a file of alerts:
