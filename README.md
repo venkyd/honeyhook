@@ -4,7 +4,25 @@ A Rust library and hook server that block governed model requests containing pla
 
 **Status:** v0.3 release candidate. Pre-1.0: the library API and the command line may still change. The file formats and the verdict protocol are fixed by the [open spec](docs/spec/README.md), version 1.0.
 
-It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens), the reference hook server for Claude Inference hooks. Run with no extra options it behaves exactly as upstream does. What it adds:
+## Quickstart
+
+With Docker running and Compose installed, clone the repository and start the local demo.
+
+```sh
+git clone https://github.com/venkyd/honeyhook.git
+cd honeyhook
+./demo/run.sh
+```
+
+The first run builds the Docker image and can take a few minutes. The demo sends scripted traffic to the hook and shows it allowing a clean request and denying one that contains a planted decoy.
+
+![Honeyhook terminal demo running ./demo/run.sh. The hook returns ALLOW for a clean request and DENY for a request carrying decoy-001.](docs/assets/honeyhook-quickstart.gif)
+
+[Demo walkthrough](demo/README.md) · [CLI reference](#cli) · [Token lifecycle](#lifecycle)
+
+## What Honeyhook adds
+
+Honeyhook extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens), the reference hook server for Claude Inference hooks. With no extra options, it behaves like the upstream server.
 
 - **Decoding.** Finds a token behind JSON escapes, percent-encoding, base64 and hex, not only byte for byte.
 - **A dry-run mode**, to see what would be denied on real traffic before enforcing.
@@ -16,9 +34,7 @@ It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens)
 - **Signed and hashed manifests** (v0.2), so a server can check where its tokens came from and need not hold them.
 - **Alerts** (v0.2) in OCSF, and token reload without a restart.
 
-What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
-
-See the [one-command demo](demo/README.md), [architecture diagram](docs/DESIGN.md#parts), and [roadmap](honeyhook%20spec.md).
+[Changelog](CHANGELOG.md) · [Roadmap](honeyhook%20spec.md)
 
 ## How it works
 
@@ -27,6 +43,8 @@ See the [one-command demo](demo/README.md), [architecture diagram](docs/DESIGN.m
 3. If a request holds a planted token, the server returns a deny verdict. Claude blocks that request when enforcement is enabled.
 
 A match tells you the decoy appeared in screened traffic. The tool may already have read it. Use these tripwires alongside access controls that restrict what the agent can read.
+
+[Architecture diagram](docs/DESIGN.md#parts)
 
 ## What it catches, and what it does not
 
