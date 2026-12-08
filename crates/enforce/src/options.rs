@@ -8,6 +8,7 @@ use std::time::Duration;
 use honeyhook_alert::Target;
 use honeyhook_core::Limits;
 use honeyhook_core::Passes;
+use honeyhook_core::alert::AlertLabels;
 use honeyhook_core::signature::PublicKey;
 
 use crate::BudgetPolicy;
@@ -195,6 +196,26 @@ impl Options {
             .map_err(|e| format!("{key_path}: {e}"))?;
         Ok(TokenSource::signed(path, key))
     }
+}
+
+/// Takes the value of one `--alert-label key=value` option and sets that
+/// label in `labels`. The key is what comes before the first `=`.
+///
+/// A key or value that breaks the rules for a label, a key given twice, and
+/// more labels than an alert carries are refused, so that the program does
+/// not start. The message says which rule and does not repeat the value.
+pub fn add_alert_label(labels: &mut AlertLabels, option: &str) -> Result<(), String> {
+    let (key, value) = option
+        .split_once('=')
+        .ok_or("--alert-label needs key=value")?;
+    labels.set(key, value).map_err(|error| {
+        // A key that breaks the rules is not repeated either.
+        if honeyhook_core::alert::label_key_fits(key) {
+            format!("--alert-label {key}: {error}")
+        } else {
+            format!("--alert-label: {error}")
+        }
+    })
 }
 
 /// Parses the value of `--passes`: a comma-separated list of `json`,

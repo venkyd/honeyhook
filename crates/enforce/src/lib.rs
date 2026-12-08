@@ -14,7 +14,8 @@
 //!   through the program's implementation of [`Reloadable`].
 //! - [`ExpiryWatch`]: the log lines that warn ahead of a token's expiry date
 //!   and after it. An expired token is still matched.
-//! - [`Options`] and [`Flag`]: the command-line options the programs share.
+//! - [`Options`] and [`Flag`]: the command-line options the programs share,
+//!   and [`add_alert_label`] for `--alert-label`.
 //! - [`deny_reply`], [`refusal_reply`] and the wording that goes with them.
 //!
 //! Nothing here logs, opens a socket or starts a thread; [`today_utc`] is the
@@ -39,6 +40,7 @@ pub use expiry::today_utc;
 pub use options::DECODE_TIME;
 pub use options::Flag;
 pub use options::Options;
+pub use options::add_alert_label;
 pub use options::parse_passes;
 pub use reload::Reloadable;
 pub use reload::Reloader;

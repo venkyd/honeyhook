@@ -889,3 +889,55 @@ fn with_warnings_off_a_reloader_only_reloads() {
         )]
     );
 }
+
+#[test]
+fn an_alert_label_option_is_a_key_and_a_value() {
+    use honeyhook_core::alert::AlertLabels;
+
+    let mut labels = AlertLabels::new();
+    assert_eq!(add_alert_label(&mut labels, "env=prod"), Ok(()));
+    // The key ends at the first `=`.
+    assert_eq!(add_alert_label(&mut labels, "query=a=b"), Ok(()));
+    assert_eq!(
+        labels.iter().collect::<Vec<_>>(),
+        [("env", "prod"), ("query", "a=b")]
+    );
+    assert_eq!(
+        add_alert_label(&mut labels, "env").unwrap_err(),
+        "--alert-label needs key=value"
+    );
+    let long = "v".repeat(300);
+    for (option, says) in [
+        (
+            "env=test",
+            "--alert-label env: a label with this key has been set already",
+        ),
+        (
+            "Env=prod",
+            "--alert-label: a label key is 1 to 64 characters",
+        ),
+        ("=prod", "--alert-label: a label key is"),
+        (
+            "team=",
+            "--alert-label team: a label value is 1 to 256 bytes",
+        ),
+        ("team=a\tb", "--alert-label team: a label value is"),
+        (
+            &format!("team={long}"),
+            "--alert-label team: a label value is",
+        ),
+    ] {
+        let error = add_alert_label(&mut labels, option).unwrap_err();
+        assert!(error.starts_with(says), "{error}");
+        // What was given is not repeated, but for a key that is well formed.
+        assert!(!error.contains("Env") && !error.contains(&long), "{error}");
+    }
+    assert_eq!(labels.len(), 2);
+    for n in 0..14 {
+        assert_eq!(add_alert_label(&mut labels, &format!("k{n}=v")), Ok(()));
+    }
+    assert_eq!(
+        add_alert_label(&mut labels, "more=v").unwrap_err(),
+        "--alert-label more: an alert carries at most 16 labels"
+    );
+}
