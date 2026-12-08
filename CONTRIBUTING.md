@@ -6,7 +6,7 @@ Thanks for looking. honeyhook is pre-1.0 and has one maintainer, so small, focus
 
 - **A transform real tools produce that honeyhook misses.** Add it to the benchmark corpus (`bench/corpus.py`) so the miss shows on the scoreboard. That is useful even without a fix.
 - **A false positive.** A clean request that was denied, with the smallest input that shows it.
-- **Anything unclear in the draft spec** (`docs/spec`), especially if you tried to implement it.
+- **Anything unclear in the open spec** (`docs/spec`), especially if you tried to implement it.
 - Bugs and documentation fixes.
 
 For a larger change (a new enforcement point, a new pass, a format change), open an issue first so we can agree the shape before you write it.

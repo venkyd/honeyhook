@@ -1,6 +1,6 @@
 # Changelog
 
-Pre-1.0: the library API, the manifest format and the command line may change between minor versions.
+Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.0.
 
 ## 0.3.0 (in progress)
 

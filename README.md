@@ -2,7 +2,7 @@
 
 A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
 
-**Status:** v0.2 release candidate. Pre-1.0: the library API, the manifest format and the command line may still change.
+**Status:** v0.3 release candidate. Pre-1.0: the library API and the command line may still change. The file formats and the verdict protocol are fixed by the [open spec](docs/spec/README.md), version 1.0.
 
 It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens), the reference hook server for Claude Inference hooks. Run with no extra options it behaves exactly as upstream does. What it adds:
 
