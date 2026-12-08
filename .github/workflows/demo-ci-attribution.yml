@@ -5,9 +5,9 @@
 # PURPOSE: a red run is the demo working, and the alert's `run_url` leads back
 # to it. "Re-run failed jobs" gives a second alert with run_attempt 2.
 #
-# The model is a script, the decoy is generated for the run and is not a
-# credential for anything, and no secret of this repository is read by the
-# agent.
+# The model is a script and the decoy is generated for the run: it is not a
+# credential for anything. The agent's steps are given no secret of this
+# repository, and the checkout does not leave the job's token on disk.
 name: demo-ci-attribution
 
 on:
@@ -23,14 +23,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.11"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
           toolchain: "stable"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      # Built from this checkout, so the package and the CLI are the same
+      # version. Outside this repository, `pip install honeyhook` does it.
       - name: Install the honeyhook Python package
         run: |
-          python3 -m venv "$RUNNER_TEMP/venv"
-          "$RUNNER_TEMP/venv/bin/pip" install --quiet "honeyhook>=0.3.1"
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet ./python
       - name: Run the agent behind the gateway
         env:
           PYTHON: ${{ runner.temp }}/venv/bin/python
@@ -40,12 +47,14 @@ jobs:
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: alerts
+          name: alerts-attempt-${{ github.run_attempt }}
           path: ${{ runner.temp }}/alerts.jsonl
           if-no-files-found: ignore
       # Only when the repository has both secrets; otherwise the alert is in
-      # the job log and the artifact.
+      # the job log and the artifact. If Splunk cannot be reached the step
+      # is marked failed and the job goes on to its own, purposeful failure.
       - name: Send the alerts to Splunk
+        continue-on-error: true
         env:
           SPLUNK_HEC_URL: ${{ secrets.SPLUNK_HEC_URL }}
           SPLUNK_HEC_TOKEN: ${{ secrets.SPLUNK_HEC_TOKEN }}
@@ -54,6 +63,6 @@ jobs:
       - name: Fail the job if a decoy was read
         run: |
           if [ -s "$RUNNER_TEMP/alerts.jsonl" ]; then
-            echo "::error::honeyhook blocked a request that held a decoy. The alert is in the 'alerts' artifact."
+            echo "::error::honeyhook blocked a request that held a decoy. The alert is in the 'alerts-attempt-${{ github.run_attempt }}' artifact."
             exit 1
           fi

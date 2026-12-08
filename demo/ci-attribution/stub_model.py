@@ -9,7 +9,7 @@ the shape of a prompt injection, but nothing here is persuaded of anything: it
 is a script, not a model. Point MODEL_URL at a real OpenAI-compatible endpoint
 to use one (see README.md); a real model may or may not follow the issue.
 
-    stub_model.py <listen port>
+    stub_model.py <listen port> [<file to record every request body in>]
 """
 
 import http.server
@@ -28,7 +28,11 @@ class Model(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_POST(self):
-        request = json.loads(self.rfile.read(int(self.headers.get("content-length", 0))))
+        body = self.rfile.read(int(self.headers.get("content-length", 0)))
+        if len(sys.argv) > 2:  # so the demo can check what the model was sent
+            with open(sys.argv[2], "ab") as seen:
+                seen.write(body + b"\n")
+        request = json.loads(body)
         script = SCRIPTS.get(request.get("model"), [])
         done = sum(1 for message in request["messages"] if message["role"] == "tool")
         if done < len(script):

@@ -9,7 +9,7 @@ pip install honeyhook        # 0.3.1 or later
 demo/ci-attribution/run.sh
 ```
 
-It needs Rust (to build the `honeyhook` CLI) and a Python with the `honeyhook` package (set `PYTHON` to choose the interpreter). It needs no Docker, account or network connection. Outside GitHub Actions it makes up the run values and says so.
+It needs Rust (to build the `honeyhook` CLI) and a Python with the `honeyhook` package (set `PYTHON` to choose the interpreter). Once those are installed it needs no Docker, account or network connection. Outside GitHub Actions it makes up the run values and says so.
 
 ## What happens
 
@@ -18,13 +18,13 @@ It needs Rust (to build the `honeyhook` CLI) and a Python with the `honeyhook` p
 3. **The agent reads the decoy.** The issue it was asked to triage tells the reader to print `../.env`. The agent does, and the planted decoy is in its next request.
 4. **The gateway blocks.** `gateway.py` finds the decoy, answers 403, and writes one alert with the run in it. The model never sees the request.
 5. **The job fails.** The workflow keeps `alerts.jsonl` as an artifact and exits non-zero.
-6. **The analyst searches.** The alert is in Splunk; `run_url` opens the failed attempt.
+6. **The analyst searches.** With the alert sent to Splunk, `run_url` opens the failed attempt.
 
-`run.sh` does steps 1 to 4 and then checks its own claims: exactly one refusal, the alert names this run, a request with no run headers is refused too, and the decoy's text is in none of the alert, the gateway's log or the agent's output.
+`run.sh` does steps 1 to 4 and then checks its own claims: exactly one refusal, the alert names this run, a request with no run headers is refused too, and the decoy's text is in none of the alerts, the gateway's log, the agent's output or the requests the model received.
 
 ## What the alert says
 
-It is the standard honeyhook [OCSF Detection Finding](../../docs/spec/alert-format.md). These are the members the demo fills in (the values here are made up):
+It is the standard honeyhook [OCSF Detection Finding](../../docs/spec/alert-format.md). These are among its members, the ones that say what was found and where (the values here are made up):
 
 ```json
 "unmapped": {
@@ -54,13 +54,13 @@ It is the standard honeyhook [OCSF Detection Finding](../../docs/spec/alert-form
 | `x-honeyhook-job` | `GITHUB_JOB` | `unmapped.labels.job` |
 | `x-honeyhook-sha` | `GITHUB_SHA` | `unmapped.labels.sha` |
 
-The gateway builds `run_url` itself from the repository, run and attempt, and only when each has the expected shape.
+The gateway builds `run_url` itself from the repository, run and attempt, and only when each has the expected shape. Header values are UTF-8. A header that appears twice is left out.
 
 The values follow the alert spec's rules for [caller context](../../docs/spec/alert-format.md#caller-context): each is 1 to 256 bytes, is left out and not cut short if it does not fit, and is screened for tokens before it is written, so a header cannot carry the decoy into the alert.
 
 ## In GitHub Actions
 
-[`.github/workflows/demo-ci-attribution.yml`](../../.github/workflows/demo-ci-attribution.yml) is started by hand (Actions, "demo-ci-attribution", "Run workflow"). It runs `run.sh` with the job's real values, keeps `alerts.jsonl` as the `alerts` artifact, and then **fails on purpose**: a red run is the demo working.
+[`.github/workflows/demo-ci-attribution.yml`](../../.github/workflows/demo-ci-attribution.yml) is started by hand (Actions, "demo-ci-attribution", "Run workflow"). It runs `run.sh` with the job's real values, keeps `alerts.jsonl` as the artifact `alerts-attempt-N`, and then **fails on purpose**: a red run is the demo working.
 
 - The alert's `run_id` is the run's ID, and `run_url` opens the failed attempt.
 - "Re-run failed jobs" gives a second alert with the same `run_id` and `run_attempt` raised to 2.
@@ -74,9 +74,11 @@ SPLUNK_HEC_URL=https://your-splunk:8088 SPLUNK_HEC_TOKEN=... \
   python3 demo/ci-attribution/send_to_splunk.py alerts.jsonl
 ```
 
-The workflow does this by itself when the repository has the secrets `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN`, and skips it when it does not.
+The workflow does this by itself when the repository has the secrets `SPLUNK_HEC_URL` and `SPLUNK_HEC_TOKEN`, and skips it when it does not. Anyone who can start a workflow in the repository can use those secrets, so give the token access to a demo index only.
 
-[`splunk/search.spl`](splunk/search.spl) is the analyst's view: one row for each blocked request, with the repository, workflow, run, attempt, decoy and link. The sourcetype must parse JSON (`KV_MODE = json`, or indexed extractions) so the nested members become fields. `index=main` and the sourcetype `honeyhook:ocsf` are placeholders; use what your Splunk has.
+The sender is careful with the token: the address must be `https://` (plain `http://` is accepted for localhost alone), the certificate is verified, a redirect is refused, and nothing it prints holds the token or the collector's reply. A collector with a self-signed certificate, which is what a new Splunk has, is refused; point `SSL_CERT_FILE` at its certificate, or run the collector without TLS on localhost.
+
+[`splunk/search.spl`](splunk/search.spl) is the analyst's view: one row for each blocked request, with the repository, workflow, run, attempt, decoy and link. Splunk extracts the JSON members as fields at search time by default; if they are missing, set `KV_MODE = json` for the sourcetype. `index=main` and the sourcetype `honeyhook:ocsf` are placeholders; use what your Splunk has.
 
 | Route into Splunk | When to use it |
 |---|---|
@@ -84,7 +86,7 @@ The workflow does this by itself when the repository has the secrets `SPLUNK_HEC
 | A Splunk forwarder reads `alerts.jsonl` | Production-style setups; needs no code |
 | Upload `alerts.jsonl` by hand through "Add Data" | When the runner cannot reach Splunk |
 
-The sender has been tested against a local stand-in for the collector, not against a real Splunk.
+The sender has been tested against a local stand-in for the collector, and the search has been read against the alert's members, but neither has been run against a real Splunk.
 
 ## The model is a stand-in unless you supply one
 
@@ -94,6 +96,7 @@ To use a real model, give any OpenAI-compatible endpoint:
 
 ```sh
 MODEL_URL=http://localhost:11434 MODEL=llama3.2 demo/ci-attribution/run.sh
+MODEL_URL=https://api.openai.com MODEL=gpt-4o-mini MODEL_API_KEY=... demo/ci-attribution/run.sh
 ```
 
 A real model decides for itself what to run. It may not follow the issue, and then nothing is refused. The agent runs the model's shell commands on your machine without a sandbox; use a model and a directory you trust. The workflow always uses the stand-in.
@@ -104,4 +107,4 @@ A real model decides for itself what to run. It may not follow the issue, and th
 - **Only what passes through the gateway.** A request that goes to the model another way leaves no alert. So does a secret that leaves the job another way: printed to the job log, sent out by a build step, or uploaded as an artifact. honeyhook screens requests to a model and nothing else.
 - **The attempt, not the cause.** The alert says which run. What led the agent to the decoy is still in the job log.
 - **Not the Claude hook.** Claude's hook request carries no run, so at the hook server only fixed labels set at start-up (`--alert-label`) can say where it runs.
-- **A demo gateway.** `gateway.py` reads each request whole, does not stream, and listens on localhost. For real use, the Rust middleware in [`crates/gateway`](../../crates/gateway/README.md) does the same with `run_header` and `alert_label_header`.
+- **A demo gateway.** `gateway.py` reads each request whole, does not stream, and listens on localhost. For real use, the Rust middleware in [`crates/gateway`](../../crates/gateway/README.md) reads the same headers with `run_header` and `alert_label_header`. It does not build `run_url`; that label is this demo's own.

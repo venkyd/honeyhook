@@ -41,20 +41,35 @@ LABEL_HEADERS = {
     "x-honeyhook-job": "job",
     "x-honeyhook-sha": "sha",
 }
-REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+# An owner and a name as GitHub allows them; `.` and `..` are not names.
+REPOSITORY = re.compile(r"[A-Za-z0-9][A-Za-z0-9-]{0,38}/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}")
 NUMBER = re.compile(r"[0-9]+")
+
+
+def header(headers, name):
+    """A header's value as UTF-8 text, or None. As the Rust gateway does, a
+    header that appears twice or is not UTF-8 is left out."""
+    values = headers.get_all(name) or []
+    if len(values) != 1:
+        return None
+    try:
+        # http.server decodes header bytes as Latin-1; undo that.
+        return values[0].encode("latin-1").decode("utf-8") or None
+    except UnicodeError:
+        return None
 
 
 def run_context(headers):
     """What the request says about its run: (agent_id, run_id, labels)."""
-    labels = {label: headers[name] for name, label in LABEL_HEADERS.items() if headers.get(name)}
-    run_id = headers.get("x-honeyhook-run")
+    labels = {label: header(headers, name) for name, label in LABEL_HEADERS.items()}
+    labels = {label: value for label, value in labels.items() if value}
+    run_id = header(headers, "x-honeyhook-run")
     repository, attempt = labels.get("repository", ""), labels.get("run_attempt", "")
     # The link is built only from values of the expected shape, so that a
     # header cannot point it somewhere else.
     if run_id and NUMBER.fullmatch(run_id) and NUMBER.fullmatch(attempt) and REPOSITORY.fullmatch(repository):
         labels["run_url"] = f"https://github.com/{repository}/actions/runs/{run_id}/attempts/{attempt}"
-    return headers.get("x-honeyhook-agent"), run_id, labels
+    return header(headers, "x-honeyhook-agent"), run_id, labels
 
 
 class Gateway(http.server.BaseHTTPRequestHandler):
@@ -97,6 +112,8 @@ class Gateway(http.server.BaseHTTPRequestHandler):
                 return self.reply(response.status, response.read())
         except urllib.error.HTTPError as error:
             return self.reply(error.code, error.read())
+        except OSError:
+            return self.reply(502, b'{"error": {"message": "the model endpoint could not be reached", "type": "bad_gateway"}}')
 
 
 http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Gateway).serve_forever()

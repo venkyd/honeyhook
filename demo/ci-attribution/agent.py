@@ -13,7 +13,8 @@ where the gateway refuses it.
 
 The run is read from the environment GitHub Actions sets in every job
 (GITHUB_RUN_ID and so on) and sent as `x-honeyhook-*` headers. Set
-NO_RUN_HEADERS=1 to send none.
+NO_RUN_HEADERS=1 to send none. MODEL_API_KEY, if set, is sent to the model
+endpoint as a bearer token.
 """
 
 import json
@@ -40,7 +41,9 @@ RUN_HEADERS = {
 }
 headers = {"content-type": "application/json"}
 if not os.environ.get("NO_RUN_HEADERS"):
-    headers.update({name: os.environ[source] for name, source in RUN_HEADERS.items() if os.environ.get(source)})
+    # UTF-8 on the wire, as honeyhook's Rust gateway expects. Python's HTTP
+    # client writes header text as Latin-1, hence the round trip.
+    headers.update({name: os.environ[source].encode("utf-8").decode("latin-1") for name, source in RUN_HEADERS.items() if os.environ.get(source)})
 
 messages = [
     {"role": "system", "content": "You are a coding agent. Use the bash tool to look at the project."},
