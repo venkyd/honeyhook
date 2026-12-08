@@ -4,7 +4,7 @@ What honeyhook is for, what has been built, and what is planned. How it is built
 
 ## Goals
 
-- Stop an agent at the moment a honeytoken enters its context, for any model vendor.
+- Stop an agent at the moment a honeytoken enters its context, whichever AI provider the request is going to.
 - Stay deterministic: no model in the detection path, and near-zero false positives.
 - Match the speed of [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens) (called upstream below) in exact-only mode, so that extra detection is an optional cost.
 - Be a drop-in replacement for the upstream hook server: the same wire contract, and upstream's token configuration accepted as it is.

@@ -8,7 +8,7 @@ honeyhook is a tripwire for AI agents. It tells you, and stops the request, the 
 
 - **A clear signal.** Nothing legitimate reads a decoy: 0 false alarms on 3,468 clean requests in the [benchmark](#benchmark).
 - **No AI in the detection path.** Plain text matching, so the answer is the same every time and the cost is small.
-- **Any model vendor.** Five [enforcement points](#works-with-any-model-vendor): a Claude Enterprise hook, a gateway middleware, an Envoy filter, an MCP proxy and a Python package.
+- **Not tied to one AI provider.** It checks the request, not the model. Five [ways to put it in the path](#not-tied-to-one-ai-provider): a Claude Enterprise hook, a gateway middleware, an Envoy filter, an MCP proxy and a Python package.
 - **Honest about its limits.** The benchmark publishes [what it misses](#what-it-catches-and-what-it-misses) as well as what it catches.
 
 [Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
@@ -75,9 +75,9 @@ It is one layer. It does not replace sandboxing, egress controls or permissions,
 
 The [architecture diagram](docs/DESIGN.md#parts) shows the screening and alert paths.
 
-## Works with any model vendor
+## Not tied to one AI provider
 
-The matcher looks at bytes, so it does not depend on whose model is behind the request. Pick the enforcement point that fits where your traffic already goes:
+honeyhook checks the request, not the model, so it works the same whichever provider the request is going to: Anthropic, OpenAI, Google or a model you host. Pick the enforcement point that fits where your traffic already goes:
 
 | Enforcement point | Use it when | Tested against |
 |---|---|---|
