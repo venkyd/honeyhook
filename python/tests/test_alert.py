@@ -227,6 +227,66 @@ def test_screening_uses_the_passes_of_the_verdicts_matcher(exact: Matcher, decod
     assert unmapped["labels"] == {"env": "prod"}
 
 
+def test_a_request_reference_that_holds_a_token_is_left_out(exact: Matcher, decoding: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    event = json.loads(line_of(verdict, request_reference="req_123", model="example-model"))
+    assert event["metadata"]["correlation_uid"] == "req_123"
+    for reference in (TOKEN, "req-" + TOKEN + "-1"):
+        line = line_of(verdict, request_reference=reference, model="example-model")
+        assert TOKEN not in line
+        event = json.loads(line)
+        assert "correlation_uid" not in event["metadata"]
+        # Nothing else goes with it.
+        assert event["unmapped"]["model"] == "example-model"
+        assert event["metadata"]["uid"] == "u"
+        # The opt-out writes it as given.
+        assert TOKEN in line_of(verdict, request_reference=reference, screen=False)
+    # The passes of the verdict's matcher, and no rule of form or length.
+    encoded = base64.b64encode(b"x" + TOKEN.encode()).decode()
+    assert encoded in line_of(verdict, request_reference=encoded)
+    assert encoded not in line_of(decoding.scan(TOKEN.encode()), request_reference=encoded)
+    odd = "r" * 5000 + " \u2028\n"
+    assert json.loads(line_of(verdict, request_reference=odd))["metadata"]["correlation_uid"] == odd
+    assert json.loads(line_of(verdict, request_reference=""))["metadata"]["correlation_uid"] == ""
+    # A verdict from a stream, and one for a body that was not fully screened.
+    stream = exact.stream()
+    stream.push(TOKEN.encode())
+    assert TOKEN not in line_of(stream.finish(), request_reference=TOKEN)
+
+
+@pytest.mark.parametrize("screen", [True, False])
+@pytest.mark.parametrize("reference", ["req\udc80", "\ud800", "r-" + TOKEN + "\udfff"], ids=["tail", "high", "token"])
+def test_a_request_reference_with_a_lone_surrogate_is_left_out(exact: Matcher, reference: str, screen: bool) -> None:
+    line = line_of(exact.scan(TOKEN.encode()), request_reference=reference, model="example-model",
+                   screen=screen)
+    assert TOKEN not in line
+    event = json.loads(line)
+    assert "correlation_uid" not in event["metadata"]
+    assert event["unmapped"]["model"] == "example-model"
+
+
+def test_a_request_reference_must_be_a_str(exact: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    for bad in (7, TOKEN.encode(), [TOKEN]):
+        with pytest.raises(TypeError, match="^'(int|bytes|list)' object is not an instance of 'str'$") as raised:
+            ocsf_alert(verdict, **ARGUMENTS, request_reference=bad)  # type: ignore[arg-type]
+        assert TOKEN not in str(raised.value) and TOKEN not in repr(raised.value.args)
+
+
+@pytest.mark.parametrize("name", ["uid", "enforcement_point"])
+def test_a_lone_surrogate_in_the_hosts_own_values_is_a_value_error(exact: Matcher, name: str) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    arguments = {**ARGUMENTS, name: TOKEN + "\udc80"}
+    with pytest.raises(ValueError, match=f"^{name} is not valid UTF-8") as raised:
+        ocsf_alert(verdict, **arguments)
+    # Not the UnicodeEncodeError that would carry the value.
+    assert type(raised.value) is ValueError
+    assert TOKEN not in str(raised.value) and TOKEN not in repr(raised.value.args)
+    assert raised.value.__cause__ is None and raised.value.__context__ is None
+    with pytest.raises(TypeError):
+        ocsf_alert(verdict, **{**ARGUMENTS, name: 7})  # type: ignore[arg-type]
+
+
 def test_another_matcher_cannot_be_used_by_mistake(exact: Matcher) -> None:
     # A matcher over other tokens would find nothing in these values. There
     # is no way to hand one in: the verdict's own matcher is used.

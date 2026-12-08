@@ -243,10 +243,17 @@ def ocsf_alert(
     Finding, the same event the Rust enforcement points emit.
 
     Returns None for an allowed verdict, which needs no alert. The event names
-    the token by its id. `uid`, `enforcement_point` and `request_reference`
-    are written as given, so do not pass text from the request body in them.
-    The caller context below is screened first, so with the default
-    `screen=True` it brings no token the verdict's matcher can find.
+    the token by its id. `uid` and `enforcement_point` are the host's own
+    values and are written as given. `request_reference` and the caller
+    context below come from the request and are screened first, so with the
+    default `screen=True` they bring no token the verdict's matcher can find.
+    
+    `request_reference` is the request's own id, written as
+    `metadata.correlation_uid`. With `screen=True` it is scanned with the
+    verdict's matcher and left out unless the verdict is an allow, as the
+    Rust enforcement points do; with `screen=False` it is written as given.
+    Either way it is left out, and nothing is raised, if it is not valid
+    UTF-8 (a lone surrogate).
 
     `outcome` says what the host did with the request: `denied`, `allowed`
     (it went ahead although something was found, because the host fails open)
@@ -282,6 +289,7 @@ def ocsf_alert(
 
     Raises TypeError if a value is not a str, `labels` is not a mapping, or
     a key or value among its first 64 entries is not a str; the message
-    names the type and never the value. Raises ValueError for an unknown
+    names the type and never the value. Raises ValueError, naming only the
+    argument, if `uid` or `enforcement_point` is not valid UTF-8. Raises ValueError for an unknown
     `outcome` or a negative `time_ms`.
     """

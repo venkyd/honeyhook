@@ -11,8 +11,9 @@
 //!
 //! Token text never reaches a `repr` or an exception message, and the one
 //! way to read it from Python is the explicit `Verdict.reveal_token()`. An
-//! alert holds what the caller passes to `ocsf_alert`: the caller context is
-//! screened with the verdict's own matcher first, unless the caller opts out.
+//! alert holds what the caller passes to `ocsf_alert`: the request reference
+//! and the caller context are screened with the verdict's own matcher first,
+//! unless the caller opts out.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -707,6 +708,18 @@ fn context_text<'a>(value: &'a Bound<'_, PyAny>, what: &str) -> PyResult<Option<
     Ok(text.to_str().ok())
 }
 
+/// The text of `uid` or `enforcement_point`, which are the host's own. One
+/// that is not valid UTF-8 is the host's mistake and an error, but a
+/// `ValueError` that names the argument only: the `UnicodeEncodeError` it
+/// stands in for would carry the whole value.
+fn host_text<'a>(value: &'a Bound<'_, PyString>, what: &str) -> PyResult<&'a str> {
+    value.to_str().map_err(|_| {
+        PyValueError::new_err(format!(
+            "{what} is not valid UTF-8: it holds a lone surrogate"
+        ))
+    })
+}
+
 /// As `context_text`, for an argument that may be None or left out.
 fn context_member<'a>(
     value: Option<&'a Bound<'_, PyAny>>,
@@ -748,10 +761,17 @@ fn label_entries<'py>(
 /// Finding, the same event the Rust enforcement points emit.
 ///
 /// Returns None for an allowed verdict, which needs no alert. The event names
-/// the token by its id. `uid`, `enforcement_point` and `request_reference`
-/// are written as given, so do not pass text from the request body in them.
-/// The caller context below is screened first, so with the default
-/// `screen=True` it brings no token the verdict's matcher can find.
+/// the token by its id. `uid` and `enforcement_point` are the host's own
+/// values and are written as given. `request_reference` and the caller
+/// context below come from the request and are screened first, so with the
+/// default `screen=True` they bring no token the verdict's matcher can find.
+///
+/// `request_reference` is the request's own id, written as
+/// `metadata.correlation_uid`. With `screen=True` it is scanned with the
+/// verdict's matcher and left out unless the verdict is an allow, as the
+/// Rust enforcement points do; with `screen=False` it is written as given.
+/// Either way it is left out, and nothing is raised, if it is not valid
+/// UTF-8 (a lone surrogate).
 ///
 /// `outcome` says what the host did with the request: `denied`, `allowed`
 /// (it went ahead although something was found, because the host fails open)
@@ -787,16 +807,18 @@ fn label_entries<'py>(
 ///
 /// Raises TypeError if a value is not a str, `labels` is not a mapping, or
 /// a key or value among its first 64 entries is not a str; the message
-/// names the type and never the value.
+/// names the type and never the value. Raises ValueError, naming only the
+/// argument, if `uid` or `enforcement_point` is not valid UTF-8.
 #[pyfunction]
 #[pyo3(signature = (verdict, *, uid, enforcement_point, outcome, request_reference=None, time_ms=None, actor_id=None, source_application=None, session_id=None, model=None, agent_id=None, run_id=None, task_id=None, labels=None, screen=true))]
 #[allow(clippy::too_many_arguments)]
 fn ocsf_alert(
+    py: Python<'_>,
     verdict: &Verdict,
-    uid: &str,
-    enforcement_point: &str,
+    uid: &Bound<'_, PyString>,
+    enforcement_point: &Bound<'_, PyString>,
     outcome: &str,
-    request_reference: Option<&str>,
+    request_reference: Option<&Bound<'_, PyAny>>,
     time_ms: Option<i64>,
     actor_id: Option<&Bound<'_, PyAny>>,
     source_application: Option<&Bound<'_, PyAny>>,
@@ -808,6 +830,22 @@ fn ocsf_alert(
     labels: Option<&Bound<'_, PyAny>>,
     screen: bool,
 ) -> PyResult<Option<String>> {
+    let uid = host_text(uid, "uid")?;
+    let enforcement_point = host_text(enforcement_point, "enforcement_point")?;
+    // None too for a reference that is not UTF-8: it is left out.
+    let request_reference = match request_reference {
+        Some(reference) => match reference.cast::<PyString>() {
+            Ok(text) => text.to_str().ok(),
+            // The words 0.3.0 raised this with.
+            Err(_) => {
+                let name = type_name(reference);
+                return Err(PyTypeError::new_err(format!(
+                    "'{name}' object is not an instance of 'str'"
+                )));
+            }
+        },
+        None => None,
+    };
     // The form and the screening of every value are the core's: here the
     // arguments are only turned into text.
     let mut context = AlertContext::new()
@@ -868,6 +906,19 @@ fn ocsf_alert(
     if let Some(matcher) = matcher {
         context = context.screened(matcher);
     }
+    // The request's id is screened as the hook server and the gateway screen
+    // it: scanned, with no rule of form, and left out unless the verdict is
+    // an allow. It has no length limit, so the GIL is released for the scan.
+    let request_reference = request_reference.filter(|reference| {
+        matcher.is_none_or(|matcher| {
+            py.detach(|| {
+                matches!(
+                    matcher.scan(reference.as_bytes()),
+                    honeyhook_core::Verdict::Allow
+                )
+            })
+        })
+    });
     let alert = Alert {
         time_ms,
         uid,
