@@ -58,7 +58,7 @@ None of this is built.
 | Item | What it is |
 |---|---|
 | CI scope tests | A pytest plugin and a GitHub Action that run an agent on its normal tasks with decoys planted, and fail the build if it reads one |
-| Compliance evidence pack | A generated report of tokens planted, coverage percentage, fire drills passed and denies, mapped to control frameworks |
+| Compliance evidence pack | A generated report of tokens planted, coverage percentage and denies, mapped to control frameworks |
 | Evasion challenge | A public contest to get a token past the detector; accepted bypasses join the benchmark corpus |
 
 Exit criteria: scope tests run in a sample CI pipeline; a first evidence report is generated; the challenge is open, and accepted bypasses feed the corpus.
@@ -82,7 +82,6 @@ Not scheduled, and not built.
 **Tokens and placement**
 
 - Token shapes that look like a JWT or a hostname. Today a token is letters and digits after an optional prefix.
-- Fire drills: a scheduled synthetic read that proves the whole path, from plant to alert, still works.
 - Tamper alerts: an event when a planted token is removed or changed. Today `honeyhook verify` reports this when it is run.
 - Placement recommender: go further than the suggestions `honeyhook coverage` makes now.
 - Data-copy tracing: a unique token per shared copy of a dataset or document.
