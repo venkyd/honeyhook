@@ -1,0 +1,773 @@
+{
+  "spec": "1.0",
+  "area": "placement",
+  "about": "Reading a placement file: placement-format.md.",
+  "groups": [
+    {
+      "group": "valid",
+      "needs": [
+        "placement"
+      ],
+      "about": "Placement files a reader must load.",
+      "request": {
+        "op": "load-placements"
+      },
+      "cases": [
+        {
+          "name": "minimal",
+          "about": "id, surface and location.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "no-placements",
+          "about": "A placement file may hold none.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": []
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 0
+          }
+        },
+        {
+          "name": "file-with-key-and-format",
+          "about": "A file placement that says how the token is written.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "key": "AWS_SECRET_ACCESS_KEY",
+                    "format": "value"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "key-name-with-value",
+          "about": "The token as the name, with something stored against it.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "format": "key-name",
+                    "value": "1"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "kubernetes",
+          "about": "A key of a Secret.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "k8s-01",
+                    "surface": "kubernetes",
+                    "location": "payments/app-secrets",
+                    "key": "api-key"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "command",
+          "about": "A command placement with all three commands.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "vault-01",
+                    "surface": "command",
+                    "location": "secret/data/app",
+                    "command": [
+                      "./plant.sh",
+                      "--path",
+                      "secret/data/app"
+                    ],
+                    "check": [
+                      "./check.sh"
+                    ],
+                    "remove": [
+                      "./remove.sh"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "one-token-in-two-places",
+          "about": "The same id may be placed more than once.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  },
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "backup/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 2
+          }
+        },
+        {
+          "name": "surface-with-no-planter",
+          "about": "A surface this document does not define still loads: it is a record for people.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "wiki",
+                    "location": "https://wiki.example.invalid/page"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "empty-optional-strings",
+          "about": "key, format and value may be empty strings when read; a planter judges them later.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "key": "",
+                    "value": ""
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        }
+      ]
+    },
+    {
+      "group": "refused",
+      "needs": [
+        "placement"
+      ],
+      "about": "Placement files a reader must refuse.",
+      "request": {
+        "op": "load-placements"
+      },
+      "cases": [
+        {
+          "name": "not-json",
+          "about": "Not JSON.",
+          "request": {
+            "placements": {
+              "text": "placements:"
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "top-level-array",
+          "about": "The document is an object.",
+          "request": {
+            "placements": {
+              "json": [
+                {
+                  "id": "env-prod-01",
+                  "surface": "file",
+                  "location": "config/.env"
+                }
+              ]
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "unknown-top-level-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ],
+                "comment": "made up"
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "version-missing",
+          "about": "version is required.",
+          "request": {
+            "placements": {
+              "json": {
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "version-2",
+          "about": "Any version but 1 is refused.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 2,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "placements-missing",
+          "about": "placements is required.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "placements-an-object",
+          "about": "placements is an array.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": {
+                  "a": {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                }
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "entry-a-string",
+          "about": "An entry is an object.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  "config/.env"
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "unknown-entry-field",
+          "about": "Unknown fields are refused.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "owner": "made up"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "token-in-an-entry",
+          "about": "A placement file holds no token text: token is not a field.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "token": "hk_conformance_fixture_0001_not_a_secret"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret"
+          ]
+        },
+        {
+          "name": "id-missing",
+          "about": "id is required.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "id-empty",
+          "about": "id must not be empty.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "surface-missing",
+          "about": "surface is required.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "surface-empty",
+          "about": "surface must not be empty.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-missing",
+          "about": "location is required.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-a-number",
+          "about": "location is a string.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": 7
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "key-a-number",
+          "about": "key is a string.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "key": 7
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "format-a-list",
+          "about": "format is a string.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "format": [
+                      "value"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "value-null",
+          "about": "value, when present, is a string.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "value": null
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "command-a-string",
+          "about": "A command is a list of arguments, never a line for a shell to split.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": "./plant.sh --path x"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "command-empty",
+          "about": "A command names a program.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": []
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "command-with-a-number",
+          "about": "Every argument is a string.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": [
+                      "./plant.sh",
+                      7
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "command-program-empty",
+          "about": "The program's name must not be empty.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": [
+                      "",
+                      "x"
+                    ]
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "check-a-string",
+          "about": "check is a list of arguments.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": [
+                      "./plant.sh"
+                    ],
+                    "check": "./check.sh"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "remove-empty",
+          "about": "remove, when present, names a program.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "command",
+                    "location": "config/.env",
+                    "command": [
+                      "./plant.sh"
+                    ],
+                    "remove": []
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        }
+      ]
+    }
+  ]
+}

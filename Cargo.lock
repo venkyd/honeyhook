@@ -497,10 +497,16 @@ name = "honeyhook-cli"
 version = "0.3.0"
 dependencies = [
  "base64",
+ "bytes",
  "getrandom 0.4.3",
  "honeyhook-core",
+ "honeyhook-enforce",
+ "honeyhook-gateway",
+ "http",
+ "http-body",
  "serde_json",
  "sha1",
+ "tower",
 ]
 
 [[package]]

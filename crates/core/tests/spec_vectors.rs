@@ -1,7 +1,7 @@
 // Copyright 2026 The honeyhook authors
 // SPDX-License-Identifier: Apache-2.0
 
-//! Checks the test vectors of the draft open spec (docs/spec) against this
+//! Checks the test vectors of the open spec (docs/spec) against this
 //! implementation, so that the documents and the code cannot drift apart.
 //!
 //! To write the vectors again after a deliberate format change:

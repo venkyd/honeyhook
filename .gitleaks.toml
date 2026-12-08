@@ -14,4 +14,7 @@ regexes = [
     '''whsec_ZGVtby1vbmx5LW5vdC1hLXJlYWwtc2VjcmV0''',
     '''s3cr3t-decoy-valu''',
     '''bXktc2VjcmV0LWtleQ==''',
+    # The public key of the spec's test vectors (docs/spec/vectors/public-key.txt),
+    # as the conformance cases give it under "key". A public key, of a published seed.
+    '''iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w''',
 ]

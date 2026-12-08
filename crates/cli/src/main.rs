@@ -124,6 +124,11 @@ fn run(args: Vec<String>, out: &mut String) -> Result<u8, String> {
         Some("revoke") => rotate::revoke_command(args, out),
         Some("status") => status::status_command(args, out),
         Some("allowlist") => allowlist::allowlist_command(args, out),
+        // Only in a build with the `conformance` feature; see that module.
+        #[cfg(feature = "conformance")]
+        Some("conformance-adapter") => {
+            conformance::serve(std::io::stdin().lock(), std::io::stdout().lock()).map(|()| 0)
+        }
         _ => Err(usage()),
     }
 }
@@ -696,6 +701,8 @@ fn civil_date(days: i64) -> String {
 }
 
 mod allowlist;
+#[cfg(any(test, feature = "conformance"))]
+mod conformance;
 mod lifecycle;
 mod plant;
 mod rotate;

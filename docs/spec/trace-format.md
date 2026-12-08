@@ -1,8 +1,10 @@
-# Trace format (draft 1)
+# Trace format (1.0)
+
+Part of the [honeyhook open spec](README.md), version 1.0. The versioning policy is in the README.
 
 A trace is a record of what an agent's tools read during one or more runs. `honeyhook coverage` replays traces against a placement file to report which planted tokens the runs would have reached. The format is small on purpose: it can be written from ordinary agent logs by a short script, and it holds no tool output.
 
-A trace is a UTF-8 text file in JSON Lines: one JSON object per line, one line per tool call. Blank lines are ignored. By convention the file name ends in `.jsonl`.
+A trace is a UTF-8 text file in JSON Lines: one JSON object per line, one line per tool call. Lines end with a line feed; the last need not. Blank lines, and lines of white space only, are ignored, and are still counted when a line is numbered. A file with no records is a valid trace. By convention the file name ends in `.jsonl`.
 
 ```json
 {"version":1,"run":"fix-cart-test","seq":1,"tool":"Read","args":{"file_path":"src/cart.py"},"reads":[{"path":"src/cart.py","kind":"file"}]}
@@ -15,16 +17,16 @@ A trace is a UTF-8 text file in JSON Lines: one JSON object per line, one line p
 
 | Field | Required | Meaning |
 |---|---|---|
-| `version` | yes | The number `1`, on every record. A reader must refuse any other value. |
+| `version` | yes | The whole number `1`, on every record. A reader must refuse any other value, and a record without it. |
 | `run` | yes | Names the run (a session, a task, a conversation) the call belongs to. 1 to 128 bytes, no control characters. |
-| `seq` | yes | The call's position in its run: a whole number, 0 or more. Within a run each record's `seq` must be greater than the one before it. Gaps are allowed. |
+| `seq` | yes | The call's position in its run: a whole number, 0 or more. Within a run each record's `seq` must be greater than the one before it; a reader must refuse a record whose `seq` is not. Gaps are allowed. |
 | `tool` | yes | The tool's name as the agent called it. 1 to 128 bytes, no control characters. |
 | `args` | no | The call's arguments: a JSON object, as logged. A reader must not need it to judge the call, and must not repeat it in output: arguments can hold anything, a token's text included. |
-| `time` | no | When the call was made: a string, RFC 3339 by preference. Informational. |
-| `reads` | no | An array of the paths the call read; see "Read". Absent means empty. |
-| `opaque` | no | `true` when what the call read cannot be known from the log; see "Opaque calls". Absent means `false`. |
+| `time` | no | When the call was made: a string, RFC 3339 by preference. Informational: a reader checks only that it is a string. |
+| `reads` | no | An array of the paths the call read, each an object; see "Read". Absent means empty. |
+| `opaque` | no | `true` or `false`: `true` when what the call read cannot be known from the log; see "Opaque calls". Absent means `false`. |
 
-A reader must refuse a record with any other field, and a read with any field not listed below. Unknown fields are refused, not ignored, so that a misspelt field cannot silently change what a record means.
+A reader must refuse a record with any other field, and a read with any field not listed below for its `kind`: `entries` on a file read, or `lines` on a listing, is an unknown field. Unknown fields are refused, not ignored, so that a misspelt field cannot silently change what a record means.
 
 Records of several runs may share a file, in any interleaving, and a run may continue in a later file; the `seq` rule holds across the files given to one reader.
 
@@ -45,10 +47,10 @@ A read is recorded for the path the tool was asked for, whether or not the read 
 
 | Field | Required | Meaning |
 |---|---|---|
-| `bytes` | no | `[start, end]`: the call returned the file's bytes from offset `start` up to, not including, `end`. `start` ≤ `end`. |
-| `size` | no | The file's size in bytes when it was read. |
-| `lines` | no | `[first, last]`: the call returned lines `first` to `last`, counted from 1, both included. 1 ≤ `first` ≤ `last`. |
-| `total_lines` | no | The number of lines in the file when it was read. |
+| `bytes` | no | `[start, end]`, exactly two whole numbers: the call returned the file's bytes from offset `start` up to, not including, `end`. 0 ≤ `start` ≤ `end`. |
+| `size` | no | The file's size in bytes when it was read: a whole number, 0 or more. |
+| `lines` | no | `[first, last]`, exactly two whole numbers: the call returned lines `first` to `last`, counted from 1, both included. 1 ≤ `first` ≤ `last`. |
+| `total_lines` | no | The number of lines in the file when it was read: a whole number, 0 or more. |
 
 - **No `bytes` and no `lines` means the whole file was returned.** A writer that knows the read was partial must record a range; one that does not know how much was returned must not record the read at all, and should mark the call opaque.
 - A writer should record whichever range its log supports, and `size` or `total_lines` with it, so that a reader can tell a whole read (`bytes` of `[0, size]`, or `lines` of `[1, total_lines]`) from a partial one.
@@ -59,8 +61,8 @@ A read is recorded for the path the tool was asked for, whether or not the read 
 
 | Field | Required | Meaning |
 |---|---|---|
-| `entries` | no | The names the listing returned, in the order returned. Each is a name inside the directory (`"settings.yaml"`), a path relative to it (`"k8s/api.yaml"`), or an absolute path. |
-| `total` | no | The number of entries the directory held. |
+| `entries` | no | The names the listing returned, in the order returned. Each is a name inside the directory (`"settings.yaml"`), a path relative to it (`"k8s/api.yaml"`), or an absolute path. Each is a string of 1 to 4096 bytes with no control characters. |
+| `total` | no | The number of entries the directory held: a whole number, 0 or more. |
 | `truncated` | no | `true` when the listing returned fewer entries than there were. Absent means `false`. A reader must also treat a listing as truncated when `total` is greater than the number of `entries`. |
 | `recursive` | no | `true` when the listing covered the directories below `path` too. Absent means `false`. |
 
@@ -85,7 +87,7 @@ A search by pattern (a glob for `*.py`, a `find -name`) is a listing only when t
 
 ## Errors
 
-An error about a record must identify it by file and line number, and say which field is wrong. It must never include the record's text or any value from it: a line can be very long, and can hold a token.
+A reader given a trace it must refuse reads none of it: one bad record refuses the file. An error about a record must identify it by file and line number, counted from 1, and say which field is wrong. It must never include the record's text or any value from it: a line can be very long, and can hold a token.
 
 ## What a trace gives away
 
@@ -111,4 +113,4 @@ In [vectors/traces/](vectors/traces/):
 | `invalid-unknown-field.jsonl` | Must be refused at line 2: a record with a field this document does not define |
 | `invalid-range.jsonl` | Must be refused at line 1: `lines` counted from 0 |
 
-They are checked by the tests in `crates/cli/src/coverage/tests.rs`. A larger set, made up for this project, is in `demo/coverage/traces/`, and `demo/coverage/convert_claude_code.py` shows the format written from one agent's logs.
+They are checked by the tests in `crates/cli/src/coverage/tests.rs`, and the conformance suite uses them with many more cases: see [conformance/](conformance/README.md), area `trace`. A larger set, made up for this project, is in `demo/coverage/traces/`, and `demo/coverage/convert_claude_code.py` shows the format written from one agent's logs.

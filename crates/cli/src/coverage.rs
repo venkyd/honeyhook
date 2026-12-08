@@ -410,6 +410,32 @@ fn parse_trace(
     Ok(())
 }
 
+/// How many calls, reads and opaque calls a set of trace files holds.
+#[cfg(any(test, feature = "conformance"))]
+pub(crate) struct TraceCounts {
+    pub(crate) calls: usize,
+    pub(crate) reads: usize,
+    pub(crate) opaque: usize,
+}
+
+/// Reads trace files in order, as `coverage` does, for the conformance
+/// adapter. An error is the position of the file it is in, counted from 0,
+/// and what [`parse_trace`] said.
+#[cfg(any(test, feature = "conformance"))]
+pub(crate) fn count_traces(files: &[Vec<u8>]) -> Result<TraceCounts, (usize, String)> {
+    let mut calls = Vec::new();
+    let mut last_seq = BTreeMap::new();
+    for (index, file) in files.iter().enumerate() {
+        let text = std::str::from_utf8(file).map_err(|_| (index, "not UTF-8 text".to_string()))?;
+        parse_trace(text, &mut last_seq, &mut calls).map_err(|e| (index, e))?;
+    }
+    Ok(TraceCounts {
+        calls: calls.len(),
+        reads: calls.iter().map(|call| call.reads.len()).sum(),
+        opaque: calls.iter().filter(|call| call.opaque).count(),
+    })
+}
+
 /// Refuses an object with a field outside `known`.
 fn only_fields(object: &serde_json::Map<String, Value>, known: &[&str]) -> Result<(), String> {
     if object.keys().all(|key| known.contains(&key.as_str())) {

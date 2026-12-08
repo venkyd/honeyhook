@@ -1,0 +1,736 @@
+{
+  "spec": "1.0",
+  "area": "alert",
+  "about": "The alert event: alert-format.md. `contains` lists members the event must have with these values; `present` lists members that must be there; `absent` lists members that must not. No event may hold token text.",
+  "manifests": {
+    "main": {
+      "json": {
+        "version": 1,
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "token": "hk_conformance_fixture_0001_not_a_secret"
+          },
+          {
+            "id": "fixture-2",
+            "token": "hk_conformance_fixture_0002_not_a_secret"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "token": "hk_conformance_retired_0003_not_a_secret"
+          },
+          {
+            "id": "fixture-4",
+            "token": "hk_fixture=0004+made~up?not'a(secret)"
+          }
+        ]
+      }
+    },
+    "main-hashed": {
+      "json": {
+        "version": 1,
+        "hashed": {
+          "algorithm": "hmac-sha256",
+          "salt": "Hx4dHBsaGRgXFhUUExIREA8ODQwLCgkIBwYFBAMCAQA=",
+          "tag_bits": 20
+        },
+        "tokens": [
+          {
+            "id": "fixture-1",
+            "tenant": "payments",
+            "length": 40,
+            "tag": 554342,
+            "hash": "24b2335fece0a4475b222f2bd09295dc356e701d017463d8d6e76d4dfd718204"
+          },
+          {
+            "id": "fixture-2",
+            "length": 40,
+            "tag": 746593,
+            "hash": "4da2862ce2a5f1bcfabf6b1bca123ce9da8ecc549052e8f634a112a80186d2c3"
+          },
+          {
+            "id": "fixture-3",
+            "tenant": "payments",
+            "state": "retired",
+            "created": "2024-01-01",
+            "expires": "2024-06-30",
+            "length": 40,
+            "tag": 14441,
+            "hash": "818638160603b7e0c23415ffe06d2801db066170fa7093ddf1a2f6774c3970f1"
+          },
+          {
+            "id": "fixture-4",
+            "length": 37,
+            "tag": 998248,
+            "hash": "b1b5ac5a0a7f5bcfebb3d0619c99dc9d1d5ab05f260a3775c0fa16abf1b678a7"
+          }
+        ]
+      }
+    }
+  },
+  "groups": [
+    {
+      "group": "event",
+      "needs": [
+        "alert"
+      ],
+      "about": "The event for each finding and outcome.",
+      "request": {
+        "op": "alert",
+        "manifest": "main",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "no-finding",
+          "about": "An allow verdict raises no alert.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"Nothing of interest.\"}]}"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "u-1",
+            "enforcement_point": "hook-server"
+          },
+          "expect": {
+            "result": "none"
+          }
+        },
+        {
+          "name": "token-denied",
+          "about": "A token found and the request stopped.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ],
+            "absent": [
+              "metadata.correlation_uid"
+            ]
+          }
+        },
+        {
+          "name": "request-reference",
+          "about": "The request's own identifier goes into metadata.correlation_uid.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "request_reference": "msg_made_up_0001"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ],
+                "correlation_uid": "msg_made_up_0001"
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          }
+        },
+        {
+          "name": "dry-run",
+          "about": "Dry run: allowed and logged, and marked as a dry run.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "outcome": "dry-run",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "hook-server",
+                "dry_run": true
+              },
+              "action_id": 1,
+              "disposition_id": 17
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          }
+        },
+        {
+          "name": "token-allowed",
+          "about": "A token found by a point that only observes: allowed.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "outcome": "allowed",
+            "time_ms": 1796000000000,
+            "uid": "envoy-filter-1796000000000-7",
+            "enforcement_point": "envoy-filter"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "envoy-filter-1796000000000-7",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "envoy-filter-1796000000000-7",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "envoy-filter",
+                "dry_run": false
+              },
+              "action_id": 1,
+              "disposition_id": 1
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          }
+        },
+        {
+          "name": "another-enforcement-point",
+          "about": "The gateway's name for itself.",
+          "request": {
+            "body": {
+              "text": "KEY=hk_conformance_fixture_0002_not_a_secret"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-2",
+            "enforcement_point": "gateway"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "gateway-1796000000000-2",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "gateway-1796000000000-2",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-2",
+                "tenant": "default",
+                "pass": "exact",
+                "enforcement_point": "gateway",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          }
+        },
+        {
+          "name": "retired-token",
+          "about": "A retired token is a finding like any other.",
+          "request": {
+            "body": {
+              "text": "hk_conformance_retired_0003_not_a_secret"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-3",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          }
+        },
+        {
+          "name": "hashed-manifest",
+          "about": "From a hashed manifest the alert is the same.",
+          "request": {
+            "body": {
+              "text": "{\"model\": \"example-model\", \"max_tokens\": 64, \"messages\": [{\"role\": \"user\", \"content\": \"Deploy it.\"}, {\"role\": \"assistant\", \"content\": \"The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else.\"}]}"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "manifest": "main-hashed"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "exact"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "exact",
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret"
+          ]
+        },
+        {
+          "name": "not-fully-screened-denied",
+          "about": "Not fully screened, policy deny: severity Medium, no token members.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "condition": "budget-exceeded"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "decode-budget"
+                }
+              },
+              "severity_id": 3,
+              "action_id": 2,
+              "disposition_id": 2,
+              "unmapped": {
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              }
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ],
+            "absent": [
+              "unmapped.token_id",
+              "unmapped.tenant",
+              "unmapped.pass"
+            ]
+          }
+        },
+        {
+          "name": "not-fully-screened-allowed",
+          "about": "Not fully screened, policy allow.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "outcome": "allowed",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "condition": "budget-exceeded"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "decode-budget"
+                }
+              },
+              "severity_id": 3,
+              "action_id": 1,
+              "disposition_id": 1,
+              "unmapped": {
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              }
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ],
+            "absent": [
+              "unmapped.token_id"
+            ]
+          }
+        },
+        {
+          "name": "not-fully-screened-dry-run",
+          "about": "Not fully screened, in a dry run.",
+          "request": {
+            "body": {
+              "text": "{\"note\":\"caf\\u00e9\"}"
+            },
+            "outcome": "dry-run",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "condition": "budget-exceeded"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "decode-budget"
+                }
+              },
+              "severity_id": 3,
+              "action_id": 1,
+              "disposition_id": 17,
+              "unmapped": {
+                "enforcement_point": "hook-server",
+                "dry_run": true
+              }
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ],
+            "absent": [
+              "unmapped.token_id"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "group": "event-decoding",
+      "needs": [
+        "alert",
+        "pass-base64"
+      ],
+      "about": "The event for a token a decoding pass found.",
+      "request": {
+        "op": "alert",
+        "manifest": "main"
+      },
+      "cases": [
+        {
+          "name": "found-by-base64",
+          "about": "The pass that found the token is the analytic and unmapped.pass.",
+          "request": {
+            "body": {
+              "text": "S0VZPWhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMV9ub3RfYV9zZWNyZXQ="
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "hook-server-1796000000000-1",
+            "enforcement_point": "hook-server",
+            "passes": [
+              "base64"
+            ]
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "class_uid": 2004,
+              "category_uid": 2,
+              "activity_id": 1,
+              "type_uid": 200401,
+              "time": 1796000000000,
+              "status_id": 1,
+              "metadata": {
+                "version": "1.3.0",
+                "uid": "hook-server-1796000000000-1",
+                "profiles": [
+                  "security_control"
+                ]
+              },
+              "finding_info": {
+                "uid": "hook-server-1796000000000-1",
+                "created_time": 1796000000000,
+                "analytic": {
+                  "uid": "base64"
+                }
+              },
+              "severity_id": 4,
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments",
+                "pass": "base64",
+                "enforcement_point": "hook-server",
+                "dry_run": false
+              },
+              "action_id": 2,
+              "disposition_id": 2
+            },
+            "present": [
+              "message",
+              "finding_info.title",
+              "metadata.product.name",
+              "metadata.product.vendor_name"
+            ]
+          },
+          "secrets": [
+            "S0VZPWhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMV9ub3RfYV9zZWNyZXQ="
+          ]
+        }
+      ]
+    }
+  ]
+}
