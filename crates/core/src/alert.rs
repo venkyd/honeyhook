@@ -111,16 +111,22 @@ impl Alert<'_> {
     /// dry-run) are under `unmapped`, where OCSF puts what it has no
     /// attribute for.
     pub fn to_ocsf(&self) -> String {
+        self.to_ocsf_with_verdict_reference(None)
+    }
+
+    /// Adds an opaque verdict reference under `unmapped.verdict_reference_id`
+    /// for joining this event with the caller's enforcement record.
+    pub fn to_ocsf_with_verdict_reference(&self, reference: Option<&str>) -> String {
         let (title, desc, severity_id, severity) = match self.finding {
             Finding::Token { .. } => (
                 "Honeytoken found in an agent request",
-                "A request held a planted decoy secret. An agent read a location it had no reason to read.",
+                "Screened content held a planted decoy secret.",
                 4,
                 "High",
             ),
             Finding::NotFullyScreened => (
                 "Agent request not fully screened for honeytokens",
-                "The decoding passes reached their limit before they finished, so part of the request was not checked.",
+                "Screening could not finish within the configured limits.",
                 3,
                 "Medium",
             ),
@@ -134,6 +140,9 @@ impl Alert<'_> {
             "enforcement_point": self.enforcement_point,
             "dry_run": self.outcome == Outcome::DryRun,
         });
+        if let Some(reference) = reference {
+            unmapped["verdict_reference_id"] = json!(reference);
+        }
         let mut analytic_uid = "decode-budget";
         if let Finding::Token {
             token_id,

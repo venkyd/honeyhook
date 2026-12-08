@@ -8,7 +8,6 @@
 use std::io::Read;
 use std::io::Write;
 
-use honeyhook_enforce::DECODE_TIME;
 use honeyhook_enforce::Digest;
 use honeyhook_enforce::TokenSource;
 
@@ -153,6 +152,20 @@ fn the_unscreened_reply_is_valid_json_of_the_deny_shape() {
     assert!(DENY_UNSCREENED.starts_with(r#"{"action":"deny","deny_reason":""#));
     assert!(DENY_UNSCREENED.ends_with(r#"","reference_id":"budget-exceeded"}"#));
     assert_eq!(DENY_UNSCREENED.matches('"').count(), 12);
+}
+
+#[test]
+fn an_expired_verdict_deadline_uses_the_screening_policy_in_exact_mode() {
+    let mut screener = screener();
+    let body = frame("clean");
+    let deadline = Some(Instant::now());
+    let (reply, _) = screener.decide_before(&body, "req_timeout", deadline);
+    assert_eq!(reply, DENY_UNSCREENED);
+
+    screener.on_budget = BudgetPolicy::Allow;
+    let (reply, log) = screener.decide_before(&body, "req_timeout", deadline);
+    assert_eq!(reply, ALLOW);
+    assert!(log.contains("not fully screened"));
 }
 
 // Dry run.
@@ -317,9 +330,12 @@ fn the_new_options_parse() {
     );
     assert_eq!(
         args("t").unwrap().common.limits.max_time,
-        Some(DECODE_TIME),
+        Some(HOOK_DECODE_TIME),
         "decoding is time-limited by default"
     );
+    let config = args("--verdict-timeout-ms 4000 --audit-reference-ids t").unwrap();
+    assert_eq!(config.verdict_timeout, Some(Duration::from_secs(4)));
+    assert!(config.audit_reference_ids);
 }
 
 #[test]
@@ -341,6 +357,8 @@ fn bad_option_values_are_refused() {
         "--on-budget-exceeded maybe t",
         "--decode-limit-mib lots t",
         "--decode-time-ms -5 t",
+        "--verdict-timeout-ms 0 t",
+        "--verdict-timeout-ms 10001 t",
         "--decode-depth t",
     ] {
         assert!(args(bad).is_err(), "{bad}");
@@ -594,6 +612,38 @@ fn a_deny_raises_one_alert_and_an_allow_raises_none() {
     assert_eq!(event["unmapped"]["token_id"], "canary-1");
     assert_eq!(event["unmapped"]["pass"], "exact");
     assert_eq!(event["unmapped"]["enforcement_point"], "hook-server");
+}
+
+#[test]
+fn audit_verdict_references_match_alerts_and_fit_claudes_limit() {
+    let id = "a".repeat(64);
+    let manifest = serde_json::json!({"version": 1, "tokens": [{"id": id, "token": TOKEN}]});
+    let manifest = serde_json::to_vec(&manifest).unwrap();
+    let mut screener = Screener::from_manifest(&manifest, SECRET).unwrap();
+    screener.audit_reference_ids = true;
+    screener.echo = false;
+    let body = frame(TOKEN);
+    let reply = |request_id| {
+        serde_json::from_str::<serde_json::Value>(&screener.decide_for(&body, request_id).0)
+            .unwrap()
+    };
+    let first = reply("req_one");
+    let reference = first["reference_id"].as_str().unwrap();
+    assert_eq!(first["action"], "deny");
+    assert_eq!(first["deny_reason"], format!("{DENY_REASON}."));
+    assert!(reference.len() <= 50);
+    assert!(
+        reference
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+    );
+    assert_eq!(reply("req_one")["reference_id"], reference);
+    assert_ne!(reply("req_two")["reference_id"], reference);
+
+    let alerts = alerts_for("audit-ref", screener, &[(&body, "req_one")]);
+    assert_eq!(alerts[0]["metadata"]["correlation_uid"], "req_one");
+    assert_eq!(alerts[0]["unmapped"]["verdict_reference_id"], reference);
+    assert_eq!(alerts[0]["unmapped"]["token_id"], "a".repeat(64));
 }
 
 #[test]

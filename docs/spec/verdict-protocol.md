@@ -128,7 +128,7 @@ Where the transport lets the enforcement point return a body, a refusal is a JSO
 ```
 
 - `action` is `"deny"`.
-- `reference_id` is the token's `id`, or one of the reserved values below.
+- `reference_id` is the token's `id`, or one of the reserved values below. The Claude hook also supports an opaque audit reference; see the inference hook section.
 - `deny_reason` for a token is exactly `This request contains a string your organization has blocked.` With echoing on it is `This request contains a string your organization has blocked: ` followed by the token as planted (not as encoded in the request), with no full stop. The purpose of echoing: when a subagent's request is refused, its error text reaches the parent agent's next request, which is then refused as well.
 - From a hashed manifest there is no token to echo, and the reason is the one without it.
 - The order of the members and the white space are not fixed. honeyhook writes them in the order shown, on one line.
@@ -139,7 +139,7 @@ Reserved `reference_id` values, for a refusal with no token:
 
 | Value | Meaning | honeyhook's `deny_reason` |
 |---|---|---|
-| `budget-exceeded` | A decoding limit was reached, or the hashed search gave up, and the policy is deny | `This request could not be fully screened for strings your organization has blocked.` |
+| `budget-exceeded` | A screening limit was reached (a decoding limit, the hashed search giving up, or the hook's optional server-side deadline) and the policy is deny | `This request could not be fully screened for strings your organization has blocked.` |
 | `body-too-large` | The body was over the enforcement point's size limit | `This request is larger than can be screened for strings your organization has blocked.` |
 | `body-encoded` | The body has a `content-encoding` (it is compressed), so it was not screened | `This request has a Content-Encoding, so it cannot be screened for strings your organization has blocked. Send the body uncompressed.` |
 | `body-not-fully-seen` | The host did not give the enforcement point the whole body | The same as for `budget-exceeded` |
@@ -170,6 +170,10 @@ honeyhook's hook server also answers the following, as plain text, before it che
 | `Transfer-Encoding` present, or no usable `Content-Length` | 411 |
 | A body over 64 MiB | 413 |
 | A `Content-Encoding` other than `identity` | 415 |
+
+The optional server-side deadline starts when honeyhook accepts the connection. If a verified body exhausts the screening budget, honeyhook applies its screening policy. If the request cannot be received and verified, the platform's webhook failure policy applies.
+
+With `--audit-reference-ids`, the hook derives a compact, opaque `reference_id` from the signed `webhook-id` for each denial. Retries with the same delivery ID get the same reference. Claude records it in the Activity Feed, and honeyhook includes it in the finding to support a join.
 
 ### HTTP gateway
 

@@ -10,7 +10,9 @@ Anthropic would, and reads the verdict from the reply.
     hook_server.py --binary <server> [--arg <server-arg>]... <tokens-file>
 
 Adapter protocol (see ../README.md): print "ready", then for each line on
-stdin, which is the path of one request, print "allow", "deny" or "error".
+stdin, which is the path of one request, print "allow", "deny", "incomplete"
+or "error". Run Honeyhook with its default verdict references so a budget
+denial can be identified by its reference.
 """
 
 import argparse
@@ -45,8 +47,18 @@ def wait_until_listening(port, process, seconds=20):
     raise RuntimeError("the server did not start listening in time")
 
 
+def classify_reply(reply):
+    """Distinguishes a token denial from a refusal to forward unchecked content."""
+    if not isinstance(reply, dict):
+        return "error"
+    action = reply.get("action")
+    if action == "deny" and reply.get("reference_id") == "budget-exceeded":
+        return "incomplete"
+    return action if action in ("allow", "deny") else "error"
+
+
 def verdict(port, key, body):
-    """Signs and posts one request body; returns the server's action."""
+    """Signs and posts one request body and classifies the reply."""
     request_id = "req_bench"
     timestamp = str(int(time.time()))
     signed = f"{request_id}.{timestamp}.".encode() + body
@@ -63,8 +75,7 @@ def verdict(port, key, body):
         reply = response.read()
         if response.status != 200:
             return "error"
-        action = json.loads(reply).get("action")
-        return action if action in ("allow", "deny") else "error"
+        return classify_reply(json.loads(reply))
     except (OSError, ValueError, http.client.HTTPException):
         return "error"
     finally:

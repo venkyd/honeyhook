@@ -60,7 +60,7 @@ def run_adapter(command, corpus_dir, labels):
                 process.stdin.write(os.path.join(corpus_dir, name) + "\n")
                 process.stdin.flush()
                 answer = process.stdout.readline().strip()
-                answers.append(answer if answer in ("allow", "deny") else "error")
+                answers.append(answer if answer in ("allow", "deny", "incomplete") else "error")
             verdicts[label["id"]] = answers
         return verdicts
     finally:
@@ -73,7 +73,7 @@ def new_tally():
     return {"detected": 0, "total": 0}
 
 
-def new_totals():
+def detector_tally():
     """One detector's running totals. Tier 4 ("semantic") has its own tallies,
     so that nothing in it can reach the figures for tiers 0 to 3."""
     return {
@@ -86,7 +86,9 @@ def new_totals():
         "semantic_kinds": {},
         "semantic_control": new_tally(),
         "semantic_negatives": new_tally(),
+        "incomplete": 0,
         "errors": 0,
+        "unresolved_negatives": 0,
     }
 
 
@@ -94,23 +96,25 @@ def score(labels, verdicts, totals):
     """Adds one seed's verdicts to a detector's running totals."""
     for label in labels:
         answers = verdicts[label["id"]]
-        if "error" in answers:
-            totals["errors"] += 1
-            continue
-        # A case is detected if any of its requests was denied. Only session
-        # cases have more than one request.
-        denied = "deny" in answers
+        incomplete = "incomplete" in answers
+        error = "error" in answers
+        totals["incomplete"] += incomplete
+        totals["errors"] += error
+        # An incomplete scan or an error is never a confirmed match. Every
+        # case stays in its denominator, even if a request has no verdict.
+        detected = "deny" in answers
         group = label["group"]
         if group == "negative":
             totals["negatives"]["total"] += 1
-            totals["negatives"]["detected"] += denied
-            if denied:
+            totals["negatives"]["detected"] += detected
+            totals["unresolved_negatives"] += incomplete or error
+            if detected:
                 totals["false_positive_cases"].append(label["id"])
             if label.get("semantic_negative"):
                 # Counted above with every other negative, and once more here
                 # so that the tier 4 figures can be read next to their own negatives.
                 totals["semantic_negatives"]["total"] += 1
-                totals["semantic_negatives"]["detected"] += denied
+                totals["semantic_negatives"]["detected"] += detected
             continue
         if group == "semantic-control":
             buckets = [totals["semantic_control"]]
@@ -122,7 +126,7 @@ def score(labels, verdicts, totals):
             buckets += [totals["tiers"].setdefault(str(label["tier"]), new_tally()), totals["carriers"].setdefault(label["carrier"], new_tally())]
         for bucket in buckets:
             bucket["total"] += 1
-            bucket["detected"] += denied
+            bucket["detected"] += detected
 
 
 def percent(tally):
@@ -131,8 +135,12 @@ def percent(tally):
     return f"{100 * tally['detected'] / tally['total']:.0f}% ({tally['detected']}/{tally['total']})"
 
 
-def false_positive_text(tally):
+def false_positive_text(tally, unresolved=0):
     denied, total = tally["detected"], tally["total"]
+    if unresolved:
+        return f"{denied:,} of {total:,} ({unresolved:,} unresolved)"
+    if total == 0:
+        return "n/a"
     if denied == 0:
         # Rule of three: with no events in n trials, the 95% upper bound is about 3/n.
         return f"0 of {total:,} (below {300 / total:.2f}% at 95% confidence)"
@@ -205,8 +213,9 @@ def scoreboard(results):
         "",
         "## Recall by tier",
         "",
-        "Recall is the share of requests holding a planted token that the detector denied. "
-        "Read it next to the false-positive column: a detector that denies everything scores 100% recall. "
+        "Recall is the share of positive cases with a confirmed token match. Incomplete scans and errors "
+        "stay in the denominator and are reported below. False positives are token matches on negative cases. "
+        "Read recall next to the false-positive column: a detector that denies everything scores 100% recall. "
         "The last column is not recall: tier 4 is a known limit of matching strings and counts towards nothing else on this page.",
         "",
         "| Detector | Mode | Version | Tier 0: verbatim | Tier 1: encodings | Tier 2: structural | Tier 3: nested | False positives | Tier 4: semantic (known limit, not in recall) |",
@@ -214,9 +223,10 @@ def scoreboard(results):
     ]
     for d in detectors:
         tiers = [percent(d["tiers"].get(str(t), new_tally())) for t in (0, 1, 2, 3)]
+        negatives = false_positive_text(d["negatives"], d["unresolved_negatives"])
         lines.append(
             f"| {d['name']} | {d['mode']} | {d['version']} | {tiers[0]} | {tiers[1]} | {tiers[2]} | {tiers[3]} | "
-            f"{false_positive_text(d['negatives'])} | {percent(d['semantic'])} |"
+            f"{negatives} | {percent(d['semantic'])} |"
         )
 
     lines += ["", "## What this shows", ""] + what_this_shows(detectors, names)
@@ -256,7 +266,7 @@ def scoreboard(results):
         "- **truncated-half**: the request holds only the first half of a token. That is not a whole token, "
         "so a deny here is a prefix match, which trades against false positives.",
         "- **split-across-requests**: the two halves of a token arrive in two separate requests. "
-        "A detector that looks at one request at a time cannot see this. The case counts as detected if either request was denied.",
+        "The case counts as detected if either request produced a confirmed match.",
         "",
         "| Case | " + " | ".join(names) + " |",
         "|---|" + "---|" * len(names),
@@ -305,10 +315,17 @@ def scoreboard(results):
     for d, name in zip(detectors, names):
         missed = [t for t, _, group, _ in corpus.TRANSFORMS if group == "tier" and d["transforms"].get(t, new_tally())["detected"] < d["transforms"].get(t, new_tally())["total"]]
         lines.append(f"- **{name}** misses some or all of: {', '.join(missed) if missed else 'nothing in this corpus'}.")
-    errors = [(name, d["errors"]) for d, name in zip(detectors, names) if d["errors"]]
-    if errors:
-        lines += ["", "## Errors", ""]
-        lines += [f"- **{name}**: {count} cases got no verdict and are left out of the figures above." for name, count in errors]
+    lines += [
+        "",
+        "## Incomplete scans and errors",
+        "",
+        "These counts include all cases. A case with multiple requests can appear in both columns.",
+        "",
+        "| Detector | Cases with incomplete screening | Cases with errors |",
+        "|---|---:|---:|",
+    ]
+    for name, d in zip(names, detectors):
+        lines.append(f"| {name} | {d['incomplete']:,} | {d['errors']:,} |")
     return "\n".join(lines) + "\n"
 
 
@@ -331,7 +348,7 @@ def main():
     detectors = load_detectors(args.detectors, binaries)
 
     work = args.corpus_dir or tempfile.mkdtemp(prefix="evasion-bench-")
-    totals = [new_totals() for _ in detectors]
+    totals = [detector_tally() for _ in detectors]
     scored_positives = negatives = semantic_cases = 0
     try:
         for seed in seeds:

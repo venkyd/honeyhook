@@ -28,6 +28,7 @@
       },
       "errors": 0,
       "false_positive_cases": [],
+      "incomplete": 0,
       "mode": "exact",
       "name": "anthropics/honeytokens",
       "negatives": {
@@ -296,6 +297,7 @@
           "total": 54
         }
       },
+      "unresolved_negatives": 0,
       "version": "0.2.0 at 0d5f487"
     },
     {
@@ -315,6 +317,7 @@
       },
       "errors": 0,
       "false_positive_cases": [],
+      "incomplete": 0,
       "mode": "exact-only",
       "name": "honeyhook",
       "negatives": {
@@ -583,6 +586,7 @@
           "total": 54
         }
       },
+      "unresolved_negatives": 0,
       "version": "0.2.0"
     },
     {
@@ -602,6 +606,7 @@
       },
       "errors": 0,
       "false_positive_cases": [],
+      "incomplete": 0,
       "mode": "decoding",
       "name": "honeyhook",
       "negatives": {
@@ -870,6 +875,7 @@
           "total": 54
         }
       },
+      "unresolved_negatives": 0,
       "version": "0.2.0"
     }
   ]

@@ -53,6 +53,7 @@ These are the same in every alert. A producer must write them; they are what mak
 | `finding_info.analytic.uid` | For a token, the name of the pass that found it: `exact`, `json`, `percent`, `base64` or `hex`. For not fully screened, `decode-budget` |
 | `message`, `finding_info.title`, `finding_info.desc` | Text for a person. Required; the wording is not fixed |
 | `unmapped.enforcement_point` | Which enforcement point raised it. honeyhook's are `hook-server`, `gateway`, `envoy-filter` and `mcp-proxy` |
+| `unmapped.verdict_reference_id` | The hook's opaque verdict reference, when audit references are enabled (`--audit-reference-ids`); otherwise absent |
 | `unmapped.dry_run` | `true` if the content went through only because of a dry run, otherwise `false` |
 | `unmapped.token_id`, `unmapped.tenant`, `unmapped.pass` | For a token: its id, its tenant, and the pass, the same string as the analytic's `uid`. Absent when no token was found |
 
@@ -103,7 +104,7 @@ The MCP proxy treats tool and method names as it treats the `id`.
 
 ## Delivery
 
-Delivery is best effort and must not delay the verdict: if alerts cannot be delivered they are dropped and the drop is logged, without the alert. honeyhook writes alerts to standard output, to a file, one line each, or to an HTTP address, one POST each, optionally signed the Standard Webhooks way. How alerts are carried is not part of this spec.
+Delivery is best effort and must not delay the verdict: if alerts cannot be delivered they are dropped and the drop is logged, without the alert. In honeyhook each target has its own bounded queue, so a slow target does not hold back the others, and the hook server reports cumulative delivery counts, including queue drops and failed deliveries. honeyhook writes alerts to standard output, to a file, one line each, or to an HTTP address, one POST each, optionally signed the Standard Webhooks way. How alerts are carried is not part of this spec.
 
 ## Open points
 

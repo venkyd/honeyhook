@@ -1,6 +1,6 @@
 # honeyhook
 
-A Rust library and hook server that stop an AI agent when it reads a planted decoy secret (a honeytoken).
+A Rust library and hook server that block governed model requests containing planted decoy secrets before inference.
 
 **Status:** v0.3 release candidate. Pre-1.0: the library API and the command line may still change. The file formats and the verdict protocol are fixed by the [open spec](docs/spec/README.md), version 1.0.
 
@@ -18,15 +18,15 @@ It extends [`anthropics/honeytokens`](https://github.com/anthropics/honeytokens)
 
 What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
 
-Try it in one command: [demo/](demo/README.md). How it is built is in [docs/DESIGN.md](docs/DESIGN.md); the plan, decisions and roadmap are in [honeyhook spec.md](honeyhook%20spec.md).
+See the [one-command demo](demo/README.md), [architecture diagram](docs/DESIGN.md#parts), and [roadmap](honeyhook%20spec.md).
 
 ## How it works
 
 1. You plant decoy secrets where no agent doing its job has reason to look: a credentials file outside the project, an unused row in a database, a note in a wiki.
-2. Claude Enterprise sends every governed request to your hook server before a model sees it.
-3. If a request holds a planted token, the server answers deny and the agent stops. The deny names the token, so a parent agent that receives the reason is stopped too.
+2. Claude Enterprise sends requests selected for inspection to your hook server before inference.
+3. If a request holds a planted token, the server returns a deny verdict. Claude blocks that request when enforcement is enabled.
 
-A honeytoken is a tripwire, not a wall. It tells you an agent went somewhere it should not have, and stops that session. It does not replace access control.
+A match tells you the decoy appeared in screened traffic. The tool may already have read it. Use these tripwires alongside access controls that restrict what the agent can read.
 
 ## What it catches, and what it does not
 
@@ -111,8 +111,10 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 |---|---|
 | `--dry-run` | Allow every request and log what would have been denied. Use this first on real traffic. |
 | `--passes json,percent,base64,hex` (or `all`) | Also find tokens behind JSON escapes, percent-encoding, base64 and hex. |
-| `--on-budget-exceeded allow\|deny` | What to answer when decoding hits a limit before it finishes. Required with `--passes`; there is no default. |
-| `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The decoding limits (defaults 256, 5000 and 2). |
+| `--on-budget-exceeded allow\|deny` | Verdict when screening cannot finish. Required with decoding; exact-only mode denies incomplete scans by default. |
+| `--decode-limit-mib`, `--decode-time-ms`, `--decode-depth` | The hook's decoding limits (defaults 256 MiB, 3,000 ms and 2 layers). |
+| `--verdict-timeout-ms <n>` | Optional server-side budget for reading and screening a request after accepting the connection (1–10,000 ms). |
+| `--audit-reference-ids` | Include the same opaque per-request identifier in the deny and its OCSF finding. |
 | `--manifest` | Read the tokens file as a JSON manifest, which gives each token its own id. |
 | `--manifest-key <file>` | Require the manifest to be signed. The file holds the public key; the signature is read from `<tokens-file>.sig`. Implies `--manifest`. |
 | `--alerts <target>` | Write an alert, one line of OCSF JSON, for every request that is denied, would be denied in dry-run, or is not fully screened. The target is `stdout`, `file:<path>` or `http://host:port/path`; repeat for more. |
@@ -121,9 +123,20 @@ Run like that, it does exactly what upstream does. What it adds is opt-in:
 
 With `--reload-secs`, a change is loaded once two checks in a row have seen the same contents, so allow up to twice the interval. A file that does not load (a bad token, an empty or missing file) leaves the tokens already in force, and the log says so once. Replace the file by renaming a new one over it. Requests being screened during a reload finish on the token set they started with. Only the tokens file is reloaded: the signing secret and the options still need a restart.
 
-Alerts are [OCSF](https://schema.ocsf.io) Detection Finding events (class 2004, schema 1.3.0), so a SIEM that reads OCSF needs no custom parser. Each names the token by its id, the pass that found it, the request's `webhook-id` and what was done; it never holds the token. Alerts are written on their own thread and never delay a verdict: if 1,024 are waiting, further ones are dropped and the log says so. An `http://` target gets one POST per alert, tried twice, and signed the Standard Webhooks way if `HONEYHOOK_ALERT_SECRET` is set. There is no TLS client, so `https://` targets are refused: send to a collector on the same host, or write a file and ship that. To see a sample event: `cargo run -p honeyhook-core --example alert`.
+Alerts are [OCSF](https://schema.ocsf.io) Detection Finding events (class 2004, schema 1.3.0). A token finding includes the token ID and matching pass. When available, `metadata.correlation_uid` carries the verified `webhook-id`. With `--audit-reference-ids`, Claude's denial `reference_id` matches `unmapped.verdict_reference_id` in the finding. This gives the SOC a join key even when the same token is found in multiple requests.
 
-A deny always echoes the token as it was planted, whatever encoding it was found in, unless `--no-echo-token` is set. The log never holds a token value.
+Each destination has its own writer and 1,024-entry queue. The hook logs `alert_delivery` counters every 60 seconds for accepted queue entries, successful deliveries, queue drops, and failed deliveries. Counters are cumulative since startup and count each destination independently. Write OCSF to a local file and use a collector with disk-backed buffering for delivery across downstream outages. The hook's own queues are in memory. Direct webhook delivery supports plain HTTP and optional Standard Webhooks signing via `HONEYHOOK_ALERT_SECRET`. To see a sample event, run `cargo run -p honeyhook-core --example alert`.
+
+A plaintext token match can echo the planted token in the deny reason for upstream compatibility. Use `--no-echo-token` for a rollout that keeps token values out of the response. A hashed manifest gives the hook only the information it needs to match.
+
+### Claude Enterprise pilot
+
+1. Start with Claude's **Shadow mode** in an approved test environment. Use nonfunctional decoys and a local collector. Add `--no-echo-token --audit-reference-ids` to join findings to denial records when you switch to enforcement.
+2. Set Claude's **Prompt verdict timeout** and **Failure handling** explicitly. For a 5,000 ms platform timeout, start with `--verdict-timeout-ms 4000 --decode-time-ms 2500` when testing decoding. Set `--on-budget-exceeded deny` if the hook should deny verified requests it cannot fully screen. Use Claude's **Block the request** policy if the environment should also block when the hook is unreachable or late.
+3. Measure webhook round-trip p99 at expected body sizes and concurrency, including the TLS proxy. The internal deadline starts after the connection is accepted and is checked between stages. Reserve time for queueing, network transit, and sending the verdict. A body that times out before signature verification is a webhook failure, handled by Claude's policy.
+4. Enable enforcement in the test environment. Confirm a clean workflow passes, a seeded decoy denies the request, and the verdict reference joins the denial to the SOC finding. Confirm the configured behavior during a test endpoint outage and check delivery counters before expanding the rollout.
+
+See [Anthropic's configuration and failure handling guide](https://platform.claude.com/docs/en/manage-claude/inference-hooks-configuration).
 
 ## Gateway middleware
 
