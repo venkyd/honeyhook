@@ -27,7 +27,6 @@ No release has a final tag yet. Each of v0.1, v0.2 and v0.3 is built and tagged 
 | v0.1 | Built; tag `v0.1.0-rc.1` | Core crate, hook server with dry-run mode, CLI `generate` and `verify`, benchmark tiers 0 to 2 |
 | v0.2 | Built; tags `v0.2.0-rc.1`, `v0.2.0-rc.2` | Gateway middleware, Envoy filter, streaming matcher, MCP proxy with session quarantine, Python package, OCSF alerts, hot reload, signed and hashed manifests, first version of the open spec |
 | v0.3 | Built; tag `v0.3.0-rc.1` | Planters, rotation, retirement and revocation, scanner allowlists, coverage, benchmark tiers 3 and 4, open spec 1.0 with a conformance suite |
-| v0.4 | Planned | CI scope tests, compliance evidence pack, evasion challenge |
 
 ### Exit criteria, and how far each was met
 
@@ -51,21 +50,15 @@ No release has a final tag yet. Each of v0.1, v0.2 and v0.3 is built and tagged 
 - *The conformance suite passes.* Met: honeyhook passes all 436 cases. Nobody outside this project has implemented the spec or run the suite.
 - Also untested against the real thing: the Kubernetes planter (a stand-in `kubectl`, not a cluster), the trufflehog, detect-secrets and GitHub allowlist forms (only the gitleaks form was checked against the tool), and the converter for Claude Code transcripts (made-up transcript lines only). The four model-written kinds of tier 4 variant have not been reviewed by a person.
 
-## Planned for v0.4
-
-None of this is built.
-
-| Item | What it is |
-|---|---|
-| CI scope tests | A pytest plugin and a GitHub Action that run an agent on its normal tasks with decoys planted, and fail the build if it reads one |
-| Compliance evidence pack | A generated report of tokens planted, coverage percentage and denies, mapped to control frameworks |
-| Evasion challenge | A public contest to get a token past the detector; accepted bypasses join the benchmark corpus |
-
-Exit criteria: scope tests run in a sample CI pipeline; a first evidence report is generated; the challenge is open, and accepted bypasses feed the corpus.
-
 ## Later
 
 Not scheduled, and not built.
+
+**Testing and evidence**
+
+- CI scope tests: a pytest plugin and a GitHub Action that run an agent on its normal tasks with decoys planted, and fail the build if it reads one.
+- Compliance evidence pack: a generated report of tokens planted, coverage percentage and denies, mapped to control frameworks.
+- Evasion challenge: a public contest to get a token past the detector; accepted bypasses join the benchmark corpus.
 
 **Detection and response**
 
