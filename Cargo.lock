@@ -498,7 +498,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-alert"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "hmac",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-cli"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -524,7 +524,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -539,7 +539,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-enforce"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -549,7 +549,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-envoy-filter"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -566,7 +566,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-gateway"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "axum",
  "bytes",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-mcp-proxy"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "honeyhook-alert",
  "honeyhook-core",
@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "honeyhook-server"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "base64 0.23.1",
  "hmac",

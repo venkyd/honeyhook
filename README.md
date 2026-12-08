@@ -17,7 +17,7 @@ In the box: a Rust core library, a command-line tool, a hook server, a gateway m
 
 [Install](#install) · [Try the demo](#quickstart) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
-**Version 0.3.0.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats.
+**Version 0.3.1.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats.
 
 ## Install
 

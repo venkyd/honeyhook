@@ -15,7 +15,7 @@ members = [
 exclude = ["fuzz", "python"]
 
 [workspace.package]
-version = "0.3.0"
+version = "0.3.1"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
@@ -26,10 +26,10 @@ keywords = ["honeytoken", "canary", "security", "ai-agents", "llm"]
 [workspace.dependencies]
 # The version is what crates.io resolves; the path is what the workspace builds.
 # Keep both in step with [workspace.package].version.
-honeyhook-core = { path = "crates/core", version = "0.3.0" }
-honeyhook-alert = { path = "crates/alert", version = "0.3.0" }
-honeyhook-enforce = { path = "crates/enforce", version = "0.3.0" }
-honeyhook-gateway = { path = "crates/gateway", version = "0.3.0" }
+honeyhook-core = { path = "crates/core", version = "0.3.1" }
+honeyhook-alert = { path = "crates/alert", version = "0.3.1" }
+honeyhook-enforce = { path = "crates/enforce", version = "0.3.1" }
+honeyhook-gateway = { path = "crates/gateway", version = "0.3.1" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

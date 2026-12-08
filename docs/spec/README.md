@@ -1,6 +1,6 @@
 # honeyhook open spec 1.1
 
-Status: **1.1.** Spec 1.0 shipped with honeyhook 0.3. Spec 1.1 adds optional members to the alert and changes nothing else; it is what the code in this repository does, and is not in a release yet. Only [alert-format.md](alert-format.md) and the conformance suite changed, so the other documents still say 1.0. These documents describe what honeyhook reads and writes, so that another tool can produce a manifest honeyhook will load, answer a request the way honeyhook does, or consume its alerts. The formats are stable under the policy below.
+Status: **1.1.** Spec 1.0 shipped with honeyhook 0.3. Spec 1.1 adds optional members to the alert and changes nothing else; it shipped with honeyhook 0.3.1. Only [alert-format.md](alert-format.md) and the conformance suite changed, so the other documents still say 1.0. These documents describe what honeyhook reads and writes, so that another tool can produce a manifest honeyhook will load, answer a request the way honeyhook does, or consume its alerts. The formats are stable under the policy below.
 
 **Nobody outside this project has implemented the spec yet.** The only implementations are honeyhook itself and a small reference adapter in this repository, written from these documents to check that the conformance suite can be passed by something else. If you implement any part of it, please open an issue with what was unclear: that is how a later revision will be written.
 

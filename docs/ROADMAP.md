@@ -27,7 +27,7 @@ v0.1 and v0.2 were built and tagged as release candidates only. v0.3 is the firs
 | v0.1 | Built; tag `v0.1.0-rc.1` | Core crate, hook server with dry-run mode, CLI `generate` and `verify`, benchmark tiers 0 to 2 |
 | v0.2 | Built; tags `v0.2.0-rc.1`, `v0.2.0-rc.2` | Gateway middleware, Envoy filter, streaming matcher, MCP proxy with session quarantine, Python package, OCSF alerts, hot reload, signed and hashed manifests, first version of the open spec |
 | v0.3 | Published as 0.3.0 | Planters, rotation, retirement and revocation, scanner allowlists, coverage, benchmark tiers 3 and 4, open spec 1.0 with a conformance suite |
-| After 0.3.0 | Built; not released | Alerts say who and what made the request (account, application, session, model, agent, run, task) and carry labels; open spec 1.1 |
+| 0.3.1 | Published as 0.3.1 | Alerts say who and what made the request (account, application, session, model, agent, run, task) and carry labels; open spec 1.1 |
 
 ### Exit criteria, and how far each was met
 
@@ -65,7 +65,7 @@ Not scheduled, and not built.
 
 - Per-placement attribution: a unique token per location, so that a deny names the exact place that was read.
 - Outbound scanning: check tool-call arguments and model responses as well as inputs, to catch a token on its way out.
-- Session quarantine at the gateway and the hook server, as the MCP proxy has. Not built. A first step since 0.3.0: an alert now names the session, the account and the agent run when the request or the host supplies them, so a person can see which session to stop. Nothing is quarantined on that yet.
+- Session quarantine at the gateway and the hook server, as the MCP proxy has. Not built. A first step in 0.3.1: an alert now names the session, the account and the agent run when the request or the host supplies them, so a person can see which session to stop. Nothing is quarantined on that yet.
 - Graded response: block on exact matches, and alert only on deeply decoded matches until their false-positive rate is known.
 - More passes, off by default: reversal, separator stripping and case folding.
 - Agent-harness hooks: adapters for the pre-tool hooks that coding agents expose.

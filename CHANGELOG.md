@@ -2,7 +2,7 @@
 
 Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.1.
 
-## Unreleased
+## 0.3.1
 
 An alert can now say who and what made the request, and carry labels of your own.
 
