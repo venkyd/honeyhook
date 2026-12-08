@@ -150,7 +150,7 @@ All from 0.2.
 - Every scan releases the interpreter lock. `bytes` is scanned in place; other buffers are copied first, because another thread could change them meanwhile.
 - Token text is reachable only through `Verdict.reveal_token()`, for a deny reason that echoes the token. It is not in `repr`, not an attribute, and not picklable. It is `None` for a hashed registry.
 - A panic becomes a Python exception; this crate does not abort on panic.
-- Wheels are built and tested in CI and kept as workflow artifacts. Nothing is uploaded to PyPI.
+- Wheels are built and tested in CI on every change. Since 0.3.0 the manual publish workflow uploads them, with a source package, to PyPI.
 - Licence exception for this crate only: `target-lexicon` (Apache-2.0 WITH LLVM-exception), a build-time dependency of PyO3 that is not linked into the wheel.
 - Not built: an sdist, a separate documentation site (the examples are in [python/README.md](../python/README.md)), `generate` from Python.
 
@@ -233,4 +233,4 @@ All from 0.3.
 - Archives hold four binaries: `honeyhook-server`, `honeyhook`, `honeyhook-envoy-filter`, `honeyhook-mcp-proxy`. (0.2)
 - One version number across the workspace and the Python crate. (0.2)
 - Code is under Apache-2.0, the same as upstream. A NOTICE file credits the upstream server that the hook server derives from. (0.1)
-- Nothing is published to crates.io or PyPI, and no release has a final tag. (still true at `v0.3.0-rc.1`)
+- Nothing was published to crates.io or PyPI before 0.3.0. From 0.3.0 the eight crates and the Python package are published by a workflow that runs only by hand and defaults to a dry run; the first upload to crates.io uses an API token, and PyPI uses trusted publishing.

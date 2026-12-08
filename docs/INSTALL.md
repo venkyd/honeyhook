@@ -7,6 +7,20 @@ Download the archive for your system and `SHA256SUMS` from [GitHub Releases](htt
 | Linux x64 | `x86_64-unknown-linux-gnu.tar.gz` |
 | Apple Silicon macOS | `aarch64-apple-darwin.tar.gz` |
 
+## With Cargo or pip
+
+If you have a Rust toolchain (1.85 or later), install from crates.io:
+
+```sh
+cargo install honeyhook-cli          # the `honeyhook` command
+cargo install honeyhook-server       # the hook server
+cargo install honeyhook-mcp-proxy honeyhook-envoy-filter
+```
+
+The Python package is on PyPI: `pip install honeyhook`. See the [Python README](../python/README.md).
+
+The rest of this page covers the prebuilt archives.
+
 ## Verify and unpack
 
 Set `archive` to the filename in your download directory. Run the checksum command for your system.

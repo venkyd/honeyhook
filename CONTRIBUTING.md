@@ -48,6 +48,16 @@ These are checked in review, and most have tests.
 
 New dependencies must build on Rust 1.85 and carry a licence in `deny.toml`'s allow list (Apache-2.0, MIT, BSD-3-Clause, ISC, Unicode-3.0). Prefer none: the core has few on purpose.
 
+## Releasing
+
+For maintainers. A published version is permanent: it can be yanked, never replaced.
+
+1. Set the version in `Cargo.toml` (`[workspace.package]` and the four `honeyhook-*` lines under `[workspace.dependencies]`) and in `python/Cargo.toml`, update the three lock files, and move the changelog's unreleased notes under the new version.
+2. Merge to `main` with CI green.
+3. Run the **Publish** workflow from `main` as a dry run (the default). It packages every crate, builds each from its package, builds the wheels and the source package, and uploads nothing.
+4. Run it again with "Dry run" unticked. The `crates-io` and `pypi` environments ask for approval before anything is uploaded.
+5. Push the tag `vX.Y.Z`. The **Release** workflow builds the binaries and creates the GitHub release.
+
 ## Licence of contributions
 
 honeyhook is licensed under Apache-2.0. By submitting a contribution you agree it is licensed under the same terms (section 5 of the licence). There is no separate contributor agreement.

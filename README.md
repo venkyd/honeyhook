@@ -15,7 +15,7 @@ In the box: a Rust core library, a command-line tool, a hook server, a gateway m
 
 [Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
-**v0.3 release candidate.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats. Nothing is published to crates.io or PyPI yet: use the [release binaries](docs/INSTALL.md) or [build from source](#build).
+**Version 0.3.0.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats. Install with `cargo install honeyhook-cli honeyhook-server` or `pip install honeyhook`, or use the [release binaries](docs/INSTALL.md).
 
 ## Quickstart
 

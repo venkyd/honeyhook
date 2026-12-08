@@ -23,6 +23,8 @@ on:
       - "bench/adapters/python_package.py"
       - ".github/workflows/wheels.yml"
   workflow_dispatch:
+  # Called by publish.yml, which uploads the wheels this workflow builds.
+  workflow_call:
 
 permissions:
   contents: read
