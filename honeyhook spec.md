@@ -1004,7 +1004,7 @@ Milestones 1 to 3 do not depend on each other and are built in parallel. Milesto
 
 - Recall of the decoding passes is not specified. There are two conformance levels instead: exact, which every implementation must meet, and decoding, optional and defined pass by pass through cases.
 
-- The conformance suite (418 cases) drives an implementation through one adapter program that exchanges JSON lines. honeyhook's adapter is a feature-gated command that calls the real code and is not in release builds. A small Python adapter that implements only the exact level shows the suite does not lean on honeyhook's internals.
+- The conformance suite (436 cases) drives an implementation through one adapter program that exchanges JSON lines. honeyhook's adapter is a feature-gated command that calls the real code and is not in release builds. A small Python adapter that implements only the exact level shows the suite does not lean on honeyhook's internals.
 
 - Not in the suite: the MCP proxy's errors and quarantine, the Envoy filter, and the hook server's signature check. They are specified in text only.
 

@@ -105,17 +105,25 @@ static STREAM: AtomicBool = AtomicBool::new(false);
 /// keeps the whole report.
 fn progress(out: &mut String) {
     if STREAM.load(Ordering::Relaxed) {
-        print!("{out}");
-        let _ = std::io::Write::flush(&mut std::io::stdout());
+        show(out);
         out.clear();
     }
+}
+
+/// Writes to standard output. A reader that has gone away (`| head`) is not
+/// an error worth a panic, which `print!` would raise.
+fn show(text: &str) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout();
+    let _ = stdout.write_all(text.as_bytes());
+    let _ = stdout.flush();
 }
 
 fn main() -> ExitCode {
     STREAM.store(true, Ordering::Relaxed);
     let mut out = String::new();
     let result = run(std::env::args().skip(1).collect(), &mut out);
-    print!("{out}");
+    show(&out);
     match result {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
