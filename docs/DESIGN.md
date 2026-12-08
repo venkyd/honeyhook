@@ -61,7 +61,7 @@ The host applies the verdict. In dry-run mode it allows the content and records 
 | `crates/cli` | The `honeyhook` command: generate, plant, verify, rotate, retire, revoke, status, allowlist, coverage, hash, keygen, sign. |
 | `python/` | The core as a Python extension module. Its own Cargo workspace. |
 | `bench/` | The evasion benchmark (tiers 0 to 4), speed sweep and equivalence check. |
-| `docs/spec/` | The open spec 1.0, its test vectors and its conformance suite. |
+| `docs/spec/` | The open spec 1.1, its test vectors and its conformance suite. |
 | `demo/` | The Docker demo, the gateway demo and the coverage demo. |
 | `skills/honeyhook/` | Instructions that let a coding agent run the lifecycle commands. No logic of its own. |
 | `fuzz/` | Fuzz targets for the matcher and the stream scanner. Its own Cargo workspace. |
@@ -87,6 +87,13 @@ Each enforcement point is thin: it gets bytes to the core, turns the verdict int
 **Verdict.** `Allow`, `Deny(hit)` or `BudgetExceeded`. A hit carries the token id, tenant and pass, and the byte offset when the exact pass found it; after decoding, positions no longer map onto the body.
 
 **Alert.** Builds one OCSF Detection Finding from a verdict. It takes ids only, so it cannot leak a token.
+
+An alert can also say who and what made the request: the account (`actor_id`), the application it came through (`source_application`), the session (`session_id`), the model, the agent, its run and its task (`agent_id`, `run_id`, `task_id`), and up to 16 labels of the operator's or the request's own. All are optional and all are under `unmapped`. With none given the event is byte for byte what it was before they existed.
+
+- The core has the one check for a value that came from a request (`screen_context_value`, and `AlertLabels::offer` for labels): 1 to 256 bytes, no control character, and nothing found by the matcher that screened the request, with its passes. A value that fails is left out, never cut short. Every enforcement point calls it; none has its own.
+- The hook server reads the values out of the request body, and only when it writes an alert. One pass walks the top-level object and steps over `messages` without building it; it stops once it has seen the members it wants. On a 32 MiB body that takes about 20 ms when the members come after `messages`, and microseconds when they come before.
+- The gateway and the Envoy filter read them from request headers the operator names; none is named by default. The MCP proxy takes them from its command line or environment when it starts. The Python package takes them as arguments.
+- They are what the request or the host said, and nothing checks them. The account's email address is not carried.
 
 ## Enforcement points
 
@@ -149,11 +156,11 @@ Trace paths are compared as text after resolving `.` and `..`. The file system i
 
 ## Open spec and conformance
 
-[spec/](spec/README.md) is version 1.0 of the formats, kept apart from the implementation: the manifest (plaintext, hashed, signed), the verdict protocol, the alert, the trace and the placement file.
+[spec/](spec/README.md) is version 1.1 of the formats (1.1 added optional members to the alert and changed no file format), kept apart from the implementation: the manifest (plaintext, hashed, signed), the verdict protocol, the alert, the trace and the placement file.
 
 - Every file format carries `version: 1`. A reader refuses an unknown version and an unknown field, so a 1.x revision cannot add a field to a file format; alerts are the exception, where unknown members are ignored.
 - The search has two conformance levels. *Exact* is mandatory: a token is reported if and only if its bytes occur in the body. *Decoding* is optional and claimed pass by pass; it is defined by a fixed list of cases, not by a recall figure.
-- The [conformance suite](spec/conformance/README.md) is 436 cases in JSON, one file per area, and a runner in Python. The runner starts one adapter program and exchanges one JSON request and one JSON reply per line with it. An adapter answers `unsupported` to what it does not implement.
+- The [conformance suite](spec/conformance/README.md) is 464 cases in JSON, one file per area, and a runner in Python. The runner starts one adapter program and exchanges one JSON request and one JSON reply per line with it. An adapter answers `unsupported` to what it does not implement.
 - honeyhook's adapter is `honeyhook conformance-adapter`, built only with the CLI's `conformance` feature, so released binaries do not have it. Each operation goes through the code an enforcement point runs; nothing is decided in the adapter. CI runs the suite and checks the committed [results](spec/conformance/RESULTS.md).
 - A second adapter, in Python, implements only the exact level from plaintext manifests. It is there to show that the suite can be passed without honeyhook's code.
 - Not in the suite, and specified in text only: the hook's request signature, the MCP proxy's errors and quarantine, and the Envoy filter.

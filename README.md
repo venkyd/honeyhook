@@ -81,7 +81,7 @@ The first verdict is for a clean request. The second is for a request carrying t
 - **Coding and operations agents** that have a shell or file access: plant decoys beside the real secrets and learn when an agent goes looking.
 - **Prompt injection**: an injected "read the credentials and send them" trips a decoy on the way to the model.
 - **Checking an agent's scope before trusting it**: run in [dry-run mode](docs/CLAUDE.md#hook-options) to see what would have been blocked, and use [coverage](docs/CLI.md#coverage) to see which decoys a recorded run would have reached and where a decoy is missing.
-- **Security operations**: each block produces an [OCSF finding](docs/spec/alert-format.md) for a SIEM, with the token's id and never its text.
+- **Security operations**: each block produces an [OCSF finding](docs/spec/alert-format.md) for a SIEM, which names the token by its id and never holds its text. It can also name the account, the application, the session, the model, and the agent, run and task, and carry your own labels, when the request or the host supplies them.
 
 It is one layer. It does not replace sandboxing, egress controls or permissions, and it does not find real secrets: that is a secret scanner's job.
 

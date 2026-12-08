@@ -1,6 +1,45 @@
 # Changelog
 
-Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.0.
+Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.1.
+
+## Unreleased
+
+An alert can now say who and what made the request, and carry labels of your own.
+
+Added:
+
+- **Caller context in alerts.** New optional members under `unmapped`, each written only when the request or the host supplies it:
+
+  | Member | Meaning | Hook server | Gateway | Envoy filter | MCP proxy | Python |
+  |---|---|---|---|---|---|---|
+  | `actor_id` | The account that made the request | `actor.id` in the request body | `actor_header` | `--actor-header` | | `actor_id=` |
+  | `source_application` | The product the request came through (`claude-code`, `claude-ai`, `cowork`) | `source.application` | `source_application_header` | `--source-application-header` | | `source_application=` |
+  | `session_id` | The conversation or session | `session_id` | `session_header` | `--session-header` | | `session_id=` |
+  | `model` | The model the request was going to | `model` | `model_header` | `--model-header` | | `model=` |
+  | `agent_id` | Which agent, as the host names it | | `agent_header` | `--agent-header` | `--agent`, `HONEYHOOK_AGENT` | `agent_id=` |
+  | `run_id` | One run of that agent | | `run_header` | `--run-header` | `--run`, `HONEYHOOK_RUN` | `run_id=` |
+  | `task_id` | The task the run is for | | `task_header` | `--task-header` | `--task`, `HONEYHOOK_TASK` | `task_id=` |
+
+  The gateway entries are methods of `ScreenLayer` that name a request header; the Envoy filter's options do the same. No header is named by default.
+- **Labels in alerts.** `unmapped.labels` is an object of up to 16 string values, such as `{"env":"prod"}`. Set them with `--alert-label key=value` at the hook server, the Envoy filter and the MCP proxy, `ScreenLayer::alert_label` at the gateway, and `labels=` in Python. They can also come from the request: the string members of the hook request's `metadata` map, a header named with `ScreenLayer::alert_label_header` or `--alert-label-header key=header-name`. A label you set wins over one from the request, and is always written.
+- **Core API.** `honeyhook_core::alert`: `AlertContext`, `AlertLabels`, `AlertLabelError`, `Alert::to_ocsf_with_context`, `screen_context_value`, `context_value_fits`, `label_key_fits`, and the limits `CONTEXT_VALUE_MAX_BYTES`, `MAX_LABELS` and `LABEL_KEY_MAX_CHARS`. `honeyhook_enforce::add_alert_label` parses `--alert-label`. `honeyhook_gateway` re-exports `AlertLabelError`.
+- **Python.** `ocsf_alert` takes the keyword arguments in the table, `labels=`, and `matcher=`, which screens them.
+- **Open spec 1.1.** The alert format gains these members ([docs/spec/alert-format.md](docs/spec/alert-format.md#caller-context)). The conformance suite has a new claim, `alert-context`, and 28 cases for it: 464 in all, and honeyhook passes them.
+
+Unchanged:
+
+- **With nothing configured, alerts are byte for byte what 0.3.0 wrote**, except at the hook server, where a request that carries `actor.id`, `source.application`, `session_id`, `model` or a non-empty `metadata` now has them in its alert.
+- No existing member of the alert changed. `unmapped.session`, the MCP proxy's session name, is as it was, and is a different member from the new `unmapped.session_id`. No file format changed; every `version` is still `1`. A consumer of spec 1.0 reads the new events, since it ignores members it does not know.
+- No existing public function, type or option changed. `Alert::to_ocsf` and `to_ocsf_with_verdict_reference` give the output they gave.
+- A request that is allowed costs what it did. The hook server reads the caller's members out of the body only when it writes an alert: about 20 ms for a 32 MiB body at worst, and microseconds when the members come before `messages`.
+
+To know:
+
+- **These are claims, not authentication.** The alert repeats what the request or the host said. Claude Code asserts its own `session_id`; `source.application` is advisory; a gateway header is whatever the caller sent unless your front end overwrites it.
+- **No email address is carried.** The hook request has the account's email address and honeyhook does not read it. There is no option for it.
+- **No agent, run or task at the Claude hook server.** Claude's request does not carry them. Use `--alert-label` there, or supply them at the gateway, the MCP proxy or in Python.
+- **Values are screened and bounded.** A value taken from a request is scanned with the request's matcher and passes, and left out if anything is found. A value is 1 to 256 bytes with no control character; a longer one is left out, never cut short. A label key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-`. A label that breaks a rule is dropped when it came from a request, and stops the program at start when you set it.
+- In Python the values are screened only when you pass `matcher=`.
 
 ## 0.3.0
 

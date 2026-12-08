@@ -42,6 +42,7 @@ For an extracted archive, run `./honeyhook-server` from its directory. Configure
 | `--manifest` | Load a JSON token manifest |
 | `--manifest-key <file>` | Load a signed manifest with the supplied public key and a detached `.sig` file |
 | `--alerts <target>` | Send alerts to `stdout`, `file:<path>`, or `http://host:port/path`. Repeat for multiple destinations |
+| `--alert-label <key=value>` | Add a label of your own to every alert, under `unmapped.labels`: `env=prod`. Repeat for up to 16. The hook refuses to start on a label that breaks the rules |
 | `--reload-secs <n>` | Check the token file for changes at this interval |
 | `--expiry-warning-days <n>` | Log expiry warnings at startup, after reload, and daily. Defaults to 30 days. Zero disables warnings, and expired tokens still match |
 
@@ -52,5 +53,39 @@ Publish token-file changes by renaming a complete file into place. With `--reloa
 A plaintext token match can echo the decoy in its deny reason for upstream compatibility. A parent request that carries the denial from a subagent can trigger the same decoy. Use `--no-echo-token` to omit the plaintext value. A hashed manifest holds no plaintext token values. See [manifest formats](spec/manifest-format.md) and [CLI signing steps](CLI.md#prepare-a-server-manifest).
 
 The hook emits [OCSF Detection Findings](spec/alert-format.md), including the verified `webhook-id` as `metadata.correlation_uid` when available. Each destination has an independent 1,024-entry queue. The hook logs `alert_delivery` counters every 60 seconds for queued entries, deliveries, queue drops, and failures. Counters accumulate from startup and count delivery to each destination separately.
+
+## What an alert says
+
+An alert is one line of JSON. Its members fall into groups; [the alert format](spec/alert-format.md#what-is-in-an-alert) has the rules and a full example.
+
+| Group | Members | At the Claude hook |
+|---|---|---|
+| Classification, the same in every alert | `class_*`, `category_*`, `activity_*`, `type_*`, `status*`, `metadata.version`, `metadata.profiles`, `metadata.product`, `finding_info.types`, `finding_info.analytic.name` and `.type*` | Always |
+| This finding | `time`, `finding_info.created_time`, `severity*`, `message`, `finding_info.title` and `.desc`, `finding_info.uid` and `metadata.uid` | Always |
+| What was done | `action*`, `disposition*`, `unmapped.dry_run` | Always |
+| Which decoy, and how it was found | `unmapped.token_id`, `unmapped.tenant`, `unmapped.pass`, `finding_info.analytic.uid` | When a token was found |
+| Where | `unmapped.enforcement_point`, `metadata.correlation_uid`, `unmapped.verdict_reference_id` | The `webhook-id`; the reference with `--audit-reference-ids` |
+| Who | `unmapped.actor_id`, `unmapped.source_application`, `unmapped.session_id`, `unmapped.model` | From the request body, when it has them |
+| Which agent run | `unmapped.agent_id`, `unmapped.run_id`, `unmapped.task_id` | Never: Claude's request does not carry them |
+| Your own labels | `unmapped.labels` | `--alert-label`, and the request's `metadata` |
+
+### What the alert says about the caller
+
+The hook takes four values from the request body: `actor.id` becomes `unmapped.actor_id`, `source.application` becomes `unmapped.source_application` (`claude-code`, `claude-ai`, `cowork`), `session_id` becomes `unmapped.session_id`, and `model` becomes `unmapped.model`. A value that is missing or null is left out, and so is `model` on a file frame, which has none. The string members of the request's `metadata` map become labels; Anthropic sends that map empty today.
+
+- **No agent, run or task.** Claude's request does not name them, so `agent_id`, `run_id` and `task_id` are absent here. Add what you know yourself with `--alert-label`. A host that runs its own agents supplies them at the gateway, the MCP proxy or through the Python package.
+- **No email address.** The request has the account's email address. The hook does not read it. Look the person up from `actor_id` where your records allow it.
+- **Claims, not proof.** These are what the request said. Claude Code asserts `session_id` itself, and `source.application` is advisory. Use them to find the record, and trust the record.
+- **Safe to log.** Each value is screened as the request was, and left out if it holds a token, is over 256 bytes, is empty or has a control character. A value is never cut short.
+- **No cost to an allowed request.** The body is read for these values only when an alert is written.
+
+Dry-run alerts carry the same members. After a week of `--dry-run`, group the alerts by `unmapped.session_id` to see how many conversations would have been stopped, by `unmapped.source_application` to see which product they came through, and by `unmapped.actor_id` to see whose. With `jq`, over a file of alerts:
+
+```sh
+jq -r 'select(.unmapped.dry_run) | .unmapped.session_id // "(none)"' alerts.jsonl | sort | uniq -c | sort -rn
+jq -r 'select(.unmapped.dry_run) | [.unmapped.source_application // "(none)", .unmapped.actor_id // "(none)", .unmapped.token_id // "(not fully screened)"] | @tsv' alerts.jsonl | sort | uniq -c | sort -rn
+```
+
+To join an alert to Claude's own records, use `metadata.correlation_uid` (the `webhook-id`, which is the request's `request_id`), or with `--audit-reference-ids` the `unmapped.verdict_reference_id` that the denial also shows.
 
 For downstream outages, write the findings to a local file and use a collector with persistent buffering. The hook queues are in memory. Direct webhook delivery uses HTTP and supports optional Standard Webhooks signing through `HONEYHOOK_ALERT_SECRET`. For a sample event, run `cargo run -p honeyhook-core --example alert` from the source checkout.
