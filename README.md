@@ -4,7 +4,7 @@
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)](#build)
 
-honeyhook is a tripwire for AI agents. It tells you, and stops the request, the moment an agent picks up something it had no reason to touch.
+Honeyhook is a tripwire for AI agents. When a planted fake credential appears in a request Honeyhook screens, it can block that request before it reaches the model and send a security alert.
 
 - **A clear signal.** Nothing legitimate reads a decoy: 0 false alarms on 3,468 clean requests in the [benchmark](#benchmark).
 - **No AI in the detection path.** Plain text matching, so the answer is the same every time and the cost is small.
