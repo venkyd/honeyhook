@@ -1396,3 +1396,174 @@ fn a_reload_warns_of_expiry_and_an_expired_token_is_still_denied() {
         assert!(!line.contains(TOKEN) && !line.contains(OTHER_TOKEN));
     }
 }
+
+// Who made the request, in the alert.
+
+/// Request headers with `extra` after the usual ones.
+fn headers_with(request_id: &str, extra: &[(&str, &[u8])]) -> ProcessingRequest {
+    let mut message = headers(request_id);
+    let Some(Request::RequestHeaders(headers)) = &mut message.request else {
+        unreachable!("`headers` makes request headers");
+    };
+    let map = headers.headers.as_mut().unwrap();
+    for (key, value) in extra {
+        map.headers.push(HeaderValue {
+            key: key.to_string(),
+            raw_value: value.to_vec(),
+            ..HeaderValue::default()
+        });
+    }
+    message
+}
+
+fn context_args() -> ContextSource {
+    args(
+        "--actor-header X-Actor --source-application-header x-app --agent-header x-agent \
+         --run-header x-run --session-header x-session --task-header x-task \
+         --model-header=x-model --alert-label env=prod \
+         --alert-label team=payments --alert-label-header ticket=X-Ticket \
+         --alert-label-header team=x-team tokens.txt",
+    )
+    .unwrap()
+    .context
+}
+
+#[test]
+fn an_alert_says_who_made_the_request_when_headers_are_named_for_it() {
+    let mut screener = screener();
+    screener.context = context_args();
+    let filter = start(screener);
+    let found = frame(TOKEN);
+    let long = [b's'; 257];
+    let holds_token = format!("session-{TOKEN}");
+    // 1: every header, once; names are matched without regard to case.
+    filter.run(vec![
+        headers_with(
+            "req-1",
+            &[
+                ("x-actor", b"user_made_up_01"),
+                ("X-App", b"claude-code"),
+                ("x-agent", b"build-fixer"),
+                ("x-run", b"run-0007"),
+                ("x-session", b"session-41"),
+                ("x-task", b"nightly-triage"),
+                ("x-model", b"example-model"),
+                ("x-ticket", b"made-up-41"),
+                ("x-team", b"from-the-request"),
+            ],
+        ),
+        body(&found, true),
+    ]);
+    // 2: values that may not be used: a token; too long; repeated; not
+    // UTF-8; a control character. The model is fine.
+    filter.run(vec![
+        headers_with(
+            "req-2",
+            &[
+                ("x-actor", holds_token.as_bytes()),
+                ("x-app", &long),
+                ("x-run", TOKEN.as_bytes()),
+                ("x-session", b"one"),
+                ("x-session", b"two"),
+                ("x-task", &[0xff, 0xfe]),
+                ("x-model", "mod\u{e8}le-7".as_bytes()),
+                ("x-ticket", b"a\nb"),
+            ],
+        ),
+        body(&found, true),
+    ]);
+    // 3: a clean request raises no alert.
+    filter.run(vec![
+        headers_with("req-3", &[("x-actor", b"user_made_up_01")]),
+        body(&frame("nothing here"), true),
+    ]);
+    // `finish` checks that no alert holds token text.
+    let (logs, alerts) = filter.finish();
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(
+        alerts[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "envoy-filter",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+            "actor_id": "user_made_up_01",
+            "source_application": "claude-code",
+            "session_id": "session-41",
+            "model": "example-model",
+            "agent_id": "build-fixer",
+            "run_id": "run-0007",
+            "task_id": "nightly-triage",
+            "labels": {"env": "prod", "team": "payments", "ticket": "made-up-41"},
+        })
+    );
+    let unmapped = alerts[1]["unmapped"].as_object().unwrap();
+    assert_eq!(unmapped["model"], "mod\u{e8}le-7");
+    assert_eq!(
+        unmapped["labels"],
+        serde_json::json!({"env": "prod", "team": "payments"})
+    );
+    assert_eq!(unmapped.len(), 7, "five members, the model and the labels");
+    // The log lines say nothing of the caller.
+    assert!(logs.iter().all(|line| !line.contains("user_made_up_01")));
+}
+
+#[test]
+fn without_the_options_the_alert_is_as_before_whatever_the_headers() {
+    let filter = start(screener());
+    filter.run(vec![
+        headers_with("req-1", &[("x-actor", b"user_made_up_01")]),
+        body(&frame(TOKEN), true),
+    ]);
+    let (_, alerts) = filter.finish();
+    assert_eq!(
+        alerts[0]["unmapped"],
+        serde_json::json!({
+            "enforcement_point": "envoy-filter",
+            "dry_run": false,
+            "token_id": "canary-1",
+            "tenant": "default",
+            "pass": "exact",
+        })
+    );
+}
+
+#[test]
+fn the_context_options_parse_and_refuse_bad_values() {
+    assert_eq!(
+        args("tokens.txt").unwrap().context,
+        ContextSource::default()
+    );
+    let context = context_args();
+    assert_eq!(context.actor.as_deref(), Some("x-actor"));
+    assert_eq!(context.model.as_deref(), Some("x-model"));
+    assert_eq!(context.source_application.as_deref(), Some("x-app"));
+    assert_eq!(context.run.as_deref(), Some("x-run"));
+    assert_eq!(
+        context.labels.iter().collect::<Vec<_>>(),
+        [("env", "prod"), ("team", "payments")]
+    );
+    assert_eq!(
+        context.label_headers,
+        [
+            ("ticket".to_string(), "x-ticket".to_string()),
+            ("team".to_string(), "x-team".to_string())
+        ]
+    );
+    for bad in [
+        "--actor-header t",
+        "--agent-header two:words t",
+        "--run-header t",
+        "--source-application-header= t",
+        "--alert-label env t",
+        "--alert-label Env=prod t",
+        "--alert-label env=a --alert-label env=b t",
+        "--alert-label-header ticket t",
+        "--alert-label-header Ticket=x-ticket t",
+        "--alert-label-header ticket= t",
+        "--alert-label-header ticket=x-a --alert-label-header ticket=x-b t",
+    ] {
+        assert!(args(bad).is_err(), "{bad}");
+    }
+}

@@ -79,7 +79,7 @@ http_filters:
 | Setting | Use | Why |
 |---|---|---|
 | `request_body_mode` | `BUFFERED`, or `BUFFERED_PARTIAL` | See the next section. Envoy's default is `NONE`, which sends no body at all. |
-| `request_header_mode` | `SEND` (Envoy's default) | The alert's request reference is the `x-request-id` header. With `SKIP` the filter still works; alerts have no reference. |
+| `request_header_mode` | `SEND` (Envoy's default) | The alert's request reference is the `x-request-id` header, and the caller context comes from the headers you name. With `SKIP` the filter still works; alerts have no reference and no caller context from headers. |
 | `response_*_mode` | `SKIP`, `NONE`, `SKIP` | Responses are not scanned. If they are sent anyway the filter continues them untouched. |
 | `failure_mode_allow` | `false` (Envoy's default) | When the filter is down or fails, the client gets a `500` and nothing goes upstream unscreened. `true` lets every request through while the filter is down. |
 | `message_timeout` | above `--decode-time-ms` when decoding is on; above twice that in `STREAMED` mode, where one chunk is scanned twice (once joined to the end of the previous one) | Envoy's default is 200 ms. An answer that comes later counts as a failure of the filter. |
@@ -182,6 +182,35 @@ Alerts are the OCSF events every honeyhook enforcement point writes, with
 `enforcement_point` `envoy-filter` and the request's `x-request-id` as
 `metadata.correlation_uid`. An `x-request-id` that is longer than 256 bytes or
 holds anything but printable ASCII is left out.
+
+An alert can also say who and what made the request, from request headers
+that you name. None is named by default.
+
+| Option | Alert member |
+|---|---|
+| `--actor-header <name>` | `unmapped.actor_id`: the account |
+| `--source-application-header <name>` | `unmapped.source_application`: the product the request came through |
+| `--session-header <name>` | `unmapped.session_id` |
+| `--model-header <name>` | `unmapped.model` |
+| `--agent-header <name>` | `unmapped.agent_id`: which agent, as the host names it |
+| `--run-header <name>` | `unmapped.run_id`: one run of that agent |
+| `--task-header <name>` | `unmapped.task_id`: the task the run is for |
+| `--alert-label <key=value>` | A label on every alert, under `unmapped.labels`. Repeat for up to 16 |
+| `--alert-label-header <key=name>` | A label whose value is read from the header `name` |
+
+A header's value is used only if the request has the header exactly once,
+the value is 1 to 256 bytes of UTF-8 without control characters, and it
+holds no token (it is screened as the body is). Otherwise the member is left
+out; a value is never cut short. The filter refuses to start on a label that
+breaks the rules: a key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and
+`-`. A label from `--alert-label` wins over one from a header with the same
+key.
+
+These headers describe the caller and do not authenticate it. Name headers
+that Envoy or your identity filter sets or overwrites, not ones a client can
+send unchanged. They need `request_header_mode: SEND`, Envoy's default, which
+the request reference needs too; no other Envoy setting changes. The members
+are specified in [the alert format](../../docs/spec/alert-format.md#caller-context).
 
 In dry-run every request continues and each would-be deny raises one alert
 marked dry-run.

@@ -38,8 +38,14 @@ use honeyhook_core::Registry;
 use honeyhook_core::StreamScanner;
 use honeyhook_core::Verdict;
 use honeyhook_core::alert::Alert;
+use honeyhook_core::alert::AlertContext;
+use honeyhook_core::alert::AlertLabels;
+use honeyhook_core::alert::CONTEXT_VALUE_MAX_BYTES;
 use honeyhook_core::alert::Finding;
+use honeyhook_core::alert::MAX_LABELS;
 use honeyhook_core::alert::Outcome;
+use honeyhook_core::alert::label_key_fits;
+use honeyhook_core::alert::screen_context_value;
 use honeyhook_enforce::BUDGET_EXCEEDED;
 use honeyhook_enforce::BudgetPolicy;
 use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
@@ -50,6 +56,7 @@ use honeyhook_enforce::Options;
 use honeyhook_enforce::Reloadable;
 use honeyhook_enforce::Reloader;
 use honeyhook_enforce::UNSCREENED_REASON;
+use honeyhook_enforce::add_alert_label;
 use honeyhook_enforce::compile;
 use honeyhook_enforce::deny_reply;
 use honeyhook_enforce::refusal_reply;
@@ -186,6 +193,29 @@ options:
                              The target is stdout, file:<path>, or http://host:port/path;
                              repeat the option for more than one. Set HONEYHOOK_ALERT_SECRET
                              to a whsec_... secret to sign what is sent to an http target.
+  --actor-header <name>      the request header whose value an alert gives as the account that
+                             made the request (unmapped.actor_id)
+  --source-application-header <name>
+                             the same for the product or application the request came
+                             through (unmapped.source_application)
+  --session-header <name>    the same for the session's id (unmapped.session_id)
+  --model-header <name>      the same for the model (unmapped.model)
+  --agent-header <name>      the same for the agent, as the host names it (unmapped.agent_id)
+  --run-header <name>        the same for the id of one run of the agent (unmapped.run_id)
+  --task-header <name>       the same for the id of the task the run is for (unmapped.task_id)
+                             None is set by default. A value is used only if the request has
+                             the header once, it is 1 to 256 bytes of UTF-8 without control
+                             characters, and it holds no token; otherwise the alert leaves it
+                             out. The headers describe the caller and do not authenticate it:
+                             name headers that Envoy itself sets or overwrites. They need
+                             request_header_mode: SEND, which is Envoy's default.
+  --alert-label <key=value>  add a label to every alert, under unmapped.labels: env=prod, say.
+                             Repeat the option for more, up to 16. A key is 1 to 64 characters
+                             from a-z, 0-9, _, . and -; a value is at most 256 bytes.
+  --alert-label-header <key=name>
+                             add a label whose value is read from the request header <name>,
+                             under the same rules as --actor-header. Repeat for more. A label
+                             from --alert-label wins over one from a header with the same key.
   --reload-secs <n>          look at the tokens file every n seconds and load it when it has
                              changed, without a restart. A file that does not load leaves the
                              tokens already in force. Replace the file by renaming a new one
@@ -204,8 +234,106 @@ struct Config {
     echo: bool,
     /// The largest message accepted from Envoy, in bytes.
     max_message: usize,
+    /// What alerts say about the caller, and where it is read from.
+    context: ContextSource,
     /// The options this filter shares with the other enforcement points.
     common: Options,
+}
+
+/// Where an alert's caller context comes from: the request headers named on
+/// the command line, and the labels given there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct ContextSource {
+    /// Header names, in lower case.
+    actor: Option<String>,
+    source_application: Option<String>,
+    session: Option<String>,
+    model: Option<String>,
+    agent: Option<String>,
+    run: Option<String>,
+    task: Option<String>,
+    /// `--alert-label`: the labels every alert carries.
+    labels: AlertLabels,
+    /// `--alert-label-header`: a label's key, and the header its value is
+    /// read from.
+    label_headers: Vec<(String, String)>,
+}
+
+/// What one request's headers said about its caller. Not yet screened: that
+/// is done if an alert is written.
+#[derive(Default)]
+struct Caller {
+    actor: Option<String>,
+    source_application: Option<String>,
+    session: Option<String>,
+    model: Option<String>,
+    agent: Option<String>,
+    run: Option<String>,
+    task: Option<String>,
+    labels: Vec<(String, String)>,
+}
+
+impl ContextSource {
+    /// Reads the caller out of a request's headers. Does nothing when no
+    /// header was named.
+    fn read(&self, headers: &HttpHeaders) -> Caller {
+        let value = |name: &Option<String>| single_header(headers, name.as_deref()?);
+        Caller {
+            actor: value(&self.actor),
+            source_application: value(&self.source_application),
+            session: value(&self.session),
+            model: value(&self.model),
+            agent: value(&self.agent),
+            run: value(&self.run),
+            task: value(&self.task),
+            labels: self
+                .label_headers
+                .iter()
+                .filter_map(|(key, name)| Some((key.clone(), single_header(headers, name)?)))
+                .collect(),
+        }
+    }
+
+    /// Takes the value of `--alert-label-header`: `key=name`.
+    fn add_label_header(&mut self, option: &str) -> Result<(), String> {
+        let (key, name) = option
+            .split_once('=')
+            .ok_or("--alert-label-header needs key=header-name")?;
+        if !label_key_fits(key) {
+            return Err(format!(
+                "--alert-label-header: {}",
+                honeyhook_core::alert::AlertLabelError::Key
+            ));
+        }
+        if self.label_headers.iter().any(|(known, _)| known == key) {
+            return Err(format!(
+                "--alert-label-header {key}: this key has a header already"
+            ));
+        }
+        if self.label_headers.len() >= MAX_LABELS {
+            return Err(format!(
+                "--alert-label-header: at most {MAX_LABELS} labels can be read from headers"
+            ));
+        }
+        let name = header_name("--alert-label-header", name.to_string())?;
+        self.label_headers.push((key.to_string(), name));
+        Ok(())
+    }
+}
+
+/// A header name given on the command line, in lower case. Refused unless it
+/// is made of the characters a header name may have.
+fn header_name(option: &str, name: String) -> Result<String, String> {
+    let good = !name.is_empty()
+        && name.len() <= 256
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
+    if good {
+        Ok(name.to_ascii_lowercase())
+    } else {
+        Err(format!("{option} needs the name of a request header"))
+    }
 }
 
 impl Config {
@@ -215,6 +343,7 @@ impl Config {
             addr: DEFAULT_ADDR.to_string(),
             echo: false,
             max_message: MAX_MESSAGE_MIB << 20,
+            context: ContextSource::default(),
             common: Options::new(),
         };
         let mut positional = Vec::new();
@@ -234,6 +363,27 @@ impl Config {
                     }
                     config.max_message = mib.saturating_mul(1 << 20);
                 }
+                name @ ("--actor-header"
+                | "--source-application-header"
+                | "--session-header"
+                | "--model-header"
+                | "--agent-header"
+                | "--run-header"
+                | "--task-header") => {
+                    let header = Some(header_name(name, flag.value()?)?);
+                    let context = &mut config.context;
+                    match name {
+                        "--actor-header" => context.actor = header,
+                        "--source-application-header" => context.source_application = header,
+                        "--session-header" => context.session = header,
+                        "--model-header" => context.model = header,
+                        "--agent-header" => context.agent = header,
+                        "--run-header" => context.run = header,
+                        _ => context.task = header,
+                    }
+                }
+                "--alert-label" => add_alert_label(&mut config.context.labels, &flag.value()?)?,
+                "--alert-label-header" => config.context.add_label_header(&flag.value()?)?,
                 _ if config.common.accept(&mut flag)? => {}
                 _ => return Err(USAGE.into()),
             }
@@ -263,6 +413,8 @@ struct Screener {
     on_budget: BudgetPolicy,
     /// Where alerts go, if anywhere.
     alerts: Option<Alerts>,
+    /// What alerts say about the caller, and where it is read from.
+    context: ContextSource,
     /// How many alerts have been raised, for their ids.
     alert_count: AtomicU64,
     /// Where log lines go: stderr, unless a test collects them.
@@ -289,6 +441,7 @@ impl Screener {
             dry_run: false,
             on_budget: BudgetPolicy::Deny,
             alerts: None,
+            context: ContextSource::default(),
             alert_count: AtomicU64::new(0),
             log: Box::new(log_line),
         })
@@ -313,10 +466,37 @@ impl Screener {
 
     /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
     /// queued is dropped, and the log says so.
-    fn alert(&self, finding: Finding<'_>, outcome: Outcome, request_id: Option<&str>) {
+    ///
+    /// `caller` is what the request's headers said about who sent it. Each
+    /// value is screened here, with the matcher that screens the request,
+    /// and left out unless nothing is found in it.
+    fn alert(
+        &self,
+        finding: Finding<'_>,
+        outcome: Outcome,
+        request_id: Option<&str>,
+        caller: &Caller,
+        matcher: &Matcher,
+    ) {
         let Some(alerts) = &self.alerts else {
             return;
         };
+        fn screened<'v>(matcher: &Matcher, value: &'v Option<String>) -> Option<&'v str> {
+            screen_context_value(matcher, value.as_deref()?)
+        }
+        let mut labels = self.context.labels.clone();
+        for (key, value) in &caller.labels {
+            labels.offer(matcher, key, value);
+        }
+        let context = AlertContext::new()
+            .actor_id(screened(matcher, &caller.actor))
+            .source_application(screened(matcher, &caller.source_application))
+            .session_id(screened(matcher, &caller.session))
+            .model(screened(matcher, &caller.model))
+            .agent_id(screened(matcher, &caller.agent))
+            .run_id(screened(matcher, &caller.run))
+            .task_id(screened(matcher, &caller.task))
+            .labels(&labels);
         let time_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
@@ -329,7 +509,7 @@ impl Screener {
             finding,
             outcome,
         };
-        if !alerts.send(alert.to_ocsf()) {
+        if !alerts.send(alert.to_ocsf_with_context(None, &context)) {
             (self.log)("alert dropped: the alert queue is full or the alert writer has stopped");
         }
     }
@@ -407,6 +587,9 @@ struct Exchange<'a> {
     started: Instant,
     /// The request's `x-request-id`, once its headers have been seen.
     request_id: Option<String>,
+    /// What the request's headers said about its caller, once they have
+    /// been seen. Unscreened, and never logged.
+    caller: Caller,
     /// How Envoy says it sends the request body, when it says.
     body_mode: Option<BodySendMode>,
     /// Request body messages seen.
@@ -430,6 +613,7 @@ impl<'a> Exchange<'a> {
             scanner: matcher.stream(),
             started: Instant::now(),
             request_id: None,
+            caller: Caller::default(),
             body_mode: None,
             chunks: 0,
             alerted_token: false,
@@ -468,6 +652,7 @@ impl<'a> Exchange<'a> {
                 // The id goes into alerts, so one that holds a token is dropped.
                 self.request_id = request_id(&headers)
                     .filter(|id| matches!(self.matcher.scan(id.as_bytes()), Verdict::Allow));
+                self.caller = self.screener.context.read(&headers);
                 if headers.end_of_stream {
                     self.finish();
                 } else if compressed(&headers) {
@@ -700,8 +885,13 @@ impl<'a> Exchange<'a> {
     }
 
     fn alert(&self, finding: Finding<'_>, outcome: Outcome) {
-        self.screener
-            .alert(finding, outcome, self.request_id.as_deref());
+        self.screener.alert(
+            finding,
+            outcome,
+            self.request_id.as_deref(),
+            &self.caller,
+            self.matcher,
+        );
     }
 
     /// The request body is over, or the stream is: writes the request's log
@@ -776,6 +966,33 @@ fn request_id(headers: &HttpHeaders) -> Option<String> {
     let fits = !value.is_empty() && value.len() <= MAX_REQUEST_ID;
     let text = std::str::from_utf8(value).ok()?;
     (fits && text.bytes().all(|b| b.is_ascii_graphic())).then(|| text.to_string())
+}
+
+/// The value of the request header `name` (in lower case), for an alert's
+/// caller context: only if the request has the header exactly once, and the
+/// value is UTF-8 of a length an alert can carry. Not yet screened.
+fn single_header(headers: &HttpHeaders, name: &str) -> Option<String> {
+    let mut found = headers
+        .headers
+        .as_ref()?
+        .headers
+        .iter()
+        .filter(|header| header.key.eq_ignore_ascii_case(name));
+    let header = found.next()?;
+    // With more than one there is no telling which the proxy set.
+    if found.next().is_some() {
+        return None;
+    }
+    // Envoy sends the value in `raw_value`; older versions sent it in `value`.
+    let value = if header.raw_value.is_empty() {
+        header.value.as_bytes()
+    } else {
+        &header.raw_value
+    };
+    if value.len() > CONTEXT_VALUE_MAX_BYTES {
+        return None;
+    }
+    std::str::from_utf8(value).ok().map(str::to_string)
 }
 
 /// The gRPC service Envoy calls.
@@ -899,6 +1116,7 @@ fn main() {
     screener.dry_run = common.dry_run;
     // Without the option, a request that was not fully screened is denied.
     screener.on_budget = common.on_budget.unwrap_or(BudgetPolicy::Deny);
+    screener.context = config.context.clone();
     if !common.alerts.is_empty() {
         let secret = std::env::var("HONEYHOOK_ALERT_SECRET").ok();
         let targets = common
