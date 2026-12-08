@@ -29,7 +29,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use bytes::Bytes;
 use honeyhook_core::alert::{
-    Alert, AlertContext, AlertLabels, Finding, Outcome, screen_context_value,
+    Alert, AlertContext, AlertLabels, Finding, MAX_LABELS_OFFERED, Outcome,
 };
 use honeyhook_core::signature::PublicKey;
 use honeyhook_core::{Limits, Passes, Registry, State, Verdict};
@@ -423,22 +423,27 @@ fn alert(request: &Value) -> Result<Value, String> {
     let Some(finding) = Finding::from_verdict(&verdict) else {
         return Ok(json!({"result": "none"}));
     };
-    // Everything in `context` counts as taken from the request, so each
-    // value goes through the check an enforcement point uses, with the
-    // matcher that screened the body.
+    // Everything in `context` counts as taken from the request, so it goes
+    // through the checks an enforcement point uses: with the matcher that
+    // screened the body and, when that is one tenant's, with the matcher
+    // for every tenant's tokens too, as the gateway does.
+    let all = matchers.all();
+    let others = (!std::ptr::eq(all, matcher)).then_some(all);
     let given = request.get("context");
-    let member = |name: &str| {
-        let value = given?.get(name)?.as_str()?;
-        screen_context_value(matcher, value)
-    };
+    let member = |name: &str| given?.get(name)?.as_str();
     let mut labels = AlertLabels::new();
     let offered = given.and_then(|context| context.get("labels")?.as_object());
-    for (key, value) in offered.into_iter().flatten() {
-        if let Some(value) = value.as_str() {
+    // No more of a request's labels are looked at than this.
+    for (key, value) in offered.into_iter().flatten().take(MAX_LABELS_OFFERED) {
+        let Some(value) = value.as_str() else {
+            continue;
+        };
+        let clean = |text: &str| !matches!(others, Some(m) if !matches!(m.scan(text.as_bytes()), Verdict::Allow));
+        if clean(key) && clean(value) {
             labels.offer(matcher, key, value);
         }
     }
-    let context = AlertContext::new()
+    let mut context = AlertContext::new()
         .actor_id(member("actor_id"))
         .source_application(member("source_application"))
         .session_id(member("session_id"))
@@ -446,7 +451,11 @@ fn alert(request: &Value) -> Result<Value, String> {
         .agent_id(member("agent_id"))
         .run_id(member("run_id"))
         .task_id(member("task_id"))
-        .labels(&labels);
+        .labels(&labels)
+        .screened(matcher);
+    if let Some(others) = others {
+        context = context.screened(others);
+    }
     let outcome = match text(request, "outcome")? {
         "denied" => Outcome::Denied,
         "allowed" => Outcome::Allowed,

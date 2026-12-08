@@ -738,7 +738,7 @@
         "alert",
         "alert-context"
       ],
-      "about": "Caller context, added in spec 1.1: who and what made the request, and labels. Every value in `context` is taken from the request, so it is screened. An adapter that does not claim `alert-context` is not asked.",
+      "about": "Caller context, added in spec 1.1: who and what made the request, and labels. Every value in `context` is taken from the request, so it is screened: each value alone, and then all of them joined. An adapter that does not claim `alert-context` is not asked.",
       "request": {
         "op": "alert",
         "manifest": "main",
@@ -1235,7 +1235,7 @@
               "source_application": "claude-code",
               "session_id": "session-made-up-41",
               "model": "example-model",
-              "agent_id": "del",
+              "agent_id": "del\u007f",
               "run_id": "tab\there",
               "task_id": "two\nlines"
             }
@@ -1812,6 +1812,819 @@
               }
             }
           }
+        },
+        {
+          "name": "token-split-across-two-members",
+          "about": "Each value is clean alone; joined in the order they are written they hold a token. Everything taken from the request is left out, the clean member too.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "hk_conformance_fixtu",
+              "model": "re_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-split-across-members-with-none-between",
+          "about": "Members that are not given are not part of the joined text: session_id and agent_id meet.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "hk_conformance_fixtu",
+              "agent_id": "re_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-split-around-a-dropped-member",
+          "about": "A member left out for its own sake (here, for its length) is not part of the joined text either.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "hk_conformance_fixtu",
+              "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm",
+              "agent_id": "re_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-split-across-two-labels",
+          "about": "Labels are joined in order of key, each key and then its value. `0`, the head, `0002_not_a`, `_secret`: the last three hold a token.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "session-made-up-41",
+              "labels": {
+                "0002_not_a": "_secret",
+                "0": "hk_conformance_fixture_"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-split-across-a-key-and-its-value",
+          "about": "A label's key and its value, joined, hold a token.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "env": "prod",
+                "hk_conformance_fixture_0002": "_not_a_secret"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-split-across-a-member-and-a-label",
+          "about": "The members come first in the joined text, then the labels.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "task_id": "hk_conformance_fixture_",
+              "labels": {
+                "0002_not_a": "_secret"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
+        },
+        {
+          "name": "token-pieces-that-do-not-meet-in-members",
+          "about": "A control: with another value written between the two pieces there is no token, and nothing is left out.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "hk_conformance_fixtu",
+              "model": "example-model",
+              "agent_id": "re_0002_not_a_secret"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.session_id": "hk_conformance_fixtu",
+              "unmapped.model": "example-model",
+              "unmapped.agent_id": "re_0002_not_a_secret"
+            }
+          }
+        },
+        {
+          "name": "token-pieces-that-do-not-meet-in-labels",
+          "about": "A control: the key `b` is written between the two pieces.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "a": "hk_conformance_fixtu",
+                "b": "re_0002_not_a_secret"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "a": "hk_conformance_fixtu",
+                "b": "re_0002_not_a_secret"
+              }
+            }
+          }
+        },
+        {
+          "name": "label-values-with-characters-on-and-off-the-list",
+          "about": "The characters a value may not hold are exactly: U+0000 to U+001F, U+007F to U+009F, U+061C, U+200B to U+200F, U+2028 to U+202E, U+2060 to U+2069 and U+FEFF. The key names the character in each value. Characters next to those ranges, a no-break space and a letter are written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "nul": "a\u0000b",
+                "cr": "a\rb",
+                "esc": "a\u001bb",
+                "del": "a\u007fb",
+                "c1-0080": "a\u0080b",
+                "c1-0085": "a\u0085b",
+                "c1-009f": "a\u009fb",
+                "alm-061c": "a\u061cb",
+                "zwsp-200b": "a\u200bb",
+                "rlm-200f": "a\u200fb",
+                "ls-2028": "a\u2028b",
+                "ps-2029": "a\u2029b",
+                "lre-202a": "a\u202ab",
+                "rlo-202e": "a\u202eb",
+                "wj-2060": "a\u2060b",
+                "isolate-2066": "a\u2066b",
+                "pdi-2069": "a\u2069b",
+                "bom-feff": "a\ufeffb",
+                "nbsp-00a0": "a\u00a0b",
+                "shy-00ad": "a\u00adb",
+                "letter-00e9": "aéb",
+                "before-061b": "a\u061bb",
+                "after-061d": "a\u061db",
+                "hair-200a": "a\u200ab",
+                "hyphen-2010": "a\u2010b",
+                "after-202f": "a\u202fb",
+                "before-205f": "a\u205fb",
+                "after-206a": "a\u206ab",
+                "before-fefe": "aﹰb",
+                "after-ff00": "a！b"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "nbsp-00a0": "a\u00a0b",
+                "shy-00ad": "a\u00adb",
+                "letter-00e9": "aéb",
+                "before-061b": "a\u061bb",
+                "after-061d": "a\u061db",
+                "hair-200a": "a\u200ab",
+                "hyphen-2010": "a\u2010b",
+                "after-202f": "a\u202fb",
+                "before-205f": "a\u205fb",
+                "after-206a": "a\u206ab",
+                "before-fefe": "aﹰb",
+                "after-ff00": "a！b"
+              }
+            }
+          }
+        },
+        {
+          "name": "value-with-a-line-or-paragraph-separator",
+          "about": "U+2028, U+2029, U+0085, a carriage return and a NUL each put a value out: readers of the alert file may end a line at them.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "line\u2028two",
+              "model": "para\u2029two",
+              "agent_id": "nel\u0085two",
+              "run_id": "cr\rtwo",
+              "task_id": "nul\u0000"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.actor_id": "user_made_up_0001"
+            },
+            "absent": [
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id"
+            ]
+          }
+        },
+        {
+          "name": "value-with-an-invisible-format-character",
+          "about": "A right-to-left override, a zero-width space, a byte order mark, an Arabic letter mark, an isolate, a C1 control and an escape each put a value out.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "rlo\u202etxt",
+              "source_application": "zw\u200bsp",
+              "session_id": "\ufeffbom",
+              "model": "alm\u061c",
+              "agent_id": "iso\u2066late",
+              "run_id": "c1\u009f",
+              "task_id": "esc\u001b[0m"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id"
+            ]
+          }
+        },
+        {
+          "name": "value-with-a-no-break-space",
+          "about": "A no-break space, a soft hyphen and letters outside ASCII are not on the list: the values are written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "no-break\u00a0space",
+              "model": "soft\u00adhyphen",
+              "agent_id": "café αβ"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.session_id": "no-break\u00a0space",
+              "unmapped.model": "soft\u00adhyphen",
+              "unmapped.agent_id": "café αβ"
+            }
+          }
+        },
+        {
+          "name": "token-in-a-label-value-when-sixteen-are-clean",
+          "about": "Seventeen labels: the one given last, which is first in order of key, holds a token in its value. It is dropped for the token, however full the sixteen places are when it is looked at, and the sixteen clean ones are written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "k00": "v0",
+                "k01": "v1",
+                "k02": "v2",
+                "k03": "v3",
+                "k04": "v4",
+                "k05": "v5",
+                "k06": "v6",
+                "k07": "v7",
+                "k08": "v8",
+                "k09": "v9",
+                "k10": "v10",
+                "k11": "v11",
+                "k12": "v12",
+                "k13": "v13",
+                "k14": "v14",
+                "k15": "v15",
+                "a00": "see hk_conformance_fixture_0002_not_a_secret"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "k00": "v0",
+                "k01": "v1",
+                "k02": "v2",
+                "k03": "v3",
+                "k04": "v4",
+                "k05": "v5",
+                "k06": "v6",
+                "k07": "v7",
+                "k08": "v8",
+                "k09": "v9",
+                "k10": "v10",
+                "k11": "v11",
+                "k12": "v12",
+                "k13": "v13",
+                "k14": "v14",
+                "k15": "v15"
+              }
+            }
+          }
+        },
+        {
+          "name": "token-in-a-label-key-when-sixteen-are-clean",
+          "about": "The same with the token as the key, which sorts before the others.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "k00": "v0",
+                "k01": "v1",
+                "k02": "v2",
+                "k03": "v3",
+                "k04": "v4",
+                "k05": "v5",
+                "k06": "v6",
+                "k07": "v7",
+                "k08": "v8",
+                "k09": "v9",
+                "k10": "v10",
+                "k11": "v11",
+                "k12": "v12",
+                "k13": "v13",
+                "k14": "v14",
+                "k15": "v15",
+                "hk_conformance_fixture_0002_not_a_secret": "v"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "k00": "v0",
+                "k01": "v1",
+                "k02": "v2",
+                "k03": "v3",
+                "k04": "v4",
+                "k05": "v5",
+                "k06": "v6",
+                "k07": "v7",
+                "k08": "v8",
+                "k09": "v9",
+                "k10": "v10",
+                "k11": "v11",
+                "k12": "v12",
+                "k13": "v13",
+                "k14": "v14",
+                "k15": "v15"
+              }
+            }
+          }
+        },
+        {
+          "name": "value-of-256-bytes-in-128-characters",
+          "about": "The limit is in bytes of UTF-8: 128 characters of two bytes each are exactly 256 bytes, and written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.session_id": "éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+            }
+          }
+        },
+        {
+          "name": "value-of-257-bytes-in-129-characters",
+          "about": "One byte more, in fewer than 256 characters, is left out.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "aéééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé"
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.actor_id": "user_made_up_0001"
+            },
+            "absent": [
+              "unmapped.session_id"
+            ]
+          }
+        },
+        {
+          "name": "value-holds-an-encoded-token-and-no-pass-is-on",
+          "about": "A value is screened with the passes the request is screened with, and no more: with no decoding pass on, a token in base64 is not looked for in a value, as it is not in the request. The value is written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAyX25vdF9hX3NlY3JldA==",
+              "labels": {
+                "note": "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAyX25vdF9hX3NlY3JldA=="
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.session_id": "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAyX25vdF9hX3NlY3JldA==",
+              "unmapped.labels": {
+                "note": "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAyX25vdF9hX3NlY3JldA=="
+              }
+            }
+          }
+        },
+        {
+          "name": "label-order-is-by-code-point-not-by-number",
+          "about": "Seventeen labels, k1 to k17. In order of code point k10 to k17 come before k2, so the one dropped is k9, not k17.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "k1": "v",
+                "k2": "v",
+                "k3": "v",
+                "k4": "v",
+                "k5": "v",
+                "k6": "v",
+                "k7": "v",
+                "k8": "v",
+                "k9": "v",
+                "k10": "v",
+                "k11": "v",
+                "k12": "v",
+                "k13": "v",
+                "k14": "v",
+                "k15": "v",
+                "k16": "v",
+                "k17": "v"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "k1": "v",
+                "k2": "v",
+                "k3": "v",
+                "k4": "v",
+                "k5": "v",
+                "k6": "v",
+                "k7": "v",
+                "k8": "v",
+                "k10": "v",
+                "k11": "v",
+                "k12": "v",
+                "k13": "v",
+                "k14": "v",
+                "k15": "v",
+                "k16": "v",
+                "k17": "v"
+              }
+            }
+          }
+        },
+        {
+          "name": "label-order-puts-a-hyphen-before-an-underscore",
+          "about": "Seventeen labels. `-` is U+002D and `_` is U+005F, so `a-b` comes before `a_b`, which is the one dropped.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "labels": {
+                "0a": "v",
+                "0b": "v",
+                "0c": "v",
+                "0d": "v",
+                "0e": "v",
+                "0f": "v",
+                "0g": "v",
+                "0h": "v",
+                "0i": "v",
+                "0j": "v",
+                "0k": "v",
+                "0l": "v",
+                "0m": "v",
+                "0n": "v",
+                "0o": "v",
+                "a_b": "v",
+                "a-b": "v"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.labels": {
+                "0a": "v",
+                "0b": "v",
+                "0c": "v",
+                "0d": "v",
+                "0e": "v",
+                "0f": "v",
+                "0g": "v",
+                "0h": "v",
+                "0i": "v",
+                "0j": "v",
+                "0k": "v",
+                "0l": "v",
+                "0m": "v",
+                "0n": "v",
+                "0o": "v",
+                "a-b": "v"
+              }
+            }
+          }
+        },
+        {
+          "name": "tenant-request-and-its-own-token-in-a-value",
+          "about": "A request screened for one tenant: a value that holds that tenant's token is left out.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "s-hk_conformance_fixture_0001_not_a_secret",
+              "labels": {
+                "env": "prod",
+                "note": "hk_conformance_fixture_0001_not_a_secret"
+              }
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.actor_id": "user_made_up_0001",
+              "unmapped.labels": {
+                "env": "prod"
+              }
+            },
+            "absent": [
+              "unmapped.session_id"
+            ]
+          }
+        },
+        {
+          "name": "tenant-request-and-another-tenant-s-token-in-a-value",
+          "about": "A request screened for one tenant: a value that holds a token of another tenant in the same manifest is left out too. The request was not screened for that token, and the alert still must not carry it.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "s-hk_conformance_fixture_0002_not_a_secret",
+              "labels": {
+                "env": "prod",
+                "note": "hk_conformance_fixture_0002_not_a_secret",
+                "hk_conformance_fixture_0002_not_a_secret": "v"
+              }
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "alert",
+            "contains": {
+              "unmapped": {
+                "token_id": "fixture-1",
+                "tenant": "payments"
+              }
+            },
+            "equal": {
+              "unmapped.actor_id": "user_made_up_0001",
+              "unmapped.labels": {
+                "env": "prod"
+              }
+            },
+            "absent": [
+              "unmapped.session_id"
+            ]
+          }
+        },
+        {
+          "name": "tenant-request-and-another-tenant-s-token-in-pieces",
+          "about": "The same for that token cut in two across values.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "hk_conformance_fixtu",
+              "model": "re_0002_not_a_secret"
+            },
+            "tenant": "payments"
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          }
         }
       ]
     },
@@ -1909,6 +2722,163 @@
           "secrets": [
             "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAxX25vdF9hX3NlY3JldA==",
             "c2VlIGhrX2NvbmZvcm1hbmNlX2ZpeHR1cmVfMDAwMl9ub3RfYV9zZWNyZXQ="
+          ]
+        },
+        {
+          "name": "encoded-token-split-across-two-members",
+          "about": "With a decoding pass on, the joined text is screened with it as each value is: a token in base64 cut in two across values takes them all out.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "aWQ9aGtfY29uZm9ybWFuY2VfZml4",
+              "model": "dHVyZV8wMDAyX25vdF9hX3NlY3JldA=="
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          },
+          "secrets": [
+            "aWQ9aGtfY29uZm9ybWFuY2VfZml4dHVyZV8wMDAyX25vdF9hX3NlY3JldA=="
+          ]
+        }
+      ]
+    },
+    {
+      "group": "context-hashed",
+      "needs": [
+        "alert",
+        "alert-context",
+        "scan-hashed"
+      ],
+      "about": "Caller context screened with a hashed manifest.",
+      "request": {
+        "op": "alert",
+        "manifest": "main-hashed",
+        "passes": []
+      },
+      "cases": [
+        {
+          "name": "hashed-manifest-and-a-token-in-a-value",
+          "about": "A hashed manifest holds no token text and screens a value all the same.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "actor_id": "user_made_up_0001",
+              "session_id": "s-hk_conformance_fixture_0002_not_a_secret",
+              "labels": {
+                "env": "prod",
+                "note": "hk_conformance_fixture_0001_not_a_secret",
+                "hk_conformance_fixture_0002_not_a_secret": "v"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.actor_id": "user_made_up_0001",
+              "unmapped.labels": {
+                "env": "prod"
+              }
+            },
+            "absent": [
+              "unmapped.session_id"
+            ]
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret"
+          ]
+        },
+        {
+          "name": "hashed-manifest-and-a-token-in-pieces",
+          "about": "And the values joined.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "hk_conformance_fixtu",
+              "model": "re_0002_not_a_secret",
+              "labels": {
+                "env": "prod"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "absent": [
+              "unmapped.actor_id",
+              "unmapped.source_application",
+              "unmapped.session_id",
+              "unmapped.model",
+              "unmapped.agent_id",
+              "unmapped.run_id",
+              "unmapped.task_id",
+              "unmapped.labels"
+            ]
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret"
+          ]
+        },
+        {
+          "name": "hashed-manifest-and-clean-values",
+          "about": "A control: clean values are written.",
+          "request": {
+            "body": {
+              "text": "The file says KEY=hk_conformance_fixture_0001_not_a_secret and nothing else."
+            },
+            "outcome": "denied",
+            "time_ms": 1796000000000,
+            "uid": "gateway-1796000000000-1",
+            "enforcement_point": "gateway",
+            "context": {
+              "session_id": "session-made-up-41",
+              "labels": {
+                "env": "prod"
+              }
+            }
+          },
+          "expect": {
+            "result": "alert",
+            "equal": {
+              "unmapped.session_id": "session-made-up-41",
+              "unmapped.labels": {
+                "env": "prod"
+              }
+            }
+          },
+          "secrets": [
+            "hk_conformance_fixture_0001_not_a_secret",
+            "hk_conformance_fixture_0002_not_a_secret"
           ]
         }
       ]
