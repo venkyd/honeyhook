@@ -1021,9 +1021,11 @@ fn the_caller_is_in_dry_run_and_not_fully_screened_alerts_too() {
     assert_eq!(events[0]["unmapped"]["actor_id"], "user_made_up_01");
 
     for policy in [BudgetPolicy::Allow, BudgetPolicy::Deny] {
-        let mut tight = decoding(16);
+        // Enough for the caller's values, which are screened with the same
+        // limits; not enough for the body.
+        let mut tight = decoding(1024);
         tight.on_budget = policy;
-        let padded = frame_from(CALLER, &"QUJD".repeat(64));
+        let padded = frame_from(CALLER, &"QUJD".repeat(1024));
         let events = alerts_for("caller-budget", tight, &[(&padded, "req_1")]);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["severity"], "Medium");
@@ -1074,7 +1076,11 @@ fn a_caller_value_that_holds_a_token_is_left_out_and_still_denies() {
     assert_eq!(unmapped["model"], "example-model");
     assert!(unmapped.get("session_id").is_none());
     assert!(unmapped.get("source_application").is_none());
-    assert_eq!(unmapped["labels"], serde_json::json!({"team": "payments"}));
+    // `assert!`, so that a failure does not print what a label holds.
+    assert!(
+        unmapped["labels"] == serde_json::json!({"team": "payments"}),
+        "only the clean label is written"
+    );
 
     // With decoding on, a value that holds the token encoded is left out too.
     let encoded = B64.encode(format!("x{TOKEN}"));
@@ -1153,9 +1159,195 @@ fn the_alert_label_option_parses_and_refuses_bad_labels() {
         "--alert-label env= t",
         "--alert-label env=a --alert-label env=b t",
         "--alert-label",
+        // A forgotten value does not take the next option for one.
+        "--alert-label --dry-run t",
+        "--alert-label --alert-label=env=prod t",
     ] {
         assert!(args(bad).is_err(), "{bad}");
     }
     let seventeen: Vec<String> = (0..17).map(|n| format!("--alert-label k{n}=v")).collect();
     assert!(args(&format!("{} t", seventeen.join(" "))).is_err());
+}
+
+#[test]
+fn a_token_split_across_caller_values_takes_them_all_out() {
+    // Each half alone is no token. The body is denied for the token in the
+    // tool output; `alerts_for` checks that no alert holds the token.
+    let (first, second) = TOKEN.split_at(16);
+    let absent = |unmapped: &serde_json::Value| {
+        ["actor_id", "source_application", "session_id", "model"]
+            .iter()
+            .all(|name| unmapped.get(name).is_none())
+    };
+    let mut labelled = screener();
+    labelled.labels = args("--alert-label env=prod t").unwrap().labels;
+
+    // Across two members.
+    let members = format!(
+        r#""actor":{{"id":"user_made_up_01"}},"session_id":"{first}","model":"{second}","metadata":{{"team":"payments"}}"#
+    );
+    let body = frame_from(&members, TOKEN);
+    let events = alerts_for("split-members", labelled, &[(&body, "req_1")]);
+    let unmapped = &events[0]["unmapped"];
+    assert!(absent(unmapped), "split across two members");
+    // What the operator set stays; what the request sent goes.
+    assert!(
+        unmapped["labels"] == serde_json::json!({"env": "prod"}),
+        "only the operator's label"
+    );
+
+    // Across a label's key and its value, and across two labels.
+    for (case, metadata) in [
+        ("key and value", format!(r#"{{"{first}":"{second}"}}"#)),
+        (
+            "two labels",
+            format!(r#"{{"0":"{first}","{}":"{}"}}"#, &second[..4], &second[4..]),
+        ),
+    ] {
+        let members = format!(r#""session_id":"session-41","metadata":{metadata}"#);
+        let body = frame_from(&members, TOKEN);
+        let events = alerts_for("split-labels", screener(), &[(&body, "req_1")]);
+        let unmapped = &events[0]["unmapped"];
+        assert!(absent(unmapped), "{case}: the members go too");
+        assert!(unmapped.get("labels").is_none(), "{case}");
+    }
+
+    // Halves that do not meet: nothing is left out.
+    let members = format!(
+        r#""session_id":"{first}","model":"example-model","metadata":{{"note":"{second}"}}"#
+    );
+    let body = frame_from(&members, TOKEN);
+    let events = alerts_for("not-split", screener(), &[(&body, "req_1")]);
+    let unmapped = &events[0]["unmapped"];
+    assert!(unmapped.get("session_id").is_some() && unmapped.get("model").is_some());
+    assert!(unmapped["labels"].as_object().unwrap().len() == 1);
+}
+
+#[test]
+fn characters_that_break_a_line_or_hide_text_never_reach_the_alert_file() {
+    // Sent as JSON escapes, as a request would send them.
+    let members = r#""actor":{"id":"nul\u0000"},"source":{"application":"two\nlines"},"session_id":"line\u2028separator","model":"rtl\u202eoverride","metadata":{"a":"bom\ufeff","b":"zero\u200bwidth","c":"cr\r","d":"caf\u00e9","e":"no-break\u00a0space"}"#;
+    let body = frame_from(members, TOKEN);
+    let file = TempFile::new("hidden", "");
+    let mut screener = screener();
+    screener.alerts = Some(Alerts::start(vec![Target::File(file.0.clone())], |_| {}).unwrap());
+    screener.decide_for(&body, "req_1");
+    screener.alerts.take().unwrap().close();
+    let written = std::fs::read_to_string(&file.0).unwrap();
+    // One alert on one line, whatever splits lines: Python's `splitlines`
+    // and some log shippers split on more than a line feed.
+    assert_eq!(written.matches('\n').count(), 1);
+    assert!(written.ends_with('\n'));
+    assert!(
+        !written
+            .trim_end_matches('\n')
+            .chars()
+            .any(honeyhook_core::alert::breaks_a_line_or_hides)
+    );
+    let event: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let unmapped = &event["unmapped"];
+    for absent in ["actor_id", "source_application", "session_id", "model"] {
+        assert!(unmapped.get(absent).is_none(), "{absent}");
+    }
+    assert_eq!(
+        unmapped["labels"],
+        serde_json::json!({"d": "caf\u{e9}", "e": "no-break\u{a0}space"})
+    );
+}
+
+#[test]
+fn a_hashed_manifest_screens_what_the_alert_says_about_the_caller() {
+    let registry = honeyhook_core::Registry::from_token_list(TOKEN).unwrap();
+    let manifest = registry
+        .to_hashed_manifest(&honeyhook_core::hashed::Salt::new([7; 32]))
+        .unwrap();
+    let members = format!(
+        r#""actor":{{"id":"user_made_up_01"}},"session_id":"s-{TOKEN}","metadata":{{"note":"{TOKEN}","team":"payments"}}"#
+    );
+    let body = frame_from(&members, "nothing here");
+    let screener = Screener::from_manifest(manifest.as_bytes(), SECRET).unwrap();
+    let events = alerts_for("caller-hashed", screener, &[(&body, "req_1")]);
+    assert_eq!(events.len(), 1, "the token in the member is found");
+    let unmapped = &events[0]["unmapped"];
+    assert_eq!(unmapped["actor_id"], "user_made_up_01");
+    assert!(unmapped.get("session_id").is_none());
+    assert!(
+        unmapped["labels"] == serde_json::json!({"team": "payments"}),
+        "only the clean label is written"
+    );
+}
+
+#[test]
+fn the_reply_does_not_wait_for_the_alert() {
+    use std::sync::mpsc;
+
+    // The caller's members come after a megabyte of messages, so reading
+    // them means going through the whole body.
+    let filler = "A line of a transcript. ".repeat(1 << 16);
+    let body = format!(
+        r#"{{"type":"prompt","messages":[{{"role":"user","content":"{filler} {TOKEN}"}}],"session_id":"session-41","model":"example-model"}}"#
+    );
+    let file = TempFile::new("reply-first", "");
+    let mut screener = screener();
+    screener.alerts = Some(Alerts::start(vec![Target::File(file.0.clone())], |_| {}).unwrap());
+    // The server stops here, after the reply and before it reads the caller
+    // out of the body, until the test has the whole reply.
+    let (reached, at_hook) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let released = std::sync::Mutex::new(released);
+    screener.after_reply = Some(Box::new(move || {
+        let _ = reached.send(());
+        let _ = released
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(30));
+    }));
+    let port = start(screener);
+
+    // The whole reply arrives, and the connection ends, while the alert is
+    // still to be made. Were the reply to wait for the alert, this would
+    // wait on the hook, which waits on this.
+    let (status, reply) = post(port, body.as_bytes());
+    assert_eq!(status, 200);
+    assert!(reply.contains(r#""action":"deny""#));
+    at_hook
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the server reaches the point after the reply");
+    assert_eq!(std::fs::read_to_string(&file.0).unwrap(), "");
+
+    // Then the alert is written, and it says who sent the request.
+    release.send(()).unwrap();
+    let wait_until = Instant::now() + Duration::from_secs(30);
+    let written = loop {
+        let written = std::fs::read_to_string(&file.0).unwrap();
+        if written.ends_with('\n') || Instant::now() > wait_until {
+            break written;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert!(!written.contains(TOKEN));
+    let event: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert_eq!(event["unmapped"]["session_id"], "session-41");
+    assert_eq!(event["unmapped"]["model"], "example-model");
+}
+
+#[test]
+fn an_alert_has_the_time_of_the_verdict() {
+    let file = TempFile::new("verdict-time", "");
+    let mut screener = screener();
+    screener.alerts = Some(Alerts::start(vec![Target::File(file.0.clone())], |_| {}).unwrap());
+    let body = frame_from(CALLER, TOKEN);
+    let before = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    let (_, _, pending) = screener.decide_then(&body, "req_1", None);
+    let after = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
+    std::thread::sleep(Duration::from_millis(20));
+    screener.alert(pending.expect("an alert for a deny"), &body);
+    screener.alerts.take().unwrap().close();
+    let written = std::fs::read_to_string(&file.0).unwrap();
+    let event: serde_json::Value = serde_json::from_str(&written).unwrap();
+    let time = u128::from(event["time"].as_u64().unwrap());
+    assert!(before.as_millis() <= time && time <= after.as_millis());
+    // With alerts off there is nothing pending.
+    let (_, _, pending) = self::screener().decide_then(&body, "req_1", None);
+    assert!(pending.is_none());
 }

@@ -23,8 +23,9 @@ httparse = "1"
 sha2 = "0.10"
 # To read who sent a request out of its body, for the alert, without building
 # the body as a tree. Both are already in the tree through the core.
+# `raw_value` hands back a value's text as it stands in the body, undecoded.
 serde = { version = "1", default-features = false, features = ["std"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 [lints]
 workspace = true

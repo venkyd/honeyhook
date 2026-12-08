@@ -57,7 +57,6 @@ use honeyhook_core::alert::AlertContext;
 use honeyhook_core::alert::AlertLabels;
 use honeyhook_core::alert::Finding;
 use honeyhook_core::alert::Outcome;
-use honeyhook_core::alert::screen_context_value;
 use honeyhook_enforce::BudgetPolicy;
 use honeyhook_enforce::DENY_UNSCREENED;
 use honeyhook_enforce::EXPIRY_CHECK_INTERVAL;
@@ -232,6 +231,30 @@ struct Screener {
     labels: AlertLabels,
     /// How many alerts have been raised, for their ids.
     alert_count: AtomicU64,
+    /// Called once the reply is on its way and before the alert is made.
+    #[cfg(test)]
+    after_reply: Option<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// An alert that is decided on and not yet written. The verdict is sent
+/// first; reading who sent the request out of its body comes after, so that
+/// the reply never waits for it.
+struct PendingAlert {
+    /// When the verdict was reached, which is the alert's time.
+    time_ms: u64,
+    /// The alert's number, for its id.
+    count: u64,
+    /// The token found, as its id, its tenant and the pass that found it;
+    /// `None` when the request was not fully screened.
+    token: Option<(String, String, Pass)>,
+    outcome: Outcome,
+    /// The delivery id the request was signed with.
+    request_id: String,
+    /// The reference the verdict carries, if any.
+    reference: Option<String>,
+    /// The matcher that screened the body, which screens what the alert
+    /// says about the caller.
+    matcher: Arc<Matcher>,
 }
 
 impl Screener {
@@ -262,6 +285,8 @@ impl Screener {
             alerts: None,
             labels: AlertLabels::new(),
             alert_count: AtomicU64::new(0),
+            #[cfg(test)]
+            after_reply: None,
         })
     }
 
@@ -294,20 +319,38 @@ impl Screener {
         self.decide_before(body, request_id, None)
     }
 
-    /// Screens the verified body and returns the reply and its redacted log line.
+    /// Screens the verified body and returns the reply and its redacted log
+    /// line, with the alert written before it returns.
+    #[cfg(test)]
     fn decide_before(
         &self,
         body: &[u8],
         request_id: &str,
         deadline: Option<Instant>,
     ) -> (String, String) {
+        let (reply, what, pending) = self.decide_then(body, request_id, deadline);
+        if let Some(pending) = pending {
+            self.alert(pending, body);
+        }
+        (reply, what)
+    }
+
+    /// Screens the verified body and returns the reply, its redacted log
+    /// line, and the alert to write once the reply has been sent, if there
+    /// is one: see [`Screener::alert`].
+    fn decide_then(
+        &self,
+        body: &[u8],
+        request_id: &str,
+        deadline: Option<Instant>,
+    ) -> (String, String, Option<PendingAlert>) {
         let matcher = self.matcher();
         let verdict = match deadline {
             Some(deadline) => matcher.scan_before(body, deadline),
             None => matcher.scan(body),
         };
         let Some(finding) = Finding::from_verdict(&verdict) else {
-            return (ALLOW.into(), ALLOW.into());
+            return (ALLOW.into(), ALLOW.into(), None);
         };
         let reference = (self.audit_reference_ids && !request_id.is_empty()).then(|| {
             // The signed delivery id is stable across retries. The digest fits
@@ -318,6 +361,32 @@ impl Screener {
             )
         });
         let reference = reference.as_deref();
+        // The alert for this verdict, if alerts are on: stamped now, written
+        // after the reply.
+        let pending = |outcome| {
+            self.alerts.as_ref()?;
+            let time_ms = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+            Some(PendingAlert {
+                time_ms,
+                count: self.alert_count.fetch_add(1, Ordering::Relaxed) + 1,
+                token: match finding {
+                    Finding::Token {
+                        token_id,
+                        tenant,
+                        pass,
+                    } => Some((token_id.to_owned(), tenant.to_owned(), pass)),
+                    // Not fully screened, or a finding this build does not
+                    // know, which is the same to the reader of the alert.
+                    _ => None,
+                },
+                outcome,
+                request_id: request_id.to_owned(),
+                reference: reference.map(str::to_owned),
+                matcher: Arc::clone(&matcher),
+            })
+        };
         let (reply, what) = match verdict {
             Verdict::Deny(hit) => {
                 let id = reference.unwrap_or(hit.token_id());
@@ -345,100 +414,77 @@ impl Screener {
                     (reply, what)
                 }
                 BudgetPolicy::Allow => {
-                    self.alert(
-                        finding,
-                        Outcome::Allowed,
-                        body,
-                        request_id,
-                        reference,
-                        &matcher,
-                    );
                     let what = format!("{ALLOW} screening budget exceeded, not fully screened");
-                    return (ALLOW.into(), what);
+                    return (ALLOW.into(), what, pending(Outcome::Allowed));
                 }
             },
         };
         if self.dry_run {
-            self.alert(
-                finding,
-                Outcome::DryRun,
-                body,
-                request_id,
-                reference,
-                &matcher,
-            );
-            (ALLOW.into(), format!("dry-run, would have answered {what}"))
+            let what = format!("dry-run, would have answered {what}");
+            (ALLOW.into(), what, pending(Outcome::DryRun))
         } else {
-            self.alert(
-                finding,
-                Outcome::Denied,
-                body,
-                request_id,
-                reference,
-                &matcher,
-            );
-            (reply, what)
+            (reply, what, pending(Outcome::Denied))
         }
     }
 
-    /// Queues an alert, if alerts are on. Never waits: an alert that cannot be
-    /// queued is dropped, and the log says so.
+    /// Queues the alert `pending` for the request whose body is `body`.
+    /// Never waits on the alert targets: an alert that cannot be queued is
+    /// dropped, and the log says so.
     ///
-    /// Who sent the request is read out of `body` here and nowhere else, so
-    /// a request that raises no alert does not pay for it. Each value is
-    /// screened with the matcher that screened the body before it is used.
-    fn alert(
-        &self,
-        finding: Finding<'_>,
-        outcome: Outcome,
-        body: &[u8],
-        request_id: &str,
-        reference: Option<&str>,
-        matcher: &Matcher,
-    ) {
+    /// Who sent the request is read out of `body` here and nowhere else, on
+    /// the thread that served the request and after its reply was sent: a
+    /// request that raises no alert does not pay for it, and no reply waits
+    /// for it. What is read is screened with the matcher that screened the
+    /// body before it is used.
+    fn alert(&self, pending: PendingAlert, body: &[u8]) {
         let Some(alerts) = &self.alerts else {
             return;
         };
-        let time_ms = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        let count = self.alert_count.fetch_add(1, Ordering::Relaxed) + 1;
+        let PendingAlert {
+            time_ms,
+            count,
+            token,
+            outcome,
+            request_id,
+            reference,
+            matcher,
+        } = pending;
+        let matcher = &*matcher;
         let caller = Caller::of(body);
-        let screened = |value: &Option<String>| {
-            let value = value.as_deref()?;
-            screen_context_value(matcher, value).map(str::to_owned)
-        };
-        let (actor_id, source_application, session_id, model) = (
-            screened(&caller.actor_id),
-            screened(&caller.source_application),
-            screened(&caller.session_id),
-            screened(&caller.model),
-        );
         // The operator's labels, then the request's `metadata` in what room
         // they leave.
         let mut labels = self.labels.clone();
         for (key, value) in &caller.metadata {
             labels.offer(matcher, key, value);
         }
-        // The hook's request names no agent, run or task, so the alert has none.
+        // The hook's request names no agent, run or task, so the alert has
+        // none. Each value is screened, and then all of them together.
         let context = AlertContext::new()
             .labels(&labels)
-            .actor_id(actor_id.as_deref())
-            .source_application(source_application.as_deref())
-            .session_id(session_id.as_deref())
-            .model(model.as_deref());
+            .actor_id(caller.actor_id.as_deref())
+            .source_application(caller.source_application.as_deref())
+            .session_id(caller.session_id.as_deref())
+            .model(caller.model.as_deref())
+            .screened(matcher);
         let alert = Alert {
             time_ms,
             uid: &format!("hook-server-{time_ms}-{count}"),
             enforcement_point: "hook-server",
             // An id that holds a token is left out, so that the alert cannot.
-            request_reference: Some(request_id).filter(|id| {
+            request_reference: Some(request_id.as_str()).filter(|id| {
                 !id.is_empty() && matches!(matcher.scan(id.as_bytes()), Verdict::Allow)
             }),
-            finding,
+            finding: match &token {
+                Some((token_id, tenant, pass)) => Finding::Token {
+                    token_id,
+                    tenant,
+                    pass: *pass,
+                },
+                None => Finding::NotFullyScreened,
+            },
             outcome,
         };
-        if !alerts.send(alert.to_ocsf_with_context(reference, &context)) {
+        if !alerts.send(alert.to_ocsf_with_context(reference.as_deref(), &context)) {
             log_line("alert dropped by at least one target: queue full or writer stopped");
         }
     }
@@ -735,7 +781,7 @@ fn handle(mut stream: TcpStream, screener: &Screener) {
     };
     // Whatever came after the blank line is the start of the body.
     let mut body = head.split_off(head_len);
-    let (status, reply, what) = answer(
+    let (status, reply, what, pending) = answer(
         &mut stream,
         &head,
         &mut body,
@@ -748,10 +794,21 @@ fn handle(mut stream: TcpStream, screener: &Screener) {
     let what = what.unwrap_or_else(|| reply.lines().next().unwrap_or_default().to_string());
     log(started, Some(status), body.len(), &what);
     respond(&mut stream, status, &reply);
+    if let Some((pending, length)) = pending {
+        // The reply is complete: whoever reads it to the end of the stream
+        // need not wait for the alert either.
+        let _ = stream.shutdown(std::net::Shutdown::Write);
+        #[cfg(test)]
+        if let Some(after_reply) = &screener.after_reply {
+            after_reply();
+        }
+        screener.alert(pending, &body[..length]);
+    }
 }
 
-/// The status and reply for the request whose headers are `head`, and, when the body
-/// was screened, a line for the log. The method, the length and the 64 MiB cap are
+/// The status and reply for the request whose headers are `head`; when the body
+/// was screened, a line for the log; and the alert to write once the reply has
+/// been sent, if there is one, with the length of the body it is about. The method, the length and the 64 MiB cap are
 /// judged from the headers, before waiting for the rest of `body`; the signature is
 /// checked before the body is scanned.
 fn answer(
@@ -761,8 +818,8 @@ fn answer(
     deadline: Instant,
     verdict_deadline: Option<Instant>,
     screener: &Screener,
-) -> (u16, String, Option<String>) {
-    let refuse = |status, why: &str| (status, format!("{why}\n"), None);
+) -> (u16, String, Option<String>, Option<(PendingAlert, usize)>) {
+    let refuse = |status, why: &str| (status, format!("{why}\n"), None, None);
     let mut headers = [httparse::EMPTY_HEADER; 64];
     let mut request = httparse::Request::new(&mut headers);
     // The parser must find the end of the headers where we did.
@@ -833,8 +890,9 @@ fn answer(
             "signature or timestamp missing or wrong\ncheck that HONEYTOKENS_SECRET is the current signing secret and that this server's clock is within 5 minutes of the correct time",
         );
     }
-    let (reply, what) = screener.decide_before(body, id, verdict_deadline);
-    (200, reply, Some(what))
+    let (reply, what, pending) = screener.decide_then(body, id, verdict_deadline);
+    let pending = pending.map(|pending| (pending, length));
+    (200, reply, Some(what), pending)
 }
 
 /// One line on stderr per connection: the status sent (`-` when the connection was

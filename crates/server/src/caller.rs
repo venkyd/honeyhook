@@ -5,21 +5,34 @@
 //! alert: the account, the application, the session, the model and the
 //! request's `metadata`, which becomes labels.
 //!
-//! The body is read here only when an alert is being written. A request that
-//! is allowed never comes this way, so it pays nothing for it.
+//! The body is read here only when an alert is being written, and after the
+//! verdict has been sent. A request that is allowed never comes this way.
 //!
 //! The body can be 64 MiB, and nearly all of that is `messages`. So it is not
-//! parsed into a tree: one pass walks the top-level object, keeps the five
-//! members wanted and steps over every other value without building it. The
-//! pass stops as soon as all five have been seen.
+//! parsed into a tree: one pass walks the top-level object and steps over
+//! every value without decoding it. The five members wanted are taken as the
+//! text they have in the body, and only a short JSON string among them is
+//! decoded. The pass stops as soon as all five have been seen.
 //!
-//! Nothing here fails a request. A body that is not a JSON object, or a
-//! member that is missing, null or of another type, gives no value. A body
-//! that stops being JSON part of the way gives what was read before that.
-//! When a member is there twice, the first is the one taken.
+//! Nothing here fails a request, and one bad member does not lose another:
 //!
-//! The values are returned as the request gave them. The caller screens each
-//! for tokens before it goes into an alert.
+//! - A body that is not a JSON object gives nothing.
+//! - A member that is missing, null, or of another type than the one wanted
+//!   gives no value. So does a string that cannot be decoded (one with half
+//!   of a surrogate pair, say), and a number no parser could hold.
+//! - A string longer than an alert carries is never decoded or copied.
+//! - A body that stops being JSON part of the way gives what was read before
+//!   that. Bytes that are not UTF-8 inside one of the five members count as
+//!   that: the pass ends there.
+//! - When a member is there twice, the first is the one taken, whether or
+//!   not it gave a value.
+//!
+//! What is left that a request can make this cost: a member name written
+//! with escapes is decoded by the parser before it can be compared, so a
+//! very long escaped name is copied once.
+//!
+//! The values are returned as the request gave them. The caller screens them
+//! for tokens before any goes into an alert.
 
 use std::fmt;
 
@@ -30,8 +43,8 @@ use serde::de::Deserializer;
 use serde::de::Error;
 use serde::de::IgnoredAny;
 use serde::de::MapAccess;
-use serde::de::SeqAccess;
 use serde::de::Visitor;
+use serde_json::value::RawValue;
 
 /// What the request said about its caller. Unscreened.
 #[derive(Default, PartialEq, Eq)]
@@ -44,15 +57,20 @@ pub struct Caller {
     pub session_id: Option<String>,
     /// `model`.
     pub model: Option<String>,
-    /// `metadata`: its members that have a label's key and a string value,
-    /// in the order they are written, from among the first
-    /// [`METADATA_MEMBERS_READ`].
+    /// `metadata`: its members that have a label's key and a short string
+    /// value, in the order they are written, from among the first
+    /// [`METADATA_MEMBERS_READ`]. Only the first member of each name is
+    /// looked at.
     pub metadata: Vec<(String, String)>,
 }
 
 /// Only this many members of `metadata` are looked at, so that a request
 /// cannot make an alert expensive. An alert carries at most 16 labels.
 pub const METADATA_MEMBERS_READ: usize = 64;
+
+/// The longest a JSON string of [`CONTEXT_VALUE_MAX_BYTES`] bytes can be as
+/// it is written: every byte as a `\uXXXX` escape, and the two quotes.
+const TEXT_MAX_WRITTEN: usize = CONTEXT_VALUE_MAX_BYTES * 6 + 2;
 
 /// Says which members were found, not what they hold: they are unscreened.
 impl fmt::Debug for Caller {
@@ -71,44 +89,22 @@ impl Caller {
     /// Reads the caller out of a hook request body.
     pub fn of(body: &[u8]) -> Caller {
         let mut caller = Caller::default();
-        let mut seen = Seen::default();
         let mut json = serde_json::Deserializer::from_slice(body);
         // An error means the body is not a JSON object, stopped being JSON,
         // or the pass ended early because it had all it wanted. What was
         // read until then stands in every case.
-        let _ = Envelope {
-            caller: &mut caller,
-            seen: &mut seen,
-        }
-        .deserialize(&mut json);
+        let _ = json.deserialize_map(Envelope(&mut caller));
         caller
     }
 }
 
-/// Which of the wanted top-level members have gone by, with or without a
-/// usable value.
-#[derive(Default)]
-struct Seen {
-    actor: bool,
-    source: bool,
-    session_id: bool,
-    model: bool,
-    metadata: bool,
+/// The error that ends a pass early, on purpose.
+fn done<E: Error>() -> E {
+    E::custom("done")
 }
 
 /// The top-level object of the request.
-struct Envelope<'c> {
-    caller: &'c mut Caller,
-    seen: &'c mut Seen,
-}
-
-impl<'de> DeserializeSeed<'de> for Envelope<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_map(self)
-    }
-}
+struct Envelope<'c>(&'c mut Caller);
 
 impl<'de> Visitor<'de> for Envelope<'_> {
     type Value = ();
@@ -118,264 +114,162 @@ impl<'de> Visitor<'de> for Envelope<'_> {
     }
 
     fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let Envelope { caller, seen } = self;
-        while let Some(key) = map.next_key::<Key>()? {
+        let caller = self.0;
+        // Which of the five have gone by, with or without a usable value.
+        let mut seen = [false; 5];
+        while let Some(key) = map.next_key_seed(OneOf(&WANTED))? {
             // The first of a repeated member is the one taken.
-            match key {
-                Key::Actor if !seen.actor => {
-                    seen.actor = true;
-                    caller.actor_id = map.next_value_seed(Member("id"))?;
-                }
-                Key::Source if !seen.source => {
-                    seen.source = true;
-                    caller.source_application = map.next_value_seed(Member("application"))?;
-                }
-                Key::SessionId if !seen.session_id => {
-                    seen.session_id = true;
-                    caller.session_id = map.next_value::<Text>()?.0;
-                }
-                Key::Model if !seen.model => {
-                    seen.model = true;
-                    caller.model = map.next_value::<Text>()?.0;
-                }
-                Key::Metadata if !seen.metadata => {
-                    seen.metadata = true;
-                    // Kept as they are read, so that a body that breaks off
-                    // inside `metadata` keeps what came before.
-                    map.next_value_seed(Metadata(&mut caller.metadata))?;
-                }
-                _ => {
-                    map.next_value::<IgnoredAny>()?;
-                }
-            }
-            if seen.actor && seen.source && seen.session_id && seen.model && seen.metadata {
-                // Nothing further is wanted: the rest of the body, which may
-                // be most of it, is not read.
-                return Err(A::Error::custom("done"));
-            }
-        }
-        Ok(())
-    }
-}
-
-/// A top-level member name: one of the five wanted, or any other.
-enum Key {
-    Actor,
-    Source,
-    SessionId,
-    Model,
-    Metadata,
-    Other,
-}
-
-impl<'de> serde::Deserialize<'de> for Key {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Key, D::Error> {
-        struct Name;
-        impl Visitor<'_> for Name {
-            type Value = Key;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a member name")
-            }
-
-            fn visit_str<E: Error>(self, name: &str) -> Result<Key, E> {
-                Ok(match name {
-                    "actor" => Key::Actor,
-                    "source" => Key::Source,
-                    "session_id" => Key::SessionId,
-                    "model" => Key::Model,
-                    "metadata" => Key::Metadata,
-                    _ => Key::Other,
-                })
-            }
-        }
-        deserializer.deserialize_str(Name)
-    }
-}
-
-/// A value that is kept if it is a string short enough for an alert, and
-/// stepped over whatever else it is.
-struct Text(Option<String>);
-
-impl<'de> serde::Deserialize<'de> for Text {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Text, D::Error> {
-        struct Any;
-        impl<'de> Visitor<'de> for Any {
-            type Value = Text;
-
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("any value")
-            }
-
-            fn visit_str<E: Error>(self, text: &str) -> Result<Text, E> {
-                // A longer value would be left out of the alert anyway, so
-                // it is not copied.
-                Ok(Text(
-                    (text.len() <= CONTEXT_VALUE_MAX_BYTES).then(|| text.to_owned()),
-                ))
-            }
-
-            fn visit_bool<E: Error>(self, _: bool) -> Result<Text, E> {
-                Ok(Text(None))
-            }
-
-            fn visit_i64<E: Error>(self, _: i64) -> Result<Text, E> {
-                Ok(Text(None))
-            }
-
-            fn visit_u64<E: Error>(self, _: u64) -> Result<Text, E> {
-                Ok(Text(None))
-            }
-
-            fn visit_f64<E: Error>(self, _: f64) -> Result<Text, E> {
-                Ok(Text(None))
-            }
-
-            fn visit_unit<E: Error>(self) -> Result<Text, E> {
-                Ok(Text(None))
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Text, A::Error> {
-                while seq.next_element::<IgnoredAny>()?.is_some() {}
-                Ok(Text(None))
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Text, A::Error> {
-                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
-                Ok(Text(None))
-            }
-        }
-        deserializer.deserialize_any(Any)
-    }
-}
-
-/// The members of `metadata` that can be labels, added to `.0`. Anything
-/// but an object gives none.
-struct Metadata<'c>(&'c mut Vec<(String, String)>);
-
-impl<'de> DeserializeSeed<'de> for Metadata<'_> {
-    type Value = ();
-
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
-        deserializer.deserialize_any(self)
-    }
-}
-
-impl<'de> Visitor<'de> for Metadata<'_> {
-    type Value = ();
-
-    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("any value")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
-        let mut read = 0;
-        while let Some(name) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-            if read == METADATA_MEMBERS_READ {
+            let Some(which) = key.filter(|which| !seen[*which]) else {
                 map.next_value::<IgnoredAny>()?;
                 continue;
+            };
+            seen[which] = true;
+            // The value as it is written, stepped over and not decoded.
+            let written = map.next_value::<&RawValue>()?.get();
+            match WANTED[which] {
+                "actor" => caller.actor_id = member(written, "id"),
+                "source" => caller.source_application = member(written, "application"),
+                "session_id" => caller.session_id = text(written),
+                "model" => caller.model = text(written),
+                _ => metadata(written, &mut caller.metadata),
             }
-            read += 1;
-            // A value that is not a string, or is too long, is skipped.
-            if let Some(value) = map.next_value::<Text>()?.0 {
-                if label_key_fits(&name) {
-                    self.0.push((name.into_owned(), value));
-                }
+            if seen == [true; 5] {
+                // Nothing further is wanted: the rest of the body, which may
+                // be most of it, is not read.
+                return Err(done());
             }
         }
         Ok(())
     }
+}
 
-    fn visit_str<E: Error>(self, _: &str) -> Result<(), E> {
-        Ok(())
-    }
+/// The top-level members wanted.
+const WANTED: [&str; 5] = ["actor", "source", "session_id", "model", "metadata"];
 
-    fn visit_bool<E: Error>(self, _: bool) -> Result<(), E> {
-        Ok(())
-    }
+/// A member name, as its place in `.0` if it is one of those. Compared as
+/// the parser hands it over, without a copy.
+struct OneOf<'n>(&'n [&'n str]);
 
-    fn visit_i64<E: Error>(self, _: i64) -> Result<(), E> {
-        Ok(())
-    }
+impl<'de> DeserializeSeed<'de> for OneOf<'_> {
+    type Value = Option<usize>;
 
-    fn visit_u64<E: Error>(self, _: u64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_f64<E: Error>(self, _: f64) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<(), E> {
-        Ok(())
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(())
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_str(self)
     }
 }
 
-/// The string member `.0` of an object, if the value is an object and has
-/// one. The first of a repeated member is the one taken.
-struct Member(&'static str);
+impl Visitor<'_> for OneOf<'_> {
+    type Value = Option<usize>;
 
-impl<'de> DeserializeSeed<'de> for Member {
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a member name")
+    }
+
+    fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+        Ok(self.0.iter().position(|wanted| *wanted == name))
+    }
+}
+
+/// The text of `written`, a JSON value as it stands in the body, if it is a
+/// string that an alert could carry. A string too long for that is not
+/// decoded.
+fn text(written: &str) -> Option<String> {
+    if !written.starts_with('"') || written.len() > TEXT_MAX_WRITTEN {
+        return None;
+    }
+    // Fails on a string no text can stand for, such as half a surrogate pair.
+    let text: String = serde_json::from_str(written).ok()?;
+    (text.len() <= CONTEXT_VALUE_MAX_BYTES).then_some(text)
+}
+
+/// The string member `name` of `written`, if that is an object and has one.
+/// The first of a repeated member is the one taken.
+fn member(written: &str, name: &'static str) -> Option<String> {
+    struct Object(&'static str, Option<String>);
+    impl<'de> Visitor<'de> for &mut Object {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            while let Some(key) = map.next_key_seed(OneOf(&[self.0]))? {
+                if key.is_some() {
+                    self.1 = text(map.next_value::<&RawValue>()?.get());
+                    return Err(done());
+                }
+                map.next_value::<IgnoredAny>()?;
+            }
+            Ok(())
+        }
+    }
+    if !written.starts_with('{') {
+        return None;
+    }
+    let mut object = Object(name, None);
+    let _ = serde_json::Deserializer::from_str(written).deserialize_map(&mut object);
+    object.1
+}
+
+/// Adds to `labels` the members of `written`, if that is an object, that
+/// can be labels: see [`Caller::metadata`].
+fn metadata(written: &str, labels: &mut Vec<(String, String)>) {
+    struct Object<'c>(&'c mut Vec<(String, String)>);
+    impl<'de> Visitor<'de> for Object<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a JSON object")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            // The names that have gone by, kept as labels or not.
+            let mut names: Vec<String> = Vec::new();
+            for _ in 0..METADATA_MEMBERS_READ {
+                let Some(name) = map.next_key_seed(LabelKey)? else {
+                    return Ok(());
+                };
+                let written = map.next_value::<&RawValue>()?.get();
+                let Some(name) = name.filter(|name| !names.contains(name)) else {
+                    continue;
+                };
+                // A value that is not a string, or is too long, gives no
+                // label, and a later member of the same name gives none.
+                if let Some(value) = text(written) {
+                    self.0.push((name.clone(), value));
+                }
+                names.push(name);
+            }
+            // The rest is not looked at.
+            Err(done())
+        }
+    }
+    if written.starts_with('{') {
+        let _ = serde_json::Deserializer::from_str(written).deserialize_map(Object(labels));
+    }
+}
+
+/// A member name, copied if it has the form of a label key and so is short.
+struct LabelKey;
+
+impl<'de> DeserializeSeed<'de> for LabelKey {
     type Value = Option<String>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        deserializer.deserialize_any(self)
+        deserializer.deserialize_str(self)
     }
 }
 
-impl<'de> Visitor<'de> for Member {
+impl Visitor<'_> for LabelKey {
     type Value = Option<String>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("any value")
+        f.write_str("a member name")
     }
 
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-        let mut found = None;
-        let mut seen = false;
-        while let Some(name) = map.next_key::<std::borrow::Cow<'de, str>>()? {
-            if !seen && name == self.0 {
-                seen = true;
-                found = map.next_value::<Text>()?.0;
-            } else {
-                map.next_value::<IgnoredAny>()?;
-            }
-        }
-        Ok(found)
-    }
-
-    fn visit_str<E: Error>(self, _: &str) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_bool<E: Error>(self, _: bool) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_i64<E: Error>(self, _: i64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_u64<E: Error>(self, _: u64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_f64<E: Error>(self, _: f64) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
-        Ok(None)
-    }
-
-    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-        while seq.next_element::<IgnoredAny>()?.is_some() {}
-        Ok(None)
+    fn visit_str<E: Error>(self, name: &str) -> Result<Self::Value, E> {
+        Ok(label_key_fits(name).then(|| name.to_owned()))
     }
 }
 
@@ -462,18 +356,20 @@ mod tests {
         let body = r#"{"metadata":{"team":"payments","Bad Key":"v","count":7,"nested":{"a":"b"},
             "list":["a"],"none":null,"env":"prod","team":"again","empty":""},"model":"example-model"}"#;
         let read = caller(body);
-        // Kept in the order written; the alert sorts them and drops a repeat
-        // and an empty value.
+        // Kept in the order written, the first of each name only; the alert
+        // sorts them and drops an empty value.
         assert_eq!(
             read.metadata,
             [
                 pair("team", "payments"),
                 pair("env", "prod"),
-                pair("team", "again"),
                 pair("empty", "")
             ]
         );
         assert_eq!(read.model.as_deref(), Some("example-model"));
+        // A first member that gives no label still uses the name up.
+        let read = caller(r#"{"metadata":{"team":7,"team":"payments","env":"prod"}}"#);
+        assert_eq!(read.metadata, [pair("env", "prod")]);
         for other in [
             r#""metadata":{}"#,
             r#""metadata":null"#,
@@ -494,9 +390,68 @@ mod tests {
         assert_eq!(read.metadata.len(), METADATA_MEMBERS_READ);
         assert_eq!(read.metadata[63], pair("k0063", "v"));
         assert_eq!(read.model.as_deref(), Some("example-model"));
-        // A body that breaks off inside `metadata` keeps what came before.
-        let read = caller(r#"{"metadata":{"env":"prod","team":"pay"#);
-        assert_eq!(read.metadata, [pair("env", "prod")]);
+        // A body that breaks off inside `metadata` gives no labels, and
+        // keeps what came before `metadata`.
+        let read = caller(r#"{"model":"example-model","metadata":{"env":"prod","team":"pay"#);
+        assert!(read.metadata.is_empty());
+        assert_eq!(read.model.as_deref(), Some("example-model"));
+    }
+
+    #[test]
+    fn a_bad_value_in_one_member_does_not_lose_another() {
+        let pair = |key: &str, value: &str| (key.to_owned(), value.to_owned());
+        // A number no parser could hold.
+        let read = caller(r#"{"session_id":1e999,"model":"m"}"#);
+        assert_eq!(read.session_id, None);
+        assert_eq!(read.model.as_deref(), Some("m"));
+        let read = caller(r#"{"metadata":{"a":1e999,"b":"v"},"model":"m"}"#);
+        assert_eq!(read.metadata, [pair("b", "v")]);
+        assert_eq!(read.model.as_deref(), Some("m"));
+        let read = caller(r#"{"actor":{"note":1e999,"id":"user_made_up_01"},"model":"m"}"#);
+        assert_eq!(read.actor_id.as_deref(), Some("user_made_up_01"));
+        assert_eq!(read.model.as_deref(), Some("m"));
+        let read = caller(r#"{"actor":{"id":1e999},"source":{"application":-1e999},"model":"m"}"#);
+        assert_eq!((read.actor_id, read.source_application), (None, None));
+        assert_eq!(read.model.as_deref(), Some("m"));
+        // Half of a surrogate pair: that value is lost, and no other.
+        let read = caller(r#"{"metadata":{"a":"\ud800","b":"v"},"model":"m"}"#);
+        assert_eq!(read.metadata, [pair("b", "v")]);
+        assert_eq!(read.model.as_deref(), Some("m"));
+        let read = caller(r#"{"session_id":"x\ud800","actor":{"id":"\udc00"},"model":"m"}"#);
+        assert_eq!((read.session_id, read.actor_id), (None, None));
+        assert_eq!(read.model.as_deref(), Some("m"));
+        // The same things under names that are not wanted.
+        let read = caller(r#"{"x":1e999,"y":"\ud800","model":"m"}"#);
+        assert_eq!(read.model.as_deref(), Some("m"));
+    }
+
+    #[test]
+    fn a_long_escaped_value_is_not_decoded() {
+        // Every character written as an escape: six times as long as it reads.
+        let fits = "\\u0061".repeat(CONTEXT_VALUE_MAX_BYTES);
+        let long = "\\u0061".repeat(CONTEXT_VALUE_MAX_BYTES + 1);
+        let body = format!(
+            r#"{{"session_id":"{fits}","model":"{long}","metadata":{{"a":"{long}","b":"{fits}"}}}}"#
+        );
+        let read = caller(&body);
+        assert_eq!(read.session_id, Some("a".repeat(CONTEXT_VALUE_MAX_BYTES)));
+        assert_eq!(read.model, None);
+        assert_eq!(read.metadata.len(), 1);
+        assert_eq!(read.metadata[0].0, "b");
+        // Short as written, long as read: four bytes from six.
+        let wide = "\\u20ac".repeat(86);
+        let read = caller(&format!(r#"{{"model":"{wide}"}}"#));
+        assert_eq!(read.model, None);
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_in_a_wanted_member_end_the_pass() {
+        let mut body = br#"{"session_id":"session-41","model":"m"#.to_vec();
+        body.extend([0xff, b'"', b',']);
+        body.extend(br#""actor":{"id":"user_made_up_01"}}"#);
+        let read = Caller::of(&body);
+        assert_eq!(read.session_id.as_deref(), Some("session-41"));
+        assert_eq!((read.model, read.actor_id), (None, None));
     }
 
     #[test]
@@ -623,7 +578,8 @@ mod tests {
         }
     }
 
-    /// Prints how long the reading takes on a 32 MiB body:
+    /// Prints how long the reading takes on a 32 MiB body, and in the worst
+    /// cases at 64 MiB:
     ///
     ///     cargo test --release -p honeyhook-server -- --ignored --nocapture timing
     #[test]
@@ -655,5 +611,37 @@ mod tests {
         let read = Caller::of(body.as_bytes());
         println!("32 MiB in one string: {:?}", started.elapsed());
         assert_eq!(read.model.as_deref(), Some("example-model"));
+        // The worst a request can do, at the 64 MiB the server accepts.
+        let size = 64 << 20;
+        let members = |count: usize| {
+            let all: Vec<String> = (0..count).map(|n| format!(r#""{n}":1"#)).collect();
+            all.join(",")
+        };
+        let escaped = "\\u0061".repeat(size / 6);
+        let cases = [
+            (
+                "metadata with 8M members",
+                format!(r#"{{"metadata":{{{}}}}}"#, members(size / 11)),
+            ),
+            (
+                "actor with 8M members and no id",
+                format!(r#"{{"actor":{{{}}}}}"#, members(size / 11)),
+            ),
+            (
+                "model as one escaped string",
+                format!(r#"{{"model":"{escaped}"}}"#),
+            ),
+            ("one escaped member name", format!(r#"{{"{escaped}":1}}"#)),
+            (
+                "one escaped name in metadata",
+                format!(r#"{{"metadata":{{"{escaped}":"v"}}}}"#),
+            ),
+        ];
+        for (label, body) in cases {
+            let started = Instant::now();
+            let read = Caller::of(body.as_bytes());
+            println!("{} MiB, {label}: {:?}", body.len() >> 20, started.elapsed());
+            assert_eq!(read.model, None);
+        }
     }
 }
