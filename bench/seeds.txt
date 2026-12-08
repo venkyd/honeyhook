@@ -1,5 +1,5 @@
-# Seeds for the v0.1 release cycle. They stay fixed within a cycle so that
+# Seeds for the v0.3 release cycle. They stay fixed within a cycle so that
 # results compare like with like, and change at each release.
-20261207
-20261208
-20261209
+20261221
+20261222
+20261223

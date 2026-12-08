@@ -102,3 +102,7 @@ First stable version. Changes from draft 1, which shipped with honeyhook 0.2:
   - A drive letter is compared without regard to case, and the text now says that a path written with `\` is one name.
 
 But for the trace changes just listed, no file that draft 1 accepted is refused by 1.0, and none it refused is accepted. The placement file had no document in draft 1; its reader now refuses a control character in `id` or `location`, which honeyhook 0.2 let through. The policy above starts at 1.0: from here a change like `missing` takes `version: 2`.
+
+## Licence
+
+These documents, the vectors and the conformance suite are under the repository's licence, [Apache-2.0](../../LICENSE). Anyone may implement the spec.

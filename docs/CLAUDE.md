@@ -49,7 +49,7 @@ For an extracted archive, run `./honeyhook-server` from its directory. Configure
 
 Publish token-file changes by renaming a complete file into place. With `--reload-secs`, the hook loads a change after two checks see identical contents. A failed reload leaves the last usable token set in service. In-flight requests finish with their original set. Changing the webhook signing secret or CLI options requires a restart.
 
-A plaintext token match can echo the decoy in its deny reason for upstream compatibility. Use `--no-echo-token` to omit it. A hashed manifest holds no plaintext token values. See [manifest formats](spec/manifest-format.md) and [CLI signing steps](CLI.md#prepare-a-server-manifest).
+A plaintext token match can echo the decoy in its deny reason for upstream compatibility. A parent request that carries the denial from a subagent can trigger the same decoy. Use `--no-echo-token` to omit the plaintext value. A hashed manifest holds no plaintext token values. See [manifest formats](spec/manifest-format.md) and [CLI signing steps](CLI.md#prepare-a-server-manifest).
 
 The hook emits [OCSF Detection Findings](spec/alert-format.md), including the verified `webhook-id` as `metadata.correlation_uid` when available. Each destination has an independent 1,024-entry queue. The hook logs `alert_delivery` counters every 60 seconds for queued entries, deliveries, queue drops, and failures. Counters accumulate from startup and count delivery to each destination separately.
 

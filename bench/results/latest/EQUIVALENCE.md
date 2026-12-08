@@ -4,7 +4,7 @@
 
 The Python package and the Rust hook server were sent every request of the evasion corpus, and their answers compared request by request.
 
-Corpus version 0.2.0, seeds 20261207, 20261208, 20261209.
+Corpus version 0.2.0, seeds 20261221, 20261222, 20261223.
 
 | Mode | Requests | Denied by Rust | Denied by Python | Errors | Cases answered differently |
 |---|---:|---:|---:|---:|---:|

@@ -41,7 +41,7 @@ Honeyhook extends the [Anthropic reference hook server](https://github.com/anthr
 
 ## Threat model
 
-Honeyhook detects planted decoys in traffic it screens. The underlying tool may already have read the decoy when the inference hook denies the request. Use decoys alongside access controls that restrict what agents can read. The [benchmark](#benchmark) shows the matcher’s coverage and known misses.
+Detection requires a decoy to reach screened traffic. A tool may already have read it by the time the inference hook denies the request. Restrict access to manifests and placement files, and use decoys alongside controls that limit what agents can read. The [benchmark](#benchmark) shows the matcher’s coverage and known misses.
 
 ## Hook server
 
@@ -95,7 +95,7 @@ Install Rust 1.85 or later and run `cargo build --workspace --locked`. See [Cont
 
 ## Contributing
 
-[Roadmap](honeyhook%20spec.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
+[Roadmap](docs/ROADMAP.md) · [Design decisions](docs/DECISIONS.md) · [Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security reporting](SECURITY.md) · [Code of conduct](CODE_OF_CONDUCT.md)
 
 ## Licence
 

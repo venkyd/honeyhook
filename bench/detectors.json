@@ -8,13 +8,13 @@
   {
     "name": "honeyhook",
     "mode": "exact-only",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "command": ["{python}", "{bench}/adapters/hook_server.py", "--binary", "{bin:honeyhook}"]
   },
   {
     "name": "honeyhook",
     "mode": "decoding",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "command": [
       "{python}", "{bench}/adapters/hook_server.py", "--binary", "{bin:honeyhook}",
       "--arg=--passes", "--arg=all", "--arg=--on-budget-exceeded", "--arg=deny"
