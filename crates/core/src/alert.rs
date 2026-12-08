@@ -6,6 +6,10 @@
 //!
 //! An event never holds token text. It names the token by its id.
 //!
+//! An event can also say who and what made the request: see [`AlertContext`]
+//! and [`screen_context_value`], which every value taken from a request goes
+//! through first.
+//!
 //! ```
 //! use honeyhook_core::alert::{Alert, Finding, Outcome};
 //! use honeyhook_core::{Matcher, Registry};
@@ -30,12 +34,381 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
+use std::collections::BTreeMap;
+
 use serde_json::json;
 
+use crate::matcher::Matcher;
 use crate::verdict::{Pass, Verdict};
 
 /// The OCSF schema version the events follow.
 pub const OCSF_VERSION: &str = "1.3.0";
+
+/// The longest caller-context value an alert carries, in bytes. A longer
+/// value is left out, not cut short: a cut value would look like a whole one
+/// and join to the wrong record, or to none.
+pub const CONTEXT_VALUE_MAX_BYTES: usize = 256;
+
+/// Whether `value` has the form of a caller-context value: not empty, at
+/// most [`CONTEXT_VALUE_MAX_BYTES`] bytes, and without control characters.
+///
+/// This is the whole check for a value the operator gave on a command line
+/// or in configuration. A value that came from a request must also be
+/// screened for tokens: use [`screen_context_value`] for those.
+pub fn context_value_fits(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= CONTEXT_VALUE_MAX_BYTES
+        && !value.chars().any(char::is_control)
+}
+
+/// A value taken from a request, if it is safe to put in an alert as caller
+/// context; otherwise `None`, and the member is left out.
+///
+/// The value must have the form [`context_value_fits`] asks for, and the
+/// matcher, with the passes and limits it screens requests with, must find
+/// nothing in it. Any verdict but an allow leaves the value out, so that a
+/// value cannot carry a token into the alert.
+///
+/// Every enforcement point puts each request-supplied context value through
+/// this one function, with the matcher the request was screened with.
+pub fn screen_context_value<'v>(matcher: &Matcher, value: &'v str) -> Option<&'v str> {
+    (context_value_fits(value) && matches!(matcher.scan(value.as_bytes()), Verdict::Allow))
+        .then_some(value)
+}
+
+/// The most labels an alert carries.
+pub const MAX_LABELS: usize = 16;
+
+/// The longest label key, in characters.
+pub const LABEL_KEY_MAX_CHARS: usize = 64;
+
+/// Whether `key` has the form of a label key: 1 to
+/// [`LABEL_KEY_MAX_CHARS`] characters from `a-z`, `0-9`, `_`, `.` and `-`,
+/// the first a letter or a digit.
+pub fn label_key_fits(key: &str) -> bool {
+    let plain = |byte: u8| byte.is_ascii_lowercase() || byte.is_ascii_digit();
+    key.len() <= LABEL_KEY_MAX_CHARS
+        && key.bytes().next().is_some_and(plain)
+        && key
+            .bytes()
+            .all(|byte| plain(byte) || b"_.-".contains(&byte))
+}
+
+/// Why a label the operator configured was refused. The message names the
+/// rule and repeats nothing that was given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AlertLabelError {
+    /// The key does not have the form [`label_key_fits`] asks for.
+    Key,
+    /// The value does not have the form [`context_value_fits`] asks for.
+    Value,
+    /// The key has been set already.
+    Duplicate,
+    /// There are [`MAX_LABELS`] labels already.
+    TooMany,
+}
+
+impl std::fmt::Display for AlertLabelError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Key => write!(
+                f,
+                "a label key is 1 to {LABEL_KEY_MAX_CHARS} characters from a-z, 0-9, `_`, `.` \
+                 and `-`, and starts with a letter or a digit"
+            ),
+            Self::Value => write!(
+                f,
+                "a label value is 1 to {CONTEXT_VALUE_MAX_BYTES} bytes and holds no control \
+                 character"
+            ),
+            Self::Duplicate => f.write_str("a label with this key has been set already"),
+            Self::TooMany => write!(f, "an alert carries at most {MAX_LABELS} labels"),
+        }
+    }
+}
+
+impl std::error::Error for AlertLabelError {}
+
+/// The labels of an alert: at most [`MAX_LABELS`] pairs of a key and a
+/// string value, written as the object `unmapped.labels`.
+///
+/// Labels come from two places, and the two are treated differently:
+///
+/// - **Set** by the operator, on a command line or in code ([`set`]). A
+///   label that breaks a rule is an error, so the program can refuse to
+///   start. These are all written.
+/// - **Offered** from a request ([`offer`]). A label that breaks a rule, or
+///   in whose key or value the matcher finds anything, is dropped without
+///   an error. Offered labels fill the room the set ones leave, in order of
+///   key; the rest are dropped. A set label wins over an offered one with
+///   the same key, and the first offer of a key wins over later ones.
+///
+/// A value is never cut short to make it fit.
+///
+/// ```
+/// use honeyhook_core::alert::AlertLabels;
+///
+/// let mut labels = AlertLabels::new();
+/// labels.set("env", "prod")?;
+/// assert!(labels.set("Env", "prod").is_err());
+/// assert_eq!(labels.len(), 1);
+/// # Ok::<(), honeyhook_core::alert::AlertLabelError>(())
+/// ```
+///
+/// [`set`]: AlertLabels::set
+/// [`offer`]: AlertLabels::offer
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct AlertLabels {
+    /// What the operator set. At most `MAX_LABELS`.
+    set: BTreeMap<String, String>,
+    /// What requests offered and was kept. Shares no key with `set`, and
+    /// with it holds at most `MAX_LABELS`.
+    offered: BTreeMap<String, String>,
+}
+
+impl AlertLabels {
+    /// No labels.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets a label the operator configured. Nothing is changed when it is
+    /// refused.
+    ///
+    /// Any label offered earlier under the same key is replaced, and if the
+    /// labels are then more than [`MAX_LABELS`], the offered one last in
+    /// order of key is dropped.
+    pub fn set(&mut self, key: &str, value: &str) -> Result<(), AlertLabelError> {
+        if !label_key_fits(key) {
+            return Err(AlertLabelError::Key);
+        }
+        if !context_value_fits(value) {
+            return Err(AlertLabelError::Value);
+        }
+        if self.set.contains_key(key) {
+            return Err(AlertLabelError::Duplicate);
+        }
+        if self.set.len() >= MAX_LABELS {
+            return Err(AlertLabelError::TooMany);
+        }
+        self.offered.remove(key);
+        self.set.insert(key.to_owned(), value.to_owned());
+        if self.len() > MAX_LABELS {
+            self.offered.pop_last();
+        }
+        Ok(())
+    }
+
+    /// Offers a label taken from a request. It is kept only if its key and
+    /// value have the right form, the matcher finds nothing in either (any
+    /// verdict but an allow drops it), no label has that key yet, and there
+    /// is room for it: see the type's documentation.
+    ///
+    /// Use the matcher the request was screened with.
+    pub fn offer(&mut self, matcher: &Matcher, key: &str, value: &str) {
+        let clean = |text: &str| matches!(matcher.scan(text.as_bytes()), Verdict::Allow);
+        self.offer_if(key, value, || clean(key) && clean(value));
+    }
+
+    /// As [`offer`](Self::offer), without looking for tokens. For a host
+    /// that has no matcher at hand and has screened the key and the value
+    /// itself, or knows they did not come from a request.
+    pub fn offer_unscreened(&mut self, key: &str, value: &str) {
+        self.offer_if(key, value, || true);
+    }
+
+    /// Keeps the label if it has the right form, is new, has room and
+    /// `clean` says so. `clean` is asked last, and only if the answer
+    /// matters.
+    fn offer_if(&mut self, key: &str, value: &str, clean: impl FnOnce() -> bool) {
+        if !label_key_fits(key)
+            || !context_value_fits(value)
+            || self.set.contains_key(key)
+            || self.offered.contains_key(key)
+        {
+            return;
+        }
+        let full = self.len() >= MAX_LABELS;
+        // When full, it gets in only ahead of an offered label later in order.
+        let displaces = self
+            .offered
+            .keys()
+            .next_back()
+            .is_some_and(|last| key < last.as_str());
+        if (full && !displaces) || !clean() {
+            return;
+        }
+        if full {
+            self.offered.pop_last();
+        }
+        self.offered.insert(key.to_owned(), value.to_owned());
+    }
+
+    /// How many labels there are.
+    pub fn len(&self) -> usize {
+        self.set.len() + self.offered.len()
+    }
+
+    /// Whether there are no labels.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The labels, in order of key.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
+        let mut all: Vec<_> = self.set.iter().chain(&self.offered).collect();
+        all.sort();
+        all.into_iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+    }
+}
+
+/// Says how many labels there are and not what they hold: offered labels
+/// came from outside, and `Debug` output goes to logs.
+impl std::fmt::Debug for AlertLabels {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AlertLabels")
+            .field("set", &self.set.len())
+            .field("offered", &self.offered.len())
+            .finish()
+    }
+}
+
+/// Who and what made the request an alert is about. Every member is
+/// optional, and an alert without any is the alert as it was before this
+/// type existed.
+///
+/// These are what the request or the host said, not what anyone checked:
+/// they describe the caller and do not authenticate it.
+///
+/// A value that came from a request must first go through
+/// [`screen_context_value`]. [`Alert::to_ocsf_with_context`] itself leaves
+/// out a value that [`context_value_fits`] refuses, but it has no matcher
+/// and cannot look for tokens.
+///
+/// ```
+/// use honeyhook_core::alert::AlertContext;
+///
+/// let context = AlertContext::new()
+///     .source_application(Some("claude-code"))
+///     .agent_id(Some("build-fixer"))
+///     .session_id(Some("session-41"));
+/// # let _ = context;
+/// ```
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct AlertContext<'a> {
+    actor_id: Option<&'a str>,
+    source_application: Option<&'a str>,
+    session_id: Option<&'a str>,
+    model: Option<&'a str>,
+    agent_id: Option<&'a str>,
+    run_id: Option<&'a str>,
+    task_id: Option<&'a str>,
+    labels: Option<&'a AlertLabels>,
+}
+
+impl<'a> AlertContext<'a> {
+    /// A context with nothing in it.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The account that made the request, as an opaque id
+    /// (`unmapped.actor_id`).
+    pub fn actor_id(mut self, value: Option<&'a str>) -> Self {
+        self.actor_id = value;
+        self
+    }
+
+    /// The product or application the request came through, as it names
+    /// itself: `claude-code`, say (`unmapped.source_application`).
+    pub fn source_application(mut self, value: Option<&'a str>) -> Self {
+        self.source_application = value;
+        self
+    }
+
+    /// The conversation or session the request belongs to, as an opaque id
+    /// taken from the request (`unmapped.session_id`). Not the MCP proxy's
+    /// own session name, which is `unmapped.session`.
+    pub fn session_id(mut self, value: Option<&'a str>) -> Self {
+        self.session_id = value;
+        self
+    }
+
+    /// The model the request was going to (`unmapped.model`).
+    pub fn model(mut self, value: Option<&'a str>) -> Self {
+        self.model = value;
+        self
+    }
+
+    /// Which agent made the request, as the host names it: `build-fixer`,
+    /// say (`unmapped.agent_id`).
+    pub fn agent_id(mut self, value: Option<&'a str>) -> Self {
+        self.agent_id = value;
+        self
+    }
+
+    /// One run of that agent, as an id the host gives it
+    /// (`unmapped.run_id`).
+    pub fn run_id(mut self, value: Option<&'a str>) -> Self {
+        self.run_id = value;
+        self
+    }
+
+    /// The task the run is for, as an id the host gives it
+    /// (`unmapped.task_id`).
+    pub fn task_id(mut self, value: Option<&'a str>) -> Self {
+        self.task_id = value;
+        self
+    }
+
+    /// Labels: further pairs of a key and a value, as the host or the
+    /// request supplies them (`unmapped.labels`). Left out when there are
+    /// none.
+    pub fn labels(mut self, labels: &'a AlertLabels) -> Self {
+        self.labels = Some(labels);
+        self
+    }
+
+    /// The members that are set, with the names they have under `unmapped`.
+    fn members(&self) -> impl Iterator<Item = (&'static str, &'a str)> {
+        [
+            ("actor_id", self.actor_id),
+            ("source_application", self.source_application),
+            ("session_id", self.session_id),
+            ("model", self.model),
+            ("agent_id", self.agent_id),
+            ("run_id", self.run_id),
+            ("task_id", self.task_id),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+    }
+}
+
+/// Says which members are set and not what they hold: the values came from
+/// outside, and `Debug` output goes to logs.
+impl std::fmt::Debug for AlertContext<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut shown = f.debug_struct("AlertContext");
+        for (name, value) in [
+            ("actor_id", self.actor_id),
+            ("source_application", self.source_application),
+            ("session_id", self.session_id),
+            ("model", self.model),
+            ("agent_id", self.agent_id),
+            ("run_id", self.run_id),
+            ("task_id", self.task_id),
+        ] {
+            shown.field(name, &value.is_some());
+        }
+        shown
+            .field("labels", &self.labels.map_or(0, AlertLabels::len))
+            .finish()
+    }
+}
 
 /// What a scan found that is worth an alert.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +490,23 @@ impl Alert<'_> {
     /// Adds an opaque verdict reference under `unmapped.verdict_reference_id`
     /// for joining this event with the caller's enforcement record.
     pub fn to_ocsf_with_verdict_reference(&self, reference: Option<&str>) -> String {
+        self.to_ocsf_with_context(reference, &AlertContext::default())
+    }
+
+    /// As [`to_ocsf_with_verdict_reference`](Self::to_ocsf_with_verdict_reference),
+    /// and also says who and what made the request: each member of `context`
+    /// that is set goes under `unmapped` (`actor_id`, `source_application`,
+    /// `session_id`, `model`, `agent_id`, `run_id`, `task_id`), and its
+    /// labels as the object `labels`. With an empty context the event is the same, byte for byte.
+    ///
+    /// A value that [`context_value_fits`] refuses is left out. Values taken
+    /// from a request must already have been through
+    /// [`screen_context_value`]: this method has no matcher.
+    pub fn to_ocsf_with_context(
+        &self,
+        verdict_reference: Option<&str>,
+        context: &AlertContext<'_>,
+    ) -> String {
         let (title, desc, severity_id, severity) = match self.finding {
             Finding::Token { .. } => (
                 "Honeytoken found in an agent request",
@@ -140,8 +530,19 @@ impl Alert<'_> {
             "enforcement_point": self.enforcement_point,
             "dry_run": self.outcome == Outcome::DryRun,
         });
-        if let Some(reference) = reference {
+        if let Some(reference) = verdict_reference {
             unmapped["verdict_reference_id"] = json!(reference);
+        }
+        for (name, value) in context.members() {
+            if context_value_fits(value) {
+                unmapped[name] = json!(value);
+            }
+        }
+        if let Some(labels) = context.labels.filter(|labels| !labels.is_empty()) {
+            let labels = labels
+                .iter()
+                .map(|(key, value)| (key.to_owned(), json!(value)));
+            unmapped["labels"] = serde_json::Value::Object(labels.collect());
         }
         let mut analytic_uid = "decode-budget";
         if let Finding::Token {
@@ -324,6 +725,359 @@ mod tests {
             event["metadata"]["correlation_uid"],
             "req\"},\n{\"injected\":true"
         );
+    }
+
+    fn bare() -> Alert<'static> {
+        Alert {
+            time_ms: 1_796_000_000_123,
+            uid: "event-7",
+            enforcement_point: "hook-server",
+            request_reference: Some("req_abc"),
+            finding: token_finding(),
+            outcome: Outcome::Denied,
+        }
+    }
+
+    #[test]
+    fn an_empty_context_changes_nothing() {
+        let alert = bare();
+        let empty = AlertContext::new();
+        assert_eq!(alert.to_ocsf_with_context(None, &empty), alert.to_ocsf());
+        assert_eq!(
+            alert.to_ocsf_with_context(Some("hh-ref"), &empty),
+            alert.to_ocsf_with_verdict_reference(Some("hh-ref"))
+        );
+        // The line as 0.3.0 wrote it, but for the product version.
+        let expected = concat!(
+            r#"{"action":"Denied","action_id":2,"activity_id":1,"activity_name":"Create","#,
+            r#""category_name":"Findings","category_uid":2,"class_name":"Detection Finding","#,
+            r#""class_uid":2004,"disposition":"Blocked","disposition_id":2,"finding_info":{"#,
+            r#""analytic":{"name":"honeyhook matcher","type":"Rule","type_id":1,"uid":"base64"},"#,
+            r#""created_time":1796000000123,"desc":"Screened content held a planted decoy secret.","#,
+            r#""title":"Honeytoken found in an agent request","types":["Honeytoken"],"#,
+            r#""uid":"event-7"},"message":"Honeytoken found in an agent request","metadata":{"#,
+            r#""correlation_uid":"req_abc","product":{"name":"honeyhook","vendor_name":"honeyhook","#,
+            r#""version":"VERSION"},"profiles":["security_control"],"uid":"event-7","#,
+            r#""version":"1.3.0"},"severity":"High","severity_id":4,"status":"New","status_id":1,"#,
+            r#""time":1796000000123,"type_name":"Detection Finding: Create","type_uid":200401,"#,
+            r#""unmapped":{"dry_run":false,"enforcement_point":"hook-server","pass":"base64","#,
+            r#""tenant":"default","token_id":"decoy-001"}}"#
+        )
+        .replace("VERSION", env!("CARGO_PKG_VERSION"));
+        assert_eq!(alert.to_ocsf(), expected);
+    }
+
+    #[test]
+    fn context_members_go_under_unmapped() {
+        let context = AlertContext::new()
+            .actor_id(Some("user_made_up_01"))
+            .source_application(Some("claude-code"))
+            .session_id(Some("session-41"))
+            .model(Some("example-model"))
+            .agent_id(Some("build-fixer"))
+            .run_id(Some("run-0007"))
+            .task_id(Some("nightly-triage"));
+        let line = bare().to_ocsf_with_context(Some("hh-ref"), &context);
+        assert!(!line.contains('\n'));
+        let event: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(
+            event["unmapped"],
+            json!({
+                "enforcement_point": "hook-server",
+                "dry_run": false,
+                "verdict_reference_id": "hh-ref",
+                "token_id": "decoy-001",
+                "tenant": "default",
+                "pass": "base64",
+                "actor_id": "user_made_up_01",
+                "source_application": "claude-code",
+                "session_id": "session-41",
+                "model": "example-model",
+                "agent_id": "build-fixer",
+                "run_id": "run-0007",
+                "task_id": "nightly-triage",
+            })
+        );
+        // Nothing else in the event changes.
+        let mut without: Value =
+            serde_json::from_str(&bare().to_ocsf_with_verdict_reference(Some("hh-ref"))).unwrap();
+        let mut with = event;
+        with["unmapped"] = Value::Null;
+        without["unmapped"] = Value::Null;
+        assert_eq!(with, without);
+
+        // One member set: only that one is written.
+        let only = AlertContext::new()
+            .agent_id(Some("build-fixer"))
+            .agent_id(None)
+            .task_id(Some("t"));
+        let event: Value = serde_json::from_str(&bare().to_ocsf_with_context(None, &only)).unwrap();
+        assert_eq!(event["unmapped"]["task_id"], "t");
+        for absent in [
+            "actor_id",
+            "source_application",
+            "session_id",
+            "model",
+            "agent_id",
+            "run_id",
+        ] {
+            assert!(event["unmapped"].get(absent).is_none(), "{absent}");
+        }
+    }
+
+    #[test]
+    fn a_context_value_that_does_not_fit_is_left_out_not_cut() {
+        let long = "a".repeat(CONTEXT_VALUE_MAX_BYTES + 1);
+        let longest = "a".repeat(CONTEXT_VALUE_MAX_BYTES);
+        // 86 characters of three bytes each: 258 bytes.
+        let wide = "\u{20ac}".repeat(86);
+        for (value, fits) in [
+            ("claude-code", true),
+            ("caf\u{e9} / team 7", true),
+            (longest.as_str(), true),
+            (long.as_str(), false),
+            (wide.as_str(), false),
+            ("", false),
+            ("two\nlines", false),
+            ("tab\there", false),
+            ("nul\0", false),
+            ("del\u{7f}", false),
+            ("c1\u{85}", false),
+        ] {
+            assert_eq!(context_value_fits(value), fits, "{} bytes", value.len());
+            let context = AlertContext::new().session_id(Some(value));
+            let event: Value =
+                serde_json::from_str(&bare().to_ocsf_with_context(None, &context)).unwrap();
+            assert_eq!(
+                event["unmapped"].get("session_id").is_some(),
+                fits,
+                "{} bytes",
+                value.len()
+            );
+            if fits {
+                assert_eq!(event["unmapped"]["session_id"], value);
+            }
+        }
+    }
+
+    #[test]
+    fn a_context_value_that_holds_a_token_is_screened_out() {
+        let registry = Registry::from_token_list(TOKEN).unwrap();
+        let exact = Matcher::for_registry(&registry).unwrap();
+        let decoding = exact.clone().with_passes(Passes::ALL);
+        // "x" and the token, in base64.
+        let encoded = "eGhoOWYyYzYxZDA3YWIzNGU1YzhhMWY2YjNk";
+        let holds = format!("session-{TOKEN}");
+
+        assert_eq!(
+            screen_context_value(&exact, "session-41"),
+            Some("session-41")
+        );
+        // `is_none`, not `assert_eq`: a failure must not print the value.
+        assert!(screen_context_value(&exact, &holds).is_none());
+        assert!(screen_context_value(&exact, TOKEN).is_none());
+        // The same passes as the request: what the exact search cannot see in
+        // a request it does not see here, and what decoding sees it does.
+        assert!(screen_context_value(&exact, encoded).is_some());
+        assert!(screen_context_value(&decoding, encoded).is_none());
+        // The form is checked too.
+        assert_eq!(screen_context_value(&exact, ""), None);
+        assert_eq!(screen_context_value(&exact, "a\nb"), None);
+        let long = "a".repeat(CONTEXT_VALUE_MAX_BYTES + 1);
+        assert_eq!(screen_context_value(&exact, &long), None);
+
+        // Not fully screened is not an allow: the value is left out.
+        let tight = decoding.with_limits(Limits {
+            max_depth: 2,
+            max_decoded_bytes: 4,
+            max_time: None,
+        });
+        let unfinished = "QUJD".repeat(40);
+        assert!(!matches!(tight.scan(unfinished.as_bytes()), Verdict::Allow));
+        assert_eq!(screen_context_value(&tight, &unfinished), None);
+    }
+
+    fn labels_of(context: &AlertContext<'_>) -> Value {
+        let event: Value =
+            serde_json::from_str(&bare().to_ocsf_with_context(None, context)).unwrap();
+        event["unmapped"]["labels"].clone()
+    }
+
+    #[test]
+    fn label_keys_are_short_plain_and_lower_case() {
+        let longest = "k".repeat(LABEL_KEY_MAX_CHARS);
+        let long = "k".repeat(LABEL_KEY_MAX_CHARS + 1);
+        for (key, fits) in [
+            ("env", true),
+            ("0", true),
+            ("cost-centre.team_7", true),
+            (longest.as_str(), true),
+            (long.as_str(), false),
+            ("", false),
+            ("Env", false),
+            ("-env", false),
+            (".env", false),
+            ("_env", false),
+            ("my env", false),
+            ("env=prod", false),
+            ("caf\u{e9}", false),
+            ("a\nb", false),
+        ] {
+            assert_eq!(label_key_fits(key), fits, "{key:?}");
+        }
+    }
+
+    #[test]
+    fn set_labels_are_refused_when_they_break_a_rule() {
+        let mut labels = AlertLabels::new();
+        assert_eq!(labels.set("env", "prod"), Ok(()));
+        assert_eq!(labels.set("Env", "prod"), Err(AlertLabelError::Key));
+        assert_eq!(labels.set("region", ""), Err(AlertLabelError::Value));
+        assert_eq!(labels.set("region", "a\nb"), Err(AlertLabelError::Value));
+        let long = "v".repeat(CONTEXT_VALUE_MAX_BYTES + 1);
+        assert_eq!(labels.set("region", &long), Err(AlertLabelError::Value));
+        assert_eq!(labels.set("env", "test"), Err(AlertLabelError::Duplicate));
+        for n in 1..MAX_LABELS {
+            assert_eq!(labels.set(&format!("k{n:02}"), "v"), Ok(()));
+        }
+        assert_eq!(labels.len(), MAX_LABELS);
+        assert_eq!(labels.set("one-more", "v"), Err(AlertLabelError::TooMany));
+        // A refusal changes nothing, and no message repeats what was given.
+        assert_eq!(labels.len(), MAX_LABELS);
+        assert_eq!(
+            labels.iter().find(|(key, _)| *key == "env"),
+            Some(("env", "prod"))
+        );
+        let message = AlertLabelError::Value.to_string();
+        assert!(message.contains("256") && !message.contains(&long));
+    }
+
+    #[test]
+    fn labels_are_an_object_of_strings_in_order_of_key() {
+        assert_eq!(labels_of(&AlertContext::new()), Value::Null);
+        let none = AlertLabels::new();
+        assert_eq!(labels_of(&AlertContext::new().labels(&none)), Value::Null);
+        assert_eq!(
+            bare().to_ocsf_with_context(None, &AlertContext::new().labels(&none)),
+            bare().to_ocsf()
+        );
+
+        let mut labels = AlertLabels::new();
+        labels.set("team", "payments").unwrap();
+        labels.set("env", "prod").unwrap();
+        labels.offer_unscreened("zone", "eu \"west\"");
+        labels.offer_unscreened("build", "41");
+        let context = AlertContext::new().labels(&labels);
+        assert_eq!(
+            labels_of(&context),
+            json!({"build": "41", "env": "prod", "team": "payments", "zone": "eu \"west\""})
+        );
+        let line = bare().to_ocsf_with_context(None, &context);
+        assert!(line.contains(
+            r#""labels":{"build":"41","env":"prod","team":"payments","zone":"eu \"west\""}"#
+        ));
+        assert_eq!(
+            labels.iter().map(|(key, _)| key).collect::<Vec<_>>(),
+            ["build", "env", "team", "zone"]
+        );
+    }
+
+    #[test]
+    fn offered_labels_are_dropped_when_they_break_a_rule() {
+        let registry = Registry::from_token_list(TOKEN).unwrap();
+        let exact = Matcher::for_registry(&registry).unwrap();
+        let mut labels = AlertLabels::new();
+        labels.set("env", "prod").unwrap();
+        let long = "v".repeat(CONTEXT_VALUE_MAX_BYTES + 1);
+        labels.offer(&exact, "ticket", "made-up-41");
+        // A bad key, bad values, a set key, a repeated key.
+        labels.offer(&exact, "Ticket", "v");
+        labels.offer(&exact, "empty", "");
+        labels.offer(&exact, "long", &long);
+        labels.offer(&exact, "lines", "a\nb");
+        labels.offer(&exact, "env", "test");
+        labels.offer(&exact, "ticket", "another");
+        // A token in the value, and in the key.
+        labels.offer(&exact, "note", &format!("see {TOKEN}"));
+        labels.offer(&exact, TOKEN, "v");
+        assert!(
+            label_key_fits(TOKEN),
+            "the key is dropped for the token, not its form"
+        );
+        let shown: Vec<_> = labels.iter().collect();
+        assert_eq!(shown.len(), 2);
+        assert_eq!(shown, [("env", "prod"), ("ticket", "made-up-41")]);
+        let line = bare().to_ocsf_with_context(None, &AlertContext::new().labels(&labels));
+        assert!(!line.contains(TOKEN));
+
+        // Unscreened offers keep the rules of form.
+        let mut labels = AlertLabels::new();
+        labels.offer_unscreened("Ticket", "v");
+        labels.offer_unscreened("long", &long);
+        assert!(labels.is_empty());
+    }
+
+    #[test]
+    fn offered_labels_fill_the_room_left_in_order_of_key() {
+        let registry = Registry::from_token_list(TOKEN).unwrap();
+        let exact = Matcher::for_registry(&registry).unwrap();
+        let mut labels = AlertLabels::new();
+        labels.set("zz-set-1", "v").unwrap();
+        labels.set("zz-set-2", "v").unwrap();
+        // Twenty offers, last in order first; one of them holds a token and
+        // takes up no room.
+        for n in (0..20).rev() {
+            let value = if n == 3 {
+                TOKEN.to_owned()
+            } else {
+                format!("v{n}")
+            };
+            labels.offer(&exact, &format!("k{n:02}"), &value);
+        }
+        assert_eq!(labels.len(), MAX_LABELS);
+        let keys: Vec<_> = labels.iter().map(|(key, _)| key.to_owned()).collect();
+        let mut expected: Vec<_> = (0..15)
+            .filter(|n| *n != 3)
+            .map(|n| format!("k{n:02}"))
+            .collect();
+        expected.extend(["zz-set-1".to_owned(), "zz-set-2".to_owned()]);
+        assert_eq!(keys, expected);
+
+        // A label set later takes the place of the last offered one, and of
+        // an offered one with its key.
+        labels.set("k00", "set").unwrap();
+        labels.set("aa", "set").unwrap();
+        assert_eq!(labels.len(), MAX_LABELS);
+        let shown: Vec<_> = labels.iter().collect();
+        assert_eq!(shown[0], ("aa", "set"));
+        assert_eq!(shown[1], ("k00", "set"));
+        assert!(!shown.iter().any(|(key, _)| *key == "k14"));
+
+        // Sixteen set labels leave no room.
+        let mut labels = AlertLabels::new();
+        for n in 0..MAX_LABELS {
+            labels.set(&format!("s{n:02}"), "v").unwrap();
+        }
+        labels.offer(&exact, "a", "v");
+        assert_eq!(labels.len(), MAX_LABELS);
+        assert!(!labels.iter().any(|(key, _)| key == "a"));
+    }
+
+    #[test]
+    fn debug_output_of_a_context_holds_no_value() {
+        let context = AlertContext::new()
+            .actor_id(Some("user_made_up_01"))
+            .session_id(Some("session-41"));
+        let shown = format!("{context:?}");
+        assert!(!shown.contains("user_made_up_01") && !shown.contains("session-41"));
+        assert!(shown.contains("actor_id: true") && shown.contains("agent_id: false"));
+
+        let mut labels = AlertLabels::new();
+        labels.set("env", "made-up-value").unwrap();
+        labels.offer_unscreened("ticket", "made-up-41");
+        let shown = format!("{labels:?} {:?}", AlertContext::new().labels(&labels));
+        assert!(!shown.contains("made-up") && !shown.contains("ticket"));
+        assert!(shown.contains("labels: 2"));
     }
 
     #[test]
