@@ -1,10 +1,44 @@
 # honeyhook
 
+[![CI](https://github.com/venkyd/honeyhook/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/venkyd/honeyhook/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)](#build)
+
 honeyhook is a tripwire for AI agents. It tells you, and stops the request, the moment an agent picks up something it had no reason to touch.
+
+- **A clear signal.** Nothing legitimate reads a decoy: 0 false alarms on 3,468 clean requests in the [benchmark](#benchmark).
+- **No AI in the detection path.** Plain text matching, so the answer is the same every time and the cost is small.
+- **Any model vendor.** Five [enforcement points](#works-with-any-model-vendor): a Claude Enterprise hook, a gateway middleware, an Envoy filter, an MCP proxy and a Python package.
+- **Honest about its limits.** The benchmark publishes [what it misses](#what-it-catches-and-what-it-misses) as well as what it catches.
 
 [Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
 **v0.3 release candidate.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats. Nothing is published to crates.io or PyPI yet: use the [release binaries](docs/INSTALL.md) or [build from source](#build).
+
+## Quickstart
+
+With Docker running and Compose installed, clone the repository and start the local demo.
+
+```sh
+git clone https://github.com/venkyd/honeyhook.git
+cd honeyhook
+./demo/run.sh
+```
+
+The first run builds the Docker image and can take a few minutes. The demo sends scripted traffic through the hook.
+
+**Expected verdicts**
+
+```text
+hook says:   ALLOW
+hook says:   DENY   token id decoy-001
+```
+
+The first verdict is for a clean request. The second is for a request carrying the planted decoy. The demo also prints an OCSF finding for each denial.
+
+![Terminal demo running ./demo/run.sh. The hook allows a clean request and denies a request carrying decoy-001.](docs/assets/honeyhook-quickstart.gif)
+
+[Demo walkthrough](demo/README.md)
 
 ## Why
 
@@ -32,31 +66,6 @@ honeyhook is a tripwire for AI agents. It tells you, and stops the request, the 
 - **Security operations**: each block produces an [OCSF finding](docs/spec/alert-format.md) for a SIEM, with the token's id and never its text.
 
 It is one layer. It does not replace sandboxing, egress controls or permissions, and it does not find real secrets: that is a secret scanner's job.
-
-## Quickstart
-
-With Docker running and Compose installed, clone the repository and start the local demo.
-
-```sh
-git clone https://github.com/venkyd/honeyhook.git
-cd honeyhook
-./demo/run.sh
-```
-
-The first run builds the Docker image and can take a few minutes. The demo sends scripted traffic through the hook.
-
-**Expected verdicts**
-
-```text
-hook says:   ALLOW
-hook says:   DENY   token id decoy-001
-```
-
-The first verdict is for a clean request. The second is for a request carrying the planted decoy. The demo also prints an OCSF finding for each denial.
-
-![Terminal demo running ./demo/run.sh. The hook allows a clean request and denies a request carrying decoy-001.](docs/assets/honeyhook-quickstart.gif)
-
-[Demo walkthrough](demo/README.md)
 
 ## How it works
 
