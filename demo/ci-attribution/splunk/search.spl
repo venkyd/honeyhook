@@ -1,0 +1,11 @@
+index=main sourcetype="honeyhook:ocsf" class_uid=2004
+| rename "unmapped.run_id" AS run_id,
+         "unmapped.token_id" AS decoy,
+         "unmapped.agent_id" AS agent,
+         "unmapped.labels.repository" AS repository,
+         "unmapped.labels.run_attempt" AS run_attempt,
+         "unmapped.labels.workflow" AS workflow,
+         "unmapped.labels.job" AS job,
+         "unmapped.labels.run_url" AS run_url
+| table _time repository workflow job run_id run_attempt agent decoy disposition run_url
+| sort - _time

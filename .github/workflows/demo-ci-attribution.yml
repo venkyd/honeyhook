@@ -1,0 +1,59 @@
+# The CI attribution demo (demo/ci-attribution). Started by hand only.
+#
+# An agent in this job reads a planted decoy; the gateway refuses the request;
+# the alert names this repository, run and attempt. The job then fails ON
+# PURPOSE: a red run is the demo working, and the alert's `run_url` leads back
+# to it. "Re-run failed jobs" gives a second alert with run_attempt 2.
+#
+# The model is a script, the decoy is generated for the run and is not a
+# credential for anything, and no secret of this repository is read by the
+# agent.
+name: demo-ci-attribution
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  agent-review:
+    name: Agent reads a decoy (fails on purpose)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+        with:
+          toolchain: "stable"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - name: Install the honeyhook Python package
+        run: |
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet "honeyhook>=0.3.1"
+      - name: Run the agent behind the gateway
+        env:
+          PYTHON: ${{ runner.temp }}/venv/bin/python
+          ALERTS_FILE: ${{ runner.temp }}/alerts.jsonl
+        run: demo/ci-attribution/run.sh
+      - name: Keep the alerts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: alerts
+          path: ${{ runner.temp }}/alerts.jsonl
+          if-no-files-found: ignore
+      # Only when the repository has both secrets; otherwise the alert is in
+      # the job log and the artifact.
+      - name: Send the alerts to Splunk
+        env:
+          SPLUNK_HEC_URL: ${{ secrets.SPLUNK_HEC_URL }}
+          SPLUNK_HEC_TOKEN: ${{ secrets.SPLUNK_HEC_TOKEN }}
+        if: env.SPLUNK_HEC_URL != '' && env.SPLUNK_HEC_TOKEN != ''
+        run: python3 demo/ci-attribution/send_to_splunk.py "$RUNNER_TEMP/alerts.jsonl"
+      - name: Fail the job if a decoy was read
+        run: |
+          if [ -s "$RUNNER_TEMP/alerts.jsonl" ]; then
+            echo "::error::honeyhook blocked a request that held a decoy. The alert is in the 'alerts' artifact."
+            exit 1
+          fi
