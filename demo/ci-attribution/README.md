@@ -65,6 +65,8 @@ The values follow the alert spec's rules for [caller context](../../docs/spec/al
 - The alert's `run_id` is the run's ID, and `run_url` opens the failed attempt.
 - "Re-run failed jobs" gives a second alert with the same `run_id` and `run_attempt` raised to 2.
 
+Every change to the repository also runs `run.sh` as a test, in the "Python wheels" workflow, where it must pass: the script checks that the alert names the run it is in. Only the hand-started workflow fails on purpose.
+
 ## In Splunk
 
 `send_to_splunk.py` posts `alerts.jsonl` to a Splunk HTTP Event Collector:

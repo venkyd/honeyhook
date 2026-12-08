@@ -14,6 +14,7 @@ on:
       - "Cargo.toml"
       - "bench/**"
       - "demo/gateway/**"
+      - "demo/ci-attribution/**"
       - ".github/workflows/wheels.yml"
   pull_request:
     paths:
@@ -202,3 +203,8 @@ jobs:
       - run: git diff --exit-code bench/results
       - name: Gateway demo with the scripted model
         run: PYTHON=python demo/gateway/run.sh
+      # The script checks that the alert names this very run and attempt, and
+      # passes when it does. The purposeful failure is only in the
+      # demo-ci-attribution workflow, which is started by hand.
+      - name: CI attribution demo with the scripted model
+        run: PYTHON=python demo/ci-attribution/run.sh
