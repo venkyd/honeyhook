@@ -4,6 +4,14 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    # hmac 0.13 and sha2 0.11 must move together, and hmac 0.13 turns on a
+    # dependency (ctutils) whose fixed releases need Rust 1.87; the minimum
+    # here is 1.85. Take them by hand when the minimum is raised.
+    ignore:
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     schedule:
       interval: weekly
     groups:
@@ -12,6 +20,14 @@ updates:
         update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /python
+    # hmac 0.13 and sha2 0.11 must move together, and hmac 0.13 turns on a
+    # dependency (ctutils) whose fixed releases need Rust 1.87; the minimum
+    # here is 1.85. Take them by hand when the minimum is raised.
+    ignore:
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     schedule:
       interval: weekly
     groups:
@@ -20,6 +36,14 @@ updates:
         update-types: [minor, patch]
   - package-ecosystem: cargo
     directory: /fuzz
+    # hmac 0.13 and sha2 0.11 must move together, and hmac 0.13 turns on a
+    # dependency (ctutils) whose fixed releases need Rust 1.87; the minimum
+    # here is 1.85. Take them by hand when the minimum is raised.
+    ignore:
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+      - dependency-name: sha2
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     schedule:
       interval: monthly
   - package-ecosystem: github-actions
