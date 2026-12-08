@@ -10,12 +10,20 @@
 //!
 //! A signed manifest is never left with a stale signature. A command that
 //! changes the manifest refuses to start when `<manifest>.sig` exists and no
-//! `--key` was given; with `--key` it signs again after every write.
+//! `--key` was given; with `--key` it signs again after every write. Before it
+//! changes anything it checks the signature that is there against the key: a
+//! manifest someone altered after it was signed is refused, not signed again.
+//!
+//! The audit log is written after the change it records, never in the middle
+//! of one: a log that cannot be written is a warning and exit code 1, and the
+//! manifest, the placement file and the planted locations still agree.
 //!
 //! A hashed manifest holds no token text, so nothing can be planted or rotated
 //! from it. These commands work on the plaintext manifest; run `honeyhook hash`
 //! (and `sign`) again afterwards for the copy servers load.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -23,7 +31,9 @@ use honeyhook_core::signature::SecretKey;
 use honeyhook_core::{Date, Registry};
 use serde_json::{Map, Value, json};
 
-use crate::{Placement, parse_placements, pretty, read_file, read_optional, write_private};
+use crate::{
+    Placement, parse_placements, pretty, read_file, read_optional, write_atomic, write_private,
+};
 
 /// Usage of the lifecycle commands, printed after the usage of the others.
 pub(crate) const USAGE: &str =
@@ -31,44 +41,57 @@ pub(crate) const USAGE: &str =
   --root <dir>            refuse to write a `file` placement outside this directory,
                           through a symlink or otherwise
   --kubectl <path>        the kubectl to use (default: $HONEYHOOK_KUBECTL, then kubectl)
+  --timeout <secs>        how long kubectl or a placement's command may take before
+                          it is stopped and the placement reported as failed (default 60)
   Planting twice changes nothing. Exits 1 when a placement could not be planted.
   A placement entry is {\"id\", \"surface\", \"location\"} and, optionally:
     surface `file`: location is a path (relative to the placement file).
       \"format\": \"value\" (default) writes the line KEY=<token>, \"key-name\" writes
-      <token>=VALUE, \"raw\" writes the token on a line of its own.
+      <token>=VALUE, \"raw\" writes the token on a line of its own. A .json, .yaml,
+      .yml, .toml or .xml file takes \"raw\" only: a KEY= line would break it.
       \"key\": KEY (default: the id in capitals); \"value\": VALUE (default: empty).
     surface `kubernetes`: location is <namespace>/<secret name>. The token is
       stored under \"key\" (\"format\": \"value\", default) or is itself the key
-      name (\"format\": \"key-name\"). kubectl is given the token on its input.
+      name (\"format\": \"key-name\"). kubectl is given the token on its input,
+      and uses the cluster and user of your current kube context.
     surface `command`: \"command\": [program, argument...] is run with the token
-      on its input and HONEYHOOK_ID, HONEYHOOK_LOCATION, HONEYHOOK_SURFACE and
-      HONEYHOOK_ACTION (plant, rotate, check or remove) in its environment.
+      on its input and HONEYHOOK_ID, HONEYHOOK_LOCATION, HONEYHOOK_SURFACE,
+      HONEYHOOK_ACTION (plant, rotate, check or remove) and, when the entry has
+      a \"key\", HONEYHOOK_KEY in its environment. What it prints is discarded.
       \"check\": [...] exits 0 when the token it is given is in place;
       \"remove\": [...] takes the token out. No shell is involved.
 
 rotate: replace the token at each id's placement with a new one. The old token
-  becomes retired and still matches.
+  becomes retired and still matches. Run again after an interruption: it takes
+  up the replacement the earlier run made.
   --revoke                remove the old token from the manifest instead
   --reason <why>          leak, schedule or other (default other); goes in the log
   --token-prefix <text>, --length <n>   shape of the new token (default: as the old one)
   --expires <YYYY-MM-DD>  expiry of the new token (default: the old token's lifetime again)
   --key <file>            the secret key to sign the manifest with again
-  --root, --kubectl       as for plant
+  --root, --kubectl, --timeout   as for plant
 
 retire: take each id's token out of its location and mark it retired. It still matches.
-revoke: remove each id's token from the manifest at once, and take it out of its location.
-  Both take --reason, --key, --root and --kubectl.
+revoke: take each id's token out of its location and remove it from the manifest, so
+  that it no longer matches. A token that could not be taken out is not revoked.
+  --force                 revoke it all the same; its placement stays, and verify
+                          reports it until the entry is deleted by hand
+  Both take --reason, --key, --root, --kubectl and --timeout.
 
 rotate, retire and revoke refuse a manifest that has a <manifest>.sig unless --key
 is given, because the signature would go stale. They need the plaintext manifest;
 run `honeyhook hash` again afterwards if servers load a hashed copy.
-plant, rotate, retire and revoke add a line to <placements>.log for each change.
+With --key, the signature that is there must match the manifest, or nothing is done.
+plant, rotate, retire and revoke add a line to <placements>.log for each change
+(not for a token that was already in place or was skipped). A log that cannot be
+written is a warning and exit code 1; the change itself is still made in full.
 
 status: list tokens by state and warn about expiry. Works on a hashed manifest too.
   --expiring-days <n>     warn about tokens that expire within n days (default 30)
   --as-of <YYYY-MM-DD>    the date to count from (default today, UTC)
   Exits 1 when a token has expired or expires within the window, otherwise 0.
-  An expired token is still matched; retire it to record that.
+  An expired token is still matched, and so is a retired one: only revoke, or
+  rotate --revoke, stops a token matching. Retire it to record that its time is over.
 
 allowlist: print what a secret scanner needs to pass over the decoys.
   --format <name>         gitleaks, trufflehog, detect-secrets or github
@@ -78,7 +101,11 @@ allowlist: print what a secret scanner needs to pass over the decoys.
                           relative to it (default: the placement file's directory)
   --out <file>            write here, readable by you only (default: standard output)
   --baseline <file>       detect-secrets: an existing baseline to add the decoys to
-  --secret-type <name>    detect-secrets: a finding type to list; repeat for more
+  --detect-secrets <path> detect-secrets: the program to find out with which finding
+                          types it reports each decoy (default: $HONEYHOOK_DETECT_SECRETS,
+                          then detect-secrets on the PATH)
+  --secret-type <name>    detect-secrets: list every decoy under this finding type
+                          without running detect-secrets; repeat for more
   The result names the decoys. Generate it in the CI job at scan time; never commit it.";
 
 /// The options of the lifecycle commands, and the ids named after them.
@@ -90,6 +117,9 @@ pub(crate) struct Args {
     pub(crate) root: Option<PathBuf>,
     pub(crate) kubectl: Option<PathBuf>,
     pub(crate) revoke: bool,
+    pub(crate) force: bool,
+    pub(crate) timeout: Option<usize>,
+    pub(crate) detect_secrets: Option<PathBuf>,
     pub(crate) reason: Option<String>,
     pub(crate) key: Option<PathBuf>,
     pub(crate) token_prefix: Option<String>,
@@ -131,8 +161,15 @@ impl Args {
                     allowed.join(", ")
                 ));
             }
-            if name == "--revoke" {
-                parsed.revoke = true;
+            if name == "--revoke" || name == "--force" {
+                // `--revoke=false` must not revoke.
+                if inline.is_some() {
+                    return Err(format!("{name} takes no value"));
+                }
+                match name {
+                    "--revoke" => parsed.revoke = true,
+                    _ => parsed.force = true,
+                }
                 continue;
             }
             let value = inline
@@ -158,6 +195,8 @@ impl Args {
                 "--out" => parsed.out = Some(value.into()),
                 "--baseline" => parsed.baseline = Some(value.into()),
                 "--secret-type" => parsed.secret_types.push(value),
+                "--timeout" => parsed.timeout = Some(number(&value)?),
+                "--detect-secrets" => parsed.detect_secrets = Some(value.into()),
                 _ => return Err(format!("{command} does not take {name}")),
             }
         }
@@ -183,6 +222,9 @@ pub(crate) struct Store {
     /// The placement file as JSON; what [`Store::save_placements`] writes.
     pub(crate) placements: Value,
     key: Option<SecretKey>,
+    /// How many audit log lines could not be written, and why the first could not.
+    unlogged: Cell<usize>,
+    log_error: RefCell<Option<String>>,
 }
 
 impl Store {
@@ -226,6 +268,19 @@ impl Store {
                 signature.display()
             ));
         }
+        if let Some(key) = key.as_ref().filter(|_| changes_manifest) {
+            // Signing again must not turn a manifest someone altered into one
+            // that servers accept.
+            if let Some(existing) = read_optional(&signature)? {
+                if key.public().verify(&bytes, &existing).is_err() {
+                    return Err(format!(
+                        "{} does not match {} under this key: the manifest was changed after it was signed, or was signed with another key. {command} will not sign it again. Check the manifest, then run `honeyhook sign`",
+                        signature.display(),
+                        manifest_path.display()
+                    ));
+                }
+            }
+        }
 
         let placements = match read_optional(&placements_path)? {
             Some(bytes) => {
@@ -247,6 +302,8 @@ impl Store {
             manifest,
             placements,
             key,
+            unlogged: Cell::new(0),
+            log_error: RefCell::new(None),
         })
     }
 
@@ -291,8 +348,7 @@ impl Store {
         if let Some(key) = &self.key {
             // Written as `honeyhook sign` writes it: a signature is not a secret.
             let path = signature_path(&self.manifest_path);
-            std::fs::write(&path, key.sign(bytes.as_bytes()))
-                .map_err(|e| format!("{}: {e}", path.display()))?;
+            write_atomic(&path, key.sign(bytes.as_bytes()).as_bytes(), false)?;
         }
         Ok(())
     }
@@ -304,7 +360,11 @@ impl Store {
 
     /// Adds one line to the audit log next to the placement file. `fields`
     /// never holds token text: callers pass ids, places and reasons only.
-    pub(crate) fn log(&self, action: &str, fields: Value) -> Result<(), String> {
+    ///
+    /// A line that cannot be written does not stop the command, which may be
+    /// half way through a change: it is counted, and [`Store::log_warning`]
+    /// reports it at the end.
+    pub(crate) fn log(&self, action: &str, fields: Value) {
         let mut record = Map::new();
         record.insert("time".into(), json!(timestamp()));
         record.insert("action".into(), json!(action));
@@ -314,7 +374,6 @@ impl Store {
         let mut line = Value::Object(record).to_string();
         line.push('\n');
         let path = log_path(&self.placements_path);
-        let error = |e: std::io::Error| format!("{}: {e}", path.display());
         let mut options = std::fs::OpenOptions::new();
         options.append(true).create(true);
         #[cfg(unix)]
@@ -322,8 +381,48 @@ impl Store {
             use std::os::unix::fs::OpenOptionsExt;
             options.mode(0o600);
         }
-        let mut file = options.open(&path).map_err(error)?;
-        std::io::Write::write_all(&mut file, line.as_bytes()).map_err(error)
+        let written = options
+            .open(&path)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, line.as_bytes()));
+        if let Err(error) = written {
+            self.unlogged.set(self.unlogged.get() + 1);
+            self.log_error
+                .borrow_mut()
+                .get_or_insert_with(|| format!("{}: {error}", path.display()));
+        }
+    }
+
+    /// Says, at the end of a command, that the audit log is missing lines.
+    /// Returns whether it is.
+    pub(crate) fn log_warning(&self, out: &mut String) -> bool {
+        let Some(error) = self.log_error.borrow().clone() else {
+            return false;
+        };
+        let count = self.unlogged.get();
+        let (plural, verb) = if count == 1 { ("", "is") } else { ("s", "are") };
+        out.push_str(&format!(
+            "warning: the audit log could not be written ({error}): {count} line{plural} about the above {verb} missing from it. Everything else was done as reported.\n"
+        ));
+        true
+    }
+
+    /// Every id the audit log has ever named, as a token or as its
+    /// replacement, and every rotation it records as (old id, new id).
+    pub(crate) fn logged(&self) -> (HashSet<String>, HashSet<(String, String)>) {
+        let (mut ids, mut rotations) = (HashSet::new(), HashSet::new());
+        let text = std::fs::read(log_path(&self.placements_path)).unwrap_or_default();
+        for line in text.split(|b| *b == b'\n') {
+            let Ok(record) = serde_json::from_slice::<Value>(line) else {
+                continue;
+            };
+            let id = record["id"].as_str();
+            let new_id = record["new_id"].as_str();
+            ids.extend(id.into_iter().chain(new_id).map(str::to_string));
+            if let (Some(id), Some(new_id)) = (id, new_id) {
+                rotations.insert((id.to_string(), new_id.to_string()));
+            }
+        }
+        (ids, rotations)
     }
 }
 

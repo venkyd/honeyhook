@@ -10,9 +10,12 @@
 //!   `KEY=<token>`; `"key-name"` writes `<token>=VALUE`, so the token shows in
 //!   listings of names; `"raw"` writes the token on a line of its own. Other
 //!   lines are left as they are, a new file is readable by its owner only, and
-//!   an existing file keeps its permissions.
+//!   an existing file keeps its permissions and its line endings. A file is
+//!   never deleted: taking out the only line of a file leaves it empty, since
+//!   the planter cannot know that it made the file.
 //! - `kubernetes`: a key of a Secret, written through `kubectl`. The location
-//!   is `<namespace>/<secret name>`.
+//!   is `<namespace>/<secret name>`. `kubectl` acts on the cluster of the
+//!   ambient kube context, as the user it is logged in as.
 //! - `command`: a program from the placement entry does the write. This is
 //!   the planter for cloud secret managers, databases and wikis.
 //!
@@ -20,11 +23,21 @@
 //! or of the user's command, or into the planted file: never in an argument,
 //! an environment variable, a message or a log. What a child process prints
 //! is not passed on, since it might echo its input.
+//!
+//! No child is waited for without limit. One that has not finished within
+//! `--timeout` seconds is stopped and its placement reported as failed. A
+//! command planter's program has nowhere to print to, so a process it leaves
+//! behind cannot hold the command up; what `kubectl` prints is read with the
+//! same deadline.
 
 use std::ffi::OsString;
 use std::fmt::Write as _;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
@@ -40,21 +53,34 @@ const SURFACE_COMMAND: &str = "command";
 /// `true` on a Secret the planter created, `partial` on one it added a key to.
 const DECOY_LABEL: &str = "honeyhook/decoy";
 
+/// How long a child process may take when `--timeout` is not given, in seconds.
+pub(crate) const DEFAULT_TIMEOUT: usize = 60;
+
 /// Where planting happens: what relative locations start from, the directory
-/// file placements are confined to, and the `kubectl` to run.
+/// file placements are confined to, the `kubectl` to run, and how long a
+/// child process may take.
 pub(crate) struct Site {
+    /// The placement file's directory, as an absolute path.
     base: PathBuf,
     root: Option<PathBuf>,
     kubectl: OsString,
+    timeout: Duration,
 }
 
 impl Site {
-    /// `base` is the placement file's directory. `root`, when given, must exist.
+    /// `base` is the placement file's directory. `root`, when given, must
+    /// exist. `timeout` is in seconds.
     pub(crate) fn new(
         base: &Path,
         root: Option<&Path>,
         kubectl: Option<&Path>,
+        timeout: Option<usize>,
     ) -> Result<Site, String> {
+        let timeout = match timeout {
+            Some(0) => return Err("--timeout must be 1 second or more".into()),
+            Some(seconds) => seconds,
+            None => DEFAULT_TIMEOUT,
+        };
         let root = match root {
             Some(root) => Some(
                 root.canonicalize()
@@ -68,21 +94,31 @@ impl Site {
                 .filter(|path| !path.is_empty())
                 .unwrap_or_else(|| "kubectl".into()),
         };
+        // Absolute, so that a relative placement file path is not applied
+        // twice: once as a child's working directory and again in the name of
+        // its program.
         let base = if base.as_os_str().is_empty() {
-            PathBuf::from(".")
+            Path::new(".")
         } else {
-            base.to_path_buf()
+            base
         };
+        let base = std::path::absolute(base).map_err(|e| format!("{}: {e}", base.display()))?;
         Ok(Site {
             base,
             root,
             kubectl,
+            timeout: Duration::from_secs(timeout as u64),
         })
     }
 
     /// The site of a lifecycle command.
     pub(crate) fn of(store: &Store, args: &Args) -> Result<Site, String> {
-        Site::new(store.base(), args.root.as_deref(), args.kubectl.as_deref())
+        Site::new(
+            store.base(),
+            args.root.as_deref(),
+            args.kubectl.as_deref(),
+            args.timeout,
+        )
     }
 }
 
@@ -220,7 +256,13 @@ pub(crate) fn plant_command(
     let args = Args::parse(
         "plant",
         args,
-        &["--manifest", "--placements", "--root", "--kubectl"],
+        &[
+            "--manifest",
+            "--placements",
+            "--root",
+            "--kubectl",
+            "--timeout",
+        ],
         true,
     )?;
     let store = Store::open("plant", &args, false, false)?;
@@ -248,6 +290,7 @@ pub(crate) fn plant_command(
                     "skipped"
                 )
                 .ok();
+                crate::progress(out);
                 continue;
             }
             Some((State::Active, None)) => Err("the manifest holds no token text".to_string()),
@@ -258,6 +301,7 @@ pub(crate) fn plant_command(
             Ok(Planted::Already) => {
                 already += 1;
                 writeln!(out, "{:<9} {id}  {location}", "already").ok();
+                crate::progress(out);
                 continue;
             }
             Ok(Planted::New) => {
@@ -271,14 +315,17 @@ pub(crate) fn plant_command(
                 writeln!(out, "{:<9} {id}  {location}  ({why})", "FAILED").ok();
             }
         }
-        store.log("plant", record)?;
+        crate::progress(out);
+        // The token is where it is whether or not this line can be written.
+        store.log("plant", record);
     }
     writeln!(
         out,
         "{planted} planted, {already} already in place, {failed} failed."
     )
     .ok();
-    Ok(u8::from(failed > 0))
+    let unlogged = store.log_warning(out);
+    Ok(u8::from(failed > 0 || unlogged))
 }
 
 /// The `file` planter.
@@ -341,9 +388,22 @@ mod file {
         }
     }
 
+    /// File types that a `KEY=<token>` line would make unreadable.
+    const STRUCTURED: [&str; 5] = ["json", "yaml", "yml", "toml", "xml"];
+
+    fn structured(path: &Path) -> bool {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                STRUCTURED
+                    .iter()
+                    .any(|known| extension.eq_ignore_ascii_case(known))
+            })
+    }
+
     /// The file a location names, with symlinks followed, and whether it
     /// exists. With `--root`, a location that leads outside it is refused.
-    /// Missing directories are made when `create`.
+    /// Missing directories are made when `create`, for their owner only.
     fn resolve(site: &Site, location: &str, create: bool) -> Result<(PathBuf, bool), String> {
         let outside = || format!("{location} is outside --root: not touched");
         let path = site.base.join(location);
@@ -356,7 +416,12 @@ mod file {
             parent.to_path_buf()
         };
         if let Some(root) = &site.root {
-            if path.components().any(|c| c == Component::ParentDir) {
+            // The location's own parts: how the placement file itself was
+            // named on the command line has no say in this.
+            if Path::new(location)
+                .components()
+                .any(|c| c == Component::ParentDir)
+            {
                 return Err(format!("{location} has `..` in it: refused with --root"));
             }
             // The deepest directory that exists decides, with its symlinks
@@ -376,7 +441,16 @@ mod file {
             parent = canonical.join(rest);
         }
         if create {
-            std::fs::create_dir_all(&parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                builder.mode(0o700);
+            }
+            builder
+                .create(&parent)
+                .map_err(|e| format!("{}: {e}", parent.display()))?;
         }
         let mut target = parent.join(name);
         let Ok(metadata) = std::fs::symlink_metadata(&target) else {
@@ -464,7 +538,15 @@ mod file {
         mut content: Vec<u8>,
         line: &[u8],
     ) -> Result<Planted, String> {
-        if format_of(placement)? == Format::Value {
+        let format = format_of(placement)?;
+        if format != Format::Raw && (structured(path) || structured(Path::new(&placement.location)))
+        {
+            return Err(
+                "a line of the form NAME=VALUE would break a .json, .yaml, .yml, .toml or .xml file: plant in another file, or use `format` raw and a file whose format takes a bare line"
+                    .into(),
+            );
+        }
+        if format == Format::Value {
             // A decoy must not shadow, or be shadowed by, a setting that is in use.
             let key = key(placement)?;
             if content.split(|b| *b == b'\n').any(|line| sets(line, &key)) {
@@ -473,11 +555,17 @@ mod file {
                 ));
             }
         }
+        // The file's own line ending, judged by its first line.
+        let first_break = content.iter().position(|b| *b == b'\n');
+        let ending: &[u8] = match first_break {
+            Some(at) if at > 0 && content[at - 1] == b'\r' => b"\r\n",
+            _ => b"\n",
+        };
         if !content.is_empty() && !content.ends_with(b"\n") {
-            content.push(b'\n');
+            content.extend_from_slice(ending);
         }
         content.extend_from_slice(line);
-        content.push(b'\n');
+        content.extend_from_slice(ending);
         write(path, exists, &content)?;
         Ok(Planted::New)
     }
@@ -556,11 +644,10 @@ mod file {
                     .into(),
             ));
         }
-        if kept.is_empty() {
-            std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        } else {
-            write(&path, exists, &kept)?;
-        }
+        // The file stays even when nothing is left in it: it may have been
+        // there, empty, before the token was planted, and nothing records
+        // which.
+        write(&path, exists, &kept)?;
         if token.occurs_in(&kept) {
             return Ok(Removed::Left(
                 "the token is still in the file on a line the planter did not write: remove it by hand"
@@ -579,14 +666,63 @@ fn usable_as_name(token: &Token) -> bool {
         .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(b))
 }
 
+/// What a child process printed, as far as it has been read.
+type Printed = Arc<Mutex<Vec<u8>>>;
+
+/// Reads a stream on a thread of its own. The receiver hears when the stream
+/// has ended; what was read up to any moment is in the buffer.
+fn collect(stream: Option<impl Read + Send + 'static>) -> (Printed, mpsc::Receiver<()>) {
+    let printed = Printed::default();
+    let (ended, wait) = mpsc::channel();
+    if let Some(mut stream) = stream {
+        let printed = Arc::clone(&printed);
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            loop {
+                match stream.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(read) => {
+                        if let Ok(mut printed) = printed.lock() {
+                            printed.extend_from_slice(&buffer[..read]);
+                        }
+                    }
+                }
+            }
+            let _ = ended.send(());
+        });
+    }
+    (printed, wait)
+}
+
+/// How long the output of a child that has exited is waited for. It is there
+/// at once unless a process the child left behind still holds the pipe.
+const OUTPUT_GRACE: Duration = Duration::from_secs(2);
+
 /// Runs a program with `input` on its standard input and nothing of ours in
-/// its arguments. Returns whether it exited with 0, and what it printed.
-fn run(mut command: Command, input: &[u8]) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
+/// its arguments. Returns whether it exited with 0 and, when `capture`, what
+/// it printed; otherwise it prints to nowhere.
+///
+/// The program is given until `timeout` and then killed. Nothing here waits
+/// for a pipe to close: a process the program leaves running, holding its
+/// output, delays the result by [`OUTPUT_GRACE`] at most.
+pub(crate) fn run(
+    mut command: Command,
+    input: &[u8],
+    capture: bool,
+    timeout: Duration,
+) -> Result<(bool, Vec<u8>, Vec<u8>), String> {
     let program = command.get_program().to_string_lossy().into_owned();
+    let output = || {
+        if capture {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        }
+    };
     command
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stdout(output())
+        .stderr(output());
     let mut tries = 0;
     let mut child = loop {
         match command.spawn() {
@@ -595,20 +731,55 @@ fn run(mut command: Command, input: &[u8]) -> Result<(bool, Vec<u8>, Vec<u8>), S
             // writing somewhere for a moment; that passes.
             Err(e) if e.kind() == std::io::ErrorKind::ExecutableFileBusy && tries < 20 => {
                 tries += 1;
-                std::thread::sleep(std::time::Duration::from_millis(25));
+                std::thread::sleep(Duration::from_millis(25));
             }
             Err(e) => return Err(format!("could not run {program}: {e}")),
         }
     };
+    let deadline = Instant::now() + timeout;
     if let Some(mut stdin) = child.stdin.take() {
-        // A program that exits without reading its input is judged by its
-        // exit status, not by the broken pipe.
-        let _ = std::io::Write::write_all(&mut stdin, input);
+        // On a thread, so that a program that does not read cannot block us.
+        // One that exits without reading its input is judged by its exit
+        // status, not by the broken pipe.
+        let input = input.to_vec();
+        std::thread::spawn(move || {
+            let _ = std::io::Write::write_all(&mut stdin, &input);
+        });
     }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("could not run {program}: {e}"))?;
-    Ok((output.status.success(), output.stdout, output.stderr))
+    let (stdout, stdout_ended) = collect(child.stdout.take());
+    let (stderr, stderr_ended) = collect(child.stderr.take());
+
+    let mut pause = Duration::from_millis(2);
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "{program} did not finish within {} seconds and was stopped",
+                    timeout.as_secs()
+                ));
+            }
+            Ok(None) => {
+                std::thread::sleep(pause);
+                pause = (pause * 2).min(Duration::from_millis(50));
+            }
+            Err(e) => return Err(format!("could not run {program}: {e}")),
+        }
+    };
+    let grace = Instant::now() + OUTPUT_GRACE;
+    for ended in [stdout_ended, stderr_ended] {
+        // An error means the stream ended (or was never there): no wait.
+        let _ = ended.recv_timeout(grace.saturating_duration_since(Instant::now()));
+    }
+    let take = |printed: Printed| {
+        printed
+            .lock()
+            .map(|mut printed| std::mem::take(&mut *printed))
+            .unwrap_or_default()
+    };
+    Ok((status.success(), take(stdout), take(stderr)))
 }
 
 /// The `kubernetes` planter.
@@ -687,7 +858,7 @@ mod kube {
         ) -> Result<Vec<u8>, String> {
             let mut command = Command::new(&self.site.kubectl);
             command.args(args).args(["--namespace", self.namespace]);
-            let (success, stdout, stderr) = run(command, input)?;
+            let (success, stdout, stderr) = run(command, input, true, self.site.timeout)?;
             if success {
                 return Ok(stdout);
             }
@@ -887,7 +1058,8 @@ mod command {
     ) -> Result<bool, String> {
         let program = Path::new(&words[0]);
         // A program named with a directory is found from the placement file,
-        // like a location; a bare name is looked up on the PATH.
+        // like a location; a bare name is looked up on the PATH. The base is
+        // absolute, so the name holds whatever the working directory is.
         let program = if program.components().count() > 1 && program.is_relative() {
             site.base.join(program)
         } else {
@@ -904,7 +1076,7 @@ mod command {
         if let Some(key) = &placement.key {
             command.env("HONEYHOOK_KEY", key);
         }
-        run(command, token.as_bytes()).map(|(success, _, _)| success)
+        run(command, token.as_bytes(), false, site.timeout).map(|(success, _, _)| success)
     }
 
     pub(super) fn plant(

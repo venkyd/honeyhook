@@ -7,7 +7,8 @@
 //! An expiry date is a record, not a switch: a matcher screens for a token
 //! whatever its dates say, so an expired token is still caught. This command
 //! is what tells a person that the date has come or is coming; `retire` is
-//! how they record that the token's time is over.
+//! how they record that the token's time is over. A retired token is still
+//! matched too: only `revoke` (or `rotate --revoke`) stops a token matching.
 
 use std::fmt::Write as _;
 
@@ -84,7 +85,7 @@ pub(crate) fn status_command(
     if expired > 0 {
         writeln!(
             out,
-            "An expired token is still matched. Run `honeyhook retire <id>` to take it out of its location and mark it retired, or `honeyhook rotate <id>` to replace it."
+            "An expired token is still matched, and a retired one is too: only `honeyhook revoke <id>` stops it matching. Run `honeyhook retire <id>` to take it out of its location and record that its time is over, or `honeyhook rotate <id>` to replace it."
         )
         .ok();
     }

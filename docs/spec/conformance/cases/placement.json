@@ -227,6 +227,52 @@
             "result": "loaded",
             "count": 1
           }
+        },
+        {
+          "name": "location-with-any-other-character",
+          "about": "A location may hold spaces and characters outside ASCII; only control characters are refused.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/caf\u00e9 \u4e2d.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
+        },
+        {
+          "name": "control-character-in-another-field",
+          "about": "Only id and location are checked for control characters.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env",
+                    "format": "key-name",
+                    "value": "a\tb"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "loaded",
+            "count": 1
+          }
         }
       ]
     },
@@ -758,6 +804,132 @@
                       "./plant.sh"
                     ],
                     "remove": []
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-with-a-line-feed",
+          "about": "A location must not hold a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env\nother"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-with-a-carriage-return",
+          "about": "A location must not hold a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/.env\r"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-with-nul",
+          "about": "A location must not hold a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/\u0000.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "location-with-delete",
+          "about": "U+007F is a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01",
+                    "surface": "file",
+                    "location": "config/\u007f.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "id-with-a-line-feed",
+          "about": "An id must not hold a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env-prod-01\nenv-prod-02",
+                    "surface": "file",
+                    "location": "config/.env"
+                  }
+                ]
+              }
+            }
+          },
+          "expect": {
+            "result": "refused"
+          }
+        },
+        {
+          "name": "id-with-escape",
+          "about": "An id must not hold a control character.",
+          "request": {
+            "placements": {
+              "json": {
+                "version": 1,
+                "placements": [
+                  {
+                    "id": "env\u001b[2J",
+                    "surface": "file",
+                    "location": "config/.env"
                   }
                 ]
               }

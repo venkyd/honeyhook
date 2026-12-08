@@ -96,4 +96,4 @@ First stable version. Changes from draft 1, which shipped with honeyhook 0.2:
 - Alert: the document now says which cases raise no alert, that a token alert can be "allowed", how `uid` is made and how far it is unique, and where the request reference comes from.
 - Trace: limits on `entries` names, and that a member of the other kind of read is refused, are now stated.
 
-No file that draft 1 accepted is refused by 1.0, and none it refused is accepted.
+No file that draft 1 accepted is refused by 1.0, and none it refused is accepted. The placement file had no document in draft 1; its reader now refuses a control character in `id` or `location`, which honeyhook 0.2 let through.

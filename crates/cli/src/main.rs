@@ -18,6 +18,7 @@ use std::collections::HashSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use honeyhook_core::hashed::Salt;
@@ -58,6 +59,8 @@ verify: check that each placed token is still at its location.
   Exits 0 when everything matches, 1 when something has drifted.
   --kubectl <path>        the kubectl to read `kubernetes` placements with
                           (default: $HONEYHOOK_KUBECTL, then kubectl)
+  --timeout <secs>        how long kubectl or a `check` command may take before it
+                          is stopped and the placement reported (default 60)
   A `command` placement is checked by its `check` command, and reported as
   not verified when it has none.
 
@@ -94,7 +97,22 @@ const DEFAULT_LENGTH: usize = 32;
 /// The placement surface `generate` records and `verify` reads itself.
 const SURFACE_FILE: &str = "file";
 
+/// Whether [`progress`] prints: set by `main`, never by tests.
+static STREAM: AtomicBool = AtomicBool::new(false);
+
+/// Prints what a command has reported so far, so that a slow placement does
+/// not hold back the lines before it. In tests nothing is printed and `out`
+/// keeps the whole report.
+fn progress(out: &mut String) {
+    if STREAM.load(Ordering::Relaxed) {
+        print!("{out}");
+        let _ = std::io::Write::flush(&mut std::io::stdout());
+        out.clear();
+    }
+}
+
 fn main() -> ExitCode {
+    STREAM.store(true, Ordering::Relaxed);
     let mut out = String::new();
     let result = run(std::env::args().skip(1).collect(), &mut out);
     print!("{out}");
@@ -154,6 +172,7 @@ struct Options {
     secret_key: Option<PathBuf>,
     public_key: Option<PathBuf>,
     kubectl: Option<PathBuf>,
+    timeout: Option<usize>,
 }
 
 impl Options {
@@ -188,6 +207,7 @@ impl Options {
                 "--secret-key" => options.secret_key = Some(value()?.into()),
                 "--public-key" => options.public_key = Some(value()?.into()),
                 "--kubectl" => options.kubectl = Some(value()?.into()),
+                "--timeout" => options.timeout = Some(number(value()?)?),
                 _ => return Err(usage()),
             }
         }
@@ -373,6 +393,11 @@ const PLACEMENT_FIELDS: [&str; 9] = [
     "id", "surface", "location", "key", "format", "value", "command", "check", "remove",
 ];
 
+/// Whether text holds a control character: U+0000 to U+001F, or U+007F.
+fn has_control(text: &str) -> bool {
+    text.chars().any(|c| c < ' ' || c == '\u{7f}')
+}
+
 /// Reads a version 1 placement file. Like the manifest reader, it refuses
 /// unknown fields and never echoes input.
 fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
@@ -417,6 +442,15 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
                     "{at}: `{name}` is required and must be a non-empty string"
                 ))
         };
+        // An id and a location are printed, logged and written into scanner
+        // allowlists a line each: a line break in one would forge a line.
+        let printable = |name: &str| {
+            let text = field(name)?;
+            if has_control(&text) {
+                return Err(format!("{at}: `{name}` must not hold a control character"));
+            }
+            Ok(text)
+        };
         let optional = |name: &str| match object.get(name) {
             None => Ok(None),
             Some(Value::String(text)) => Ok(Some(text.clone())),
@@ -438,9 +472,9 @@ fn parse_placements(bytes: &[u8]) -> Result<Vec<Placement>, String> {
             )),
         };
         placements.push(Placement {
-            id: field("id")?,
+            id: printable("id")?,
             surface: field("surface")?,
-            location: field("location")?,
+            location: printable("location")?,
             key: optional("key")?,
             format: optional("format")?,
             value: optional("value")?,
@@ -470,7 +504,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
     let placements = parse_placements(&read(&placements_path)?)
         .map_err(|e| format!("{}: {e}", placements_path.display()))?;
     let base = placements_path.parent().unwrap_or(Path::new("."));
-    let site = plant::Site::new(base, None, options.kubectl.as_deref())?;
+    let site = plant::Site::new(base, None, options.kubectl.as_deref(), options.timeout)?;
 
     let (mut ok, mut drifted, mut skipped) = (0, 0, 0);
     let mut placed: HashSet<&str> = HashSet::new();
@@ -481,6 +515,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
             format!("  ({note})")
         };
         writeln!(out, "{status:<9} {id}  {location}{note}").ok();
+        progress(out);
     };
     for placement in &placements {
         let (id, location) = (placement.id.as_str(), placement.location.as_str());
@@ -490,7 +525,7 @@ fn verify_command(options: Options, out: &mut String) -> Result<bool, String> {
                 "UNKNOWN",
                 id,
                 location,
-                "the manifest has no token with this id",
+                "the manifest has no token with this id: if it was revoked with --force, take it out of this location by hand, then delete this entry",
             );
             continue;
         };
@@ -602,8 +637,11 @@ fn keygen_command(options: Options, out: &mut String) -> Result<(), String> {
     }
     let secret = SecretKey::from_seed(random_32()?);
     write_private(&secret_path, format!("{}\n", secret.to_text()).as_bytes())?;
-    std::fs::write(&public_path, format!("{}\n", secret.public().to_text()))
-        .map_err(|e| format!("{}: {e}", public_path.display()))?;
+    write_atomic(
+        &public_path,
+        format!("{}\n", secret.public().to_text()).as_bytes(),
+        false,
+    )?;
     let _ = writeln!(
         out,
         "secret key written to {} (readable by you only): it signs manifests; keep it off every server.\npublic key written to {}: give it to servers with --manifest-key.",
@@ -630,8 +668,7 @@ fn sign_command(options: Options, out: &mut String) -> Result<(), String> {
     let mut signature_path = manifest_path.as_os_str().to_owned();
     signature_path.push(".sig");
     let signature_path = PathBuf::from(signature_path);
-    std::fs::write(&signature_path, secret.sign(&manifest))
-        .map_err(|e| format!("{}: {e}", signature_path.display()))?;
+    write_atomic(&signature_path, secret.sign(&manifest).as_bytes(), false)?;
     let _ = writeln!(
         out,
         "signature written to {}.\nShip it with the manifest; sign again after any change.",
@@ -659,30 +696,51 @@ fn pretty(value: &Value) -> String {
 /// Writes a file readable by its owner only, replacing it in one step so a
 /// half-written manifest is never left behind.
 fn write_private(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    write_atomic(path, bytes, true)
+}
+
+/// Replaces a file in one step: a temporary file beside it, then a rename.
+/// When `private`, the file is readable by its owner only.
+///
+/// The temporary file has a random name and is made with `create_new`, which
+/// refuses a file, or a symlink, that is already there: what is written, which
+/// may be a manifest full of tokens, cannot be led elsewhere through a link
+/// planted at a name that could be guessed.
+fn write_atomic(path: &Path, bytes: &[u8], private: bool) -> Result<(), String> {
     let error = |e: std::io::Error| format!("{}: {e}", path.display());
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
+    let mut random = [0u8; 8];
+    getrandom::fill(&mut random)
+        .map_err(|error| format!("the system random source failed: {error}"))?;
+    let mut name = std::ffi::OsString::from(".");
+    name.push(
+        path.file_name()
+            .ok_or_else(|| format!("{}: does not name a file", path.display()))?,
+    );
+    name.push(".");
+    for byte in random {
+        name.push(format!("{byte:02x}"));
+    }
+    name.push(".tmp");
+    let temporary = path.with_file_name(name);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    {
+    if private {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
+    #[cfg(not(unix))]
+    let _ = private;
     let mut file = options.open(&temporary).map_err(error)?;
-    #[cfg(unix)]
-    {
-        // `mode` only applies when the file is created; a leftover temporary
-        // file would keep whatever permissions it had.
-        use std::os::unix::fs::PermissionsExt;
-        file.set_permissions(std::fs::Permissions::from_mode(0o600))
-            .map_err(error)?;
+    let written = (|| {
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&temporary, path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&temporary);
     }
-    std::io::Write::write_all(&mut file, bytes).map_err(error)?;
-    file.sync_all().map_err(error)?;
-    drop(file);
-    std::fs::rename(&temporary, path).map_err(error)
+    written.map_err(error)
 }
 
 /// Today's date in UTC, written YYYY-MM-DD.

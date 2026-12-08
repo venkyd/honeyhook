@@ -31,7 +31,7 @@ The CLI's own output is safe to read: it names tokens by id only.
 | To know what exists and what expires soon | `honeyhook status --manifest M [--expiring-days N]` (exit 1: expired or expiring) |
 | A decoy replaced, for example after it leaked | `honeyhook rotate --manifest M --placements P --reason leak <id> ...` |
 | A decoy taken out of its location | `honeyhook retire --manifest M --placements P <id> ...` |
-| A decoy to stop matching at once | `honeyhook revoke --manifest M --placements P <id> ...` |
+| A decoy to stop matching | `honeyhook revoke --manifest M --placements P <id> ...` (exit 1 and `NOT REVOKED`: it could not be taken out of a location, so it still matches) |
 
 Options worth knowing:
 
@@ -39,11 +39,17 @@ Options worth knowing:
 - `--kubectl <path>` when placements are in Kubernetes Secrets.
 - `--key <secret key file>` on rotate, retire and revoke when the manifest is signed (the command says so if it is needed). Ask the user for the key file's path; do not read it.
 - `--reason leak|schedule|other` is recorded in the audit log.
+- `--timeout <seconds>` (default 60) on plant, verify, rotate, retire and revoke: how long `kubectl` or a placement's command may take before it is stopped and the placement reported as failed.
+- `--force` on revoke: revoke a decoy even though it could not be taken out of a location. Only when the user asks for it: the decoy then stays planted, matches nothing, and `verify` reports its placement as `UNKNOWN` until the user cleans the location and deletes the entry.
+
+If rotate was interrupted or failed, run the same rotate again: it takes up the replacement the earlier run made and does not make another.
 
 Run `honeyhook` with no arguments for the full usage.
 
 ## Reporting
 
-Relay the CLI's lines and its exit code. A line with `FAILED`, `NOT REMOVED`, `ABSENT`, `MISSING`, `RETIRED`, `UNPLACED`, `UNREADABLE`, `EXPIRED` or `EXPIRING` in capitals needs the user's attention: say which id and location, and what the line says. Do not investigate by looking at the location yourself.
+Relay the CLI's lines and its exit code. A line with `FAILED`, `NOT REMOVED`, `NOT REVOKED`, `ABSENT`, `MISSING`, `RETIRED`, `UNPLACED`, `UNKNOWN`, `UNREADABLE`, `EXPIRED` or `EXPIRING` in capitals, or one that starts with `warning:`, needs the user's attention: say which id and location, and what the line says. Do not investigate by looking at the location yourself.
+
+An expired decoy still matches, and so does a retired one; only revoke (or `rotate --revoke`) stops a decoy matching.
 
 After rotate, retire or revoke, remind the user that servers loading a hashed or signed copy of the manifest need it hashed and signed again (`honeyhook hash`, `honeyhook sign`).

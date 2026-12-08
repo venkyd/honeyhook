@@ -16,8 +16,8 @@ Levels required of it: exact, decoding.
 | manifest | plaintext-invalid | exact | 56 | 56 | 0 | 0 |
 | manifest | hashed-valid | exact | 5 | 5 | 0 | 0 |
 | manifest | hashed-invalid | exact | 32 | 32 | 0 | 0 |
-| placement | valid | - | 9 | 9 | 0 | 0 |
-| placement | refused | - | 25 | 25 | 0 | 0 |
+| placement | valid | - | 11 | 11 | 0 | 0 |
+| placement | refused | - | 31 | 31 | 0 | 0 |
 | signature | valid | - | 5 | 5 | 0 | 0 |
 | signature | refused | - | 25 | 25 | 0 | 0 |
 | trace | valid | - | 21 | 21 | 0 | 0 |
@@ -31,6 +31,6 @@ Levels required of it: exact, decoding.
 | verdict | tenant | exact | 8 | 8 | 0 | 0 |
 | verdict | hashed | exact | 20 | 20 | 0 | 0 |
 | verdict | stream | exact | 11 | 11 | 0 | 0 |
-| total |  |  | 410 | 410 | 0 | 0 |
+| total |  |  | 418 | 418 | 0 | 0 |
 
 No case failed.
