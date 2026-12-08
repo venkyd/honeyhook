@@ -20,13 +20,13 @@ What honeyhook is for, what has been built, and what is planned. How it is built
 
 ## Releases
 
-No release has a final tag yet. Each of v0.1, v0.2 and v0.3 is built and tagged as a release candidate; the latest tag is `v0.3.0-rc.1`. Nothing is published to crates.io or PyPI.
+v0.1 and v0.2 were built and tagged as release candidates only. v0.3 is the first published release: version 0.3.0 of the crates is on crates.io and of the Python package on PyPI.
 
 | Release | Status | Contents |
 |---|---|---|
 | v0.1 | Built; tag `v0.1.0-rc.1` | Core crate, hook server with dry-run mode, CLI `generate` and `verify`, benchmark tiers 0 to 2 |
 | v0.2 | Built; tags `v0.2.0-rc.1`, `v0.2.0-rc.2` | Gateway middleware, Envoy filter, streaming matcher, MCP proxy with session quarantine, Python package, OCSF alerts, hot reload, signed and hashed manifests, first version of the open spec |
-| v0.3 | Built; tag `v0.3.0-rc.1` | Planters, rotation, retirement and revocation, scanner allowlists, coverage, benchmark tiers 3 and 4, open spec 1.0 with a conformance suite |
+| v0.3 | Published as 0.3.0 | Planters, rotation, retirement and revocation, scanner allowlists, coverage, benchmark tiers 3 and 4, open spec 1.0 with a conformance suite |
 
 ### Exit criteria, and how far each was met
 
@@ -41,7 +41,7 @@ No release has a final tag yet. Each of v0.1, v0.2 and v0.3 is built and tagged 
 - *One end-to-end demo with a non-Claude model.* Not fully met. [demo/gateway](../demo/gateway/README.md) speaks the OpenAI chat completions format, but it has been run only with a scripted stand-in for the model.
 - *Zero false positives on the benchmark's negative set.* Met: 0 of 3,468.
 - *Python and Rust score identically on the benchmark.* Met: the two give the same answer to every request of the corpus ([EQUIVALENCE.md](../bench/results/latest/EQUIVALENCE.md)).
-- *Python package on PyPI.* Not met. Wheels are built and tested in CI for Linux, macOS and Windows and kept as workflow artifacts; none is published.
+- *Python package on PyPI.* Not met in v0.2; met with 0.3.0, which publishes wheels for Linux, macOS and Windows and a source package.
 - Also untested outside this repository: the MCP proxy has run only against a fake server, the Envoy filter only against Envoy v1.40.2, and the gateway middleware has not run in front of a real vendor.
 
 **v0.3**
@@ -93,7 +93,6 @@ Not scheduled, and not built.
 
 **Packaging**
 
-- Final tags, and publishing to crates.io and PyPI.
 - A container image and a Helm chart for the server and the proxy. Today the `Dockerfile` builds an image of the hook server; none is published.
 - An SBOM with each release. Release archives already carry checksums and signed build provenance.
 - WASM bindings for the core.

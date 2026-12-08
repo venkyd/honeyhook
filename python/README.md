@@ -4,7 +4,13 @@ Honeytokens for AI agents. Decoy secrets are planted where no agent should look,
 
 It is a thin wrapper around the Rust core (`crates/core`), compiled into the package with PyO3. There is no matching logic in Python, so the Python and Rust releases give the same answers at the same scan speed.
 
-> **Not on PyPI yet.** `pip install honeyhook` does not install this project. Until it is published, build it from source as shown below.
+## Install
+
+```sh
+pip install honeyhook
+```
+
+Needs CPython 3.11 or later. There are wheels for Linux (x86_64 and aarch64), macOS (Apple Silicon and Intel) and Windows (x86_64); on anything else pip builds from the source package, which needs a Rust toolchain (1.85 or later).
 
 ## Install from source
 

@@ -2,15 +2,17 @@
 
 Pre-1.0: the library API and the command line may change between minor versions. The file formats (manifest, signature, placement file, trace) and the verdict protocol follow the versioning policy of the [open spec](docs/spec/README.md), which is at 1.0.
 
-## Unreleased (since 0.3.0-rc.1)
+## 0.3.0
+
+The first published release: the eight crates are on crates.io and the Python package is on PyPI.
+
+Since the release candidate `v0.3.0-rc.1`:
 
 - The hook defaults to a three-second decoding budget and accepts an optional server-side verdict deadline.
 - Optional audit references join Claude Activity Feed denials to OCSF findings.
 - Each alert destination has an independent delivery queue. The hook reports cumulative delivery, drop, and failure counts.
 - The benchmark reports matches, incomplete screens, and errors. The design page diagrams the path from token management to verdict and alert delivery.
 - The planning document at the repository root is replaced by `docs/ROADMAP.md` (what is built and what is planned) and `docs/DECISIONS.md` (why things are the way they are). `docs/DESIGN.md` now covers 0.3.
-
-## 0.3.0 (release candidate)
 
 Added:
 
@@ -26,7 +28,7 @@ Added:
 
 Changed:
 
-- The repository is public. Release archives built from now on carry signed build provenance (`gh attestation verify`). Nothing is published to crates.io or PyPI yet.
+- The repository is public. Release archives built from now on carry signed build provenance (`gh attestation verify`).
 
 Fixed after review, before release. The new commands were reviewed line by line, as the 0.2 enforcement points were:
 
