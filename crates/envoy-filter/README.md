@@ -199,12 +199,19 @@ that you name. None is named by default.
 | `--alert-label-header <key=name>` | A label whose value is read from the header `name` |
 
 A header's value is used only if the request has the header exactly once,
-the value is 1 to 256 bytes of UTF-8 without control characters, and it
-holds no token (it is screened as the body is). Otherwise the member is left
-out; a value is never cut short. The filter refuses to start on a label that
-breaks the rules: a key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and
-`-`. A label from `--alert-label` wins over one from a header with the same
-key.
+the value is 1 to 256 bytes of UTF-8 without control or invisible format
+characters, and nothing is found in it (it is screened as the body is).
+Otherwise the member is left out; a value is never cut short. The values that
+pass are screened once more joined together: if a token turns up across two
+of them, the alert carries none. With small decode limits a clean value that
+looks like base64 or hex (a 48-character hexadecimal trace id, say) can
+itself exceed the decode budget when it is screened, and is then left out.
+
+The filter refuses to start on a label that breaks the rules: a key is 1 to
+64 characters from `a-z`, `0-9`, `_`, `.` and `-`, and starts with a letter
+or a digit. It also refuses a header name that starts with `--`, which is
+the next option after a name that was forgotten. A label from `--alert-label`
+wins over one from a header with the same key.
 
 These headers describe the caller and do not authenticate it. Name headers
 that Envoy or your identity filter sets or overwrites, not ones a client can

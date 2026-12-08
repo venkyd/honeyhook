@@ -22,24 +22,31 @@ Added:
 
   The gateway entries are methods of `ScreenLayer` that name a request header; the Envoy filter's options do the same. No header is named by default.
 - **Labels in alerts.** `unmapped.labels` is an object of up to 16 string values, such as `{"env":"prod"}`. Set them with `--alert-label key=value` at the hook server, the Envoy filter and the MCP proxy, `ScreenLayer::alert_label` at the gateway, and `labels=` in Python. They can also come from the request: the string members of the hook request's `metadata` map, a header named with `ScreenLayer::alert_label_header` or `--alert-label-header key=header-name`. A label you set wins over one from the request, and is always written.
-- **Core API.** `honeyhook_core::alert`: `AlertContext`, `AlertLabels`, `AlertLabelError`, `Alert::to_ocsf_with_context`, `screen_context_value`, `context_value_fits`, `label_key_fits`, and the limits `CONTEXT_VALUE_MAX_BYTES`, `MAX_LABELS` and `LABEL_KEY_MAX_CHARS`. `honeyhook_enforce::add_alert_label` parses `--alert-label`. `honeyhook_gateway` re-exports `AlertLabelError`.
-- **Python.** `ocsf_alert` takes the keyword arguments in the table, `labels=`, and `matcher=`, which screens them.
-- **Open spec 1.1.** The alert format gains these members ([docs/spec/alert-format.md](docs/spec/alert-format.md#caller-context)). The conformance suite has a new claim, `alert-context`, and 28 cases for it: 464 in all, and honeyhook passes them.
+- **Core API.** `honeyhook_core::alert`: `AlertContext` (with `AlertContext::screened`, which screens what came from a request), `AlertLabels`, `AlertLabelError`, `Alert::to_ocsf_with_context`, `screen_context_value`, `context_value_fits`, `breaks_a_line_or_hides`, `label_key_fits`, and the limits `CONTEXT_VALUE_MAX_BYTES`, `MAX_LABELS`, `MAX_LABELS_OFFERED` and `LABEL_KEY_MAX_CHARS`. `honeyhook_enforce::add_alert_label` parses `--alert-label`. `honeyhook_gateway` re-exports `AlertLabelError`.
+- **Python.** `ocsf_alert` takes the keyword arguments in the table and `labels=`. [python/README.md](python/README.md) says how they are screened.
+- **Open spec 1.1.** The alert format gains these members ([docs/spec/alert-format.md](docs/spec/alert-format.md#caller-context)). The conformance suite has a new claim, `alert-context`, and 54 cases for it: 490 in all, and honeyhook passes them.
+
+Changed:
+
+- **Hook-server alerts now say who sent the request, with no option to set.** When the request body has `actor.id`, `source.application`, `session_id` or `model`, the alert carries `unmapped.actor_id`, `unmapped.source_application`, `unmapped.session_id` and `unmapped.model`; the string members of a non-empty `metadata` become `unmapped.labels`. There is no flag to turn this off. A consumer that ignores members it does not know is unaffected; one that compares whole events, or that must not store an account id, needs to know.
+- **The hook server sends its verdict before it makes the alert.** The alert's `time` is still when the verdict was reached.
+- **The gateway screens the request reference with the request's own matcher too**, not only with the matcher for every tenant. With a `MatcherSet` whose tenant matchers have tokens or passes the matcher for every tenant lacks, a reference in which only the tenant's matcher finds something is now left out of the alert, as it should have been.
 
 Unchanged:
 
-- **With nothing configured, alerts are byte for byte what 0.3.0 wrote**, except at the hook server, where a request that carries `actor.id`, `source.application`, `session_id`, `model` or a non-empty `metadata` now has them in its alert.
+- **At the gateway, the Envoy filter, the MCP proxy and in the core, alerts with nothing configured are byte for byte what 0.3.0 wrote.**
 - No existing member of the alert changed. `unmapped.session`, the MCP proxy's session name, is as it was, and is a different member from the new `unmapped.session_id`. No file format changed; every `version` is still `1`. A consumer of spec 1.0 reads the new events, since it ignores members it does not know.
 - No existing public function, type or option changed. `Alert::to_ocsf` and `to_ocsf_with_verdict_reference` give the output they gave.
-- A request that is allowed costs what it did. The hook server reads the caller's members out of the body only when it writes an alert: about 20 ms for a 32 MiB body at worst, and microseconds when the members come before `messages`.
+- A request that is allowed costs what it did, and no verdict waits for an alert. The hook server reads the caller's members out of the body only when it writes an alert, after the reply has been sent, on the thread that served the request. That takes microseconds when the members come before `messages`, about 20 ms for a 32 MiB body when they come after, and up to about 200 ms for the worst 64 MiB body a request can be made into.
 
 To know:
 
 - **These are claims, not authentication.** The alert repeats what the request or the host said. Claude Code asserts its own `session_id`; `source.application` is advisory; a gateway header is whatever the caller sent unless your front end overwrites it.
 - **No email address is carried.** The hook request has the account's email address and honeyhook does not read it. There is no option for it.
 - **No agent, run or task at the Claude hook server.** Claude's request does not carry them. Use `--alert-label` there, or supply them at the gateway, the MCP proxy or in Python.
-- **Values are screened and bounded.** A value taken from a request is scanned with the request's matcher and passes, and left out if anything is found. A value is 1 to 256 bytes with no control character; a longer one is left out, never cut short. A label key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-`. A label that breaks a rule is dropped when it came from a request, and stops the program at start when you set it.
-- In Python the values are screened only when you pass `matcher=`.
+- **Values are screened and bounded.** A value taken from a request is scanned with the request's matcher and passes, and left out if anything is found. The values that pass are then scanned once more joined together, and all left out if that finds anything, so that a token cut in pieces across two values is not written in pieces. A value is 1 to 256 bytes with no control character, line or paragraph separator, or invisible format character ([the list](docs/spec/alert-format.md#caller-context)); a longer one is left out, never cut short. A label key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-`, and starts with a letter or a digit. A label that breaks a rule is dropped when it came from a request, and stops the program at start when you set it.
+- **With small decode limits a clean value can be left out.** A value that looks like base64 or hex, or several values joined, can exceed the decode budget when screened, and anything but an allow leaves it out.
+- **An option that needs a value does not take the next option for one.** `--agent --dry-run` is refused at start; so are the Envoy filter's `--*-header` options given another option as the header name.
 
 ## 0.3.0
 

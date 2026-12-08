@@ -85,10 +85,13 @@ All are optional, and without them the alerts are as they were.
 
 The option wins over the variable, and an empty variable counts as not set.
 The variables let an agent harness say which run this is without rewriting
-the client configuration. Each value is 1 to 256 bytes without control
-characters; a label's key is 1 to 64 characters from `a-z`, `0-9`, `_`, `.`
-and `-`. The proxy checks them when it starts and refuses to start if one is
-wrong. They are your own words, so they are not screened for tokens with
+the client configuration. Each value is 1 to 256 bytes without control or
+invisible format characters; a label's key is 1 to 64 characters from `a-z`,
+`0-9`, `_`, `.` and `-`, and starts with a letter or a digit. The proxy
+checks them when it starts and refuses to start if one is wrong. A value
+given to `--agent`, `--run` or `--task` may not start with `--`: that is the
+next option, after a value that was forgotten. An id that does start that way
+can go in the variable. They are your own words, so they are not screened for tokens with
 every alert, as the session name is not.
 
 `unmapped.session` stays what it was: the proxy's own session name
