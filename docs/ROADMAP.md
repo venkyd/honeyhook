@@ -109,7 +109,7 @@ Not scheduled, and not built.
 
 Views on any of these are welcome in an issue.
 
-- **Which public trace set should the coverage report use?** None has yet been checked for a licence and a format that would allow it. Traces of runs that wandered or were hostile are what is needed; see [the coverage section of the README](../README.md#coverage).
+- **Which public trace set should the coverage report use?** None has yet been checked for a licence and a format that would allow it. Traces of runs that wandered or were hostile are what is needed; see [the coverage section of the CLI guide](CLI.md#coverage).
 - **Is the open spec clear enough to implement?** Nobody outside the project has tried. What was unclear to a first implementer is how a 1.1 will be written; see [spec/](spec/README.md).
 - **Do the pieces hold up against the real thing?** A real non-Claude model in the gateway demo, a real MCP client and server, a real cluster, and the scanners other than gitleaks have not been tried. Reports of either outcome are useful.
 - **Which transforms do real tools produce that honeyhook misses?** Adding one to the [benchmark corpus](../bench/README.md) is useful even without a fix.

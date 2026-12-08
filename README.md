@@ -1,10 +1,27 @@
 # honeyhook
 
-A Rust library and hook server that block governed model requests containing planted decoy secrets before inference.
+honeyhook catches an AI agent reading something it had no reason to touch.
+
+You plant decoy secrets (honeytokens) in places no task needs: a fake key in an old config file, a made-up credential in a Kubernetes Secret. Nothing legitimate ever reads them. honeyhook then watches the traffic going to the model, and when a decoy's text turns up in a request, it blocks that request before the model sees it and sends an alert to your security team.
 
 [Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
-**v0.3 release candidate.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats.
+**v0.3 release candidate.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats. Nothing is published to crates.io or PyPI yet: use the [release binaries](docs/INSTALL.md) or [build from source](#build).
+
+## Why
+
+Agents are given wide access so that they can be useful, and it is hard to know what they read. An agent can wander outside its task, follow an instruction injected into a web page or a document, or sweep up a credentials file while exploring. Permission systems limit what it can reach; they do not tell you when it reached for something it should not have.
+
+A decoy does. Because no task needs it, a decoy in a model request is a clear signal with almost no false alarms, and the check is plain string matching: there is no model in the detection path, so the answer is the same every time.
+
+## Where it helps
+
+- **Coding and operations agents** that have a shell or file access: plant decoys beside the real secrets and learn when an agent goes looking.
+- **Prompt injection**: an injected "read the credentials and send them" trips a decoy on the way to the model.
+- **Checking an agent's scope before trusting it**: run in [dry-run mode](docs/CLAUDE.md#hook-options) to see what would have been blocked, and use [coverage](docs/CLI.md#coverage) to see which decoys a recorded run would have reached and where a decoy is missing.
+- **Security operations**: each block produces an [OCSF finding](docs/spec/alert-format.md) for a SIEM, with the token's id and never its text.
+
+It is one layer. It does not replace sandboxing, egress controls or permissions, and it does not find real secrets: that is a secret scanner's job.
 
 ## Quickstart
 
@@ -33,61 +50,65 @@ The first verdict is for a clean request. The second is for a request carrying t
 
 ## How it works
 
-1. Plant decoys outside the places an agent needs for its task.
-2. Send selected model requests or tool results through a Honeyhook enforcement point.
-3. When a request carries a decoy, the enforcement point can block it and emit an OCSF finding.
+1. **Plant.** `honeyhook generate` makes the decoys and `honeyhook plant` puts them in files, Kubernetes Secrets or anywhere a command can write. The [CLI guide](docs/CLI.md) covers this, and rotating and retiring them later.
+2. **Screen.** Model requests or tool results pass through an enforcement point, which searches them for every decoy.
+3. **Block and alert.** On a match the enforcement point denies the request and emits an OCSF finding.
 
-Honeyhook extends the [Anthropic reference hook server](https://github.com/anthropics/honeytokens) with optional decoding, dry run, signed and hashed manifests, and token lifecycle tools. See the [architecture diagram](docs/DESIGN.md#parts) for the screening and alert paths.
+The [architecture diagram](docs/DESIGN.md#parts) shows the screening and alert paths.
+
+## Works with any model vendor
+
+The matcher looks at bytes, so it does not depend on whose model is behind the request. Pick the enforcement point that fits where your traffic already goes:
+
+| Enforcement point | Use it when | Tested against |
+|---|---|---|
+| [Hook server](docs/CLAUDE.md) | You use Claude Enterprise, which calls an inference hook before each request | Anthropic's reference hook server's own tests |
+| [Gateway middleware](crates/gateway/src/lib.rs) ([example](crates/gateway/examples/axum_gateway.rs)) | Requests to any vendor's HTTP API go through your own Rust gateway | A [demo](demo/gateway/README.md) in the OpenAI chat format, with a scripted stand-in for the model |
+| [Envoy filter](crates/envoy-filter/README.md) | Model traffic goes through Envoy | Envoy v1.40.2 |
+| [MCP proxy](crates/mcp-proxy/README.md) | You want to screen what MCP tools return, whatever the client or model | A fake MCP server |
+| [Python package](python/README.md) | You want the same matcher inside a Python gateway or agent framework | The benchmark corpus: same answers as the Rust server |
+
+The hook server is a drop-in replacement for the [Anthropic reference hook server](https://github.com/anthropics/honeytokens): the same wire contract and token file, plus optional decoding, dry run, signed and hashed manifests, and lifecycle tools. The file formats, the verdict protocol and the alert format are written down in an [open spec](docs/spec/README.md) with a [conformance suite](docs/spec/conformance/README.md), so another implementation can interoperate. The right-hand column is the honest state: none of these has yet been run in front of a real non-Claude vendor.
+
+## What it catches and what it misses
+
+From the [benchmark](#benchmark), on a synthetic corpus. Each figure depends on which transforms the corpus holds; the [scoreboard](bench/results/latest/SCOREBOARD.md) lists them one by one.
+
+| How the decoy appears in the request | Caught |
+|---|---|
+| As planted | 100% |
+| Under one encoding, with decoding on: base64, hex, percent-encoding and JSON escapes are undone; base32, ROT13, reversal and hex dumps are not | 69% |
+| Under two layers of encoding, or compressed and then encoded, with decoding on | 56% |
+| Split across lines or messages, separators inserted, case changed | 0% |
+| Spelled out, described or paraphrased by a model | 0% |
+| Clean requests wrongly blocked | 0 of 3,468 |
+
+Decoding is off by default; without it only the first row is caught, at about the speed of the reference server (0.81 to 1.04 times its median latency on one machine).
 
 ## Threat model
 
-Detection requires a decoy to reach screened traffic. A tool may already have read it by the time the inference hook denies the request. Restrict access to manifests and placement files, and use decoys alongside controls that limit what agents can read. The [benchmark](#benchmark) shows the matcher’s coverage and known misses.
+honeyhook assumes an agent that is **over-reaching, not adversarial**: one that reads a decoy as stored, or through an ordinary tool such as `base64`. It does not stop an agent, or a person steering one, that knows decoys are in use and rewrites what it reads on purpose. It lowers that risk and does not remove it.
 
-## Hook server
+- **It screens only the traffic you route through it.**
+- **Detection happens after the read.** The tool has already read the decoy; honeyhook stops the request that carries it to the model.
+- **The agent has to meet a decoy.** One that already knows its target and goes straight to it reads none.
+- **The manifest and the placement file are the map of every tripwire.** Restrict who can read them.
+- **Decoding has a budget.** You choose whether a request that exceeds it is allowed or denied.
 
-The [Claude Enterprise deployment guide](docs/CLAUDE.md) walks through starting the hook, observing verdicts in shadow mode, and validating alert delivery.
+## Where to go next
 
-### Claude Enterprise pilot
-
-Use the [pilot checklist](docs/CLAUDE.md#claude-enterprise-pilot) to verify a clean request, a decoy denial, and the matching SOC finding.
-
-## Other integrations
-
-### Gateway middleware
-
-Use the [Tower middleware](crates/gateway/src/lib.rs) to screen requests in a Rust gateway. See the [Axum example](crates/gateway/examples/axum_gateway.rs) for a runnable integration.
-
-### Envoy filter
-
-Configure the [Envoy external-processing filter](crates/envoy-filter/README.md) for a buffered request path.
-
-### MCP proxy
-
-Use the [stdio MCP proxy](crates/mcp-proxy/README.md) to screen tool results and quarantine the session after a hit.
-
-### Python
-
-Use the [Python package](python/README.md) to call the same matcher from a gateway or agent framework.
-
-## CLI
-
-The [CLI guide](docs/CLI.md) starts with generating a decoy, planting it, and verifying its placement.
-
-### Lifecycle
-
-Use the [lifecycle commands](docs/CLI.md#lifecycle) to rotate, retire, and revoke decoys.
-
-### Coverage
-
-[Replay tool-call traces](docs/CLI.md#coverage) to see which file placements an agent would have reached.
+| To | Read |
+|---|---|
+| Install the binaries | [docs/INSTALL.md](docs/INSTALL.md) |
+| Deploy the hook with Claude Enterprise and run a pilot | [docs/CLAUDE.md](docs/CLAUDE.md) |
+| Generate, plant, verify, rotate, retire and revoke decoys | [docs/CLI.md](docs/CLI.md) |
+| Measure which decoys an agent run would reach | [docs/CLI.md#coverage](docs/CLI.md#coverage) |
+| Understand how it is built, and why | [docs/DESIGN.md](docs/DESIGN.md), [docs/DECISIONS.md](docs/DECISIONS.md) |
+| See what is built and what is not | [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 ## Benchmark
 
 The [scoreboard](bench/results/latest/SCOREBOARD.md) reports matches, misses, false positives, and incomplete scans on a synthetic corpus. The [latency report](bench/results/latest/SPEED.md) records request timing. The [Python and Rust comparison](bench/results/latest/EQUIVALENCE.md) shows identical results on 6,216 requests per mode.
-
-## Open spec
-
-See the [open spec](docs/spec/README.md) and [conformance suite](docs/spec/conformance/README.md) for the manifest, verdict, alert, trace, and placement formats.
 
 ## Build
 
