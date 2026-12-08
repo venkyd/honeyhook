@@ -15,7 +15,7 @@ honeyhook-alert.workspace = true
 honeyhook-enforce.workspace = true
 # The same four crates, at the same major versions, that upstream's server uses
 # for the signature check and the HTTP parsing.
-base64 = "0.22"
+base64 = "0.23"
 hmac = "0.12"
 httparse = "1"
 sha2 = "0.10"
