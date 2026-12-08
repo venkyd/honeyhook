@@ -6,7 +6,9 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-publish.workspace = true
+homepage.workspace = true
+keywords.workspace = true
+readme = "README.md"
 # The .proto files and the tool that regenerates src/generated are not part of the build.
 exclude = ["proto-gen"]
 

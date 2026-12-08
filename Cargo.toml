@@ -20,14 +20,16 @@ edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
 repository = "https://github.com/venkyd/honeyhook"
-# Nothing is published until the name is confirmed free on crates.io
-# (see "Decisions needed before milestone 1" in the spec).
-publish = false
+homepage = "https://github.com/venkyd/honeyhook"
+keywords = ["honeytoken", "canary", "security", "ai-agents", "llm"]
 
 [workspace.dependencies]
-honeyhook-core = { path = "crates/core" }
-honeyhook-alert = { path = "crates/alert" }
-honeyhook-enforce = { path = "crates/enforce" }
+# The version is what crates.io resolves; the path is what the workspace builds.
+# Keep both in step with [workspace.package].version.
+honeyhook-core = { path = "crates/core", version = "0.3.0" }
+honeyhook-alert = { path = "crates/alert", version = "0.3.0" }
+honeyhook-enforce = { path = "crates/enforce", version = "0.3.0" }
+honeyhook-gateway = { path = "crates/gateway", version = "0.3.0" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
