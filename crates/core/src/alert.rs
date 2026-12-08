@@ -107,6 +107,12 @@ pub fn screen_context_value<'v>(matcher: &Matcher, value: &'v str) -> Option<&'v
 /// The most labels an alert carries.
 pub const MAX_LABELS: usize = 16;
 
+/// The most labels of one request that are looked at: an enforcement point
+/// offers no more than the first this many a request gives it, so that a
+/// request cannot make an alert expensive. [`AlertLabels`] does not count
+/// offers; whoever makes them keeps to this.
+pub const MAX_LABELS_OFFERED: usize = 64;
+
 /// The longest label key, in characters.
 pub const LABEL_KEY_MAX_CHARS: usize = 64;
 
@@ -438,10 +444,20 @@ impl<'a> AlertContext<'a> {
     ///    every offered label is left out of the alert: a token cut in
     ///    pieces across several values must not reach the alert in pieces.
     ///
-    /// Labels the operator set are not screened and are always written. A
-    /// member the operator configured is set after this call, which then
-    /// does not touch it. With more than one matcher to satisfy, call this
-    /// once for each.
+    /// Labels the operator set are not screened and are always written.
+    ///
+    /// Call this last of all that came from a request: after
+    /// [`labels`](Self::labels) and after every member taken from the
+    /// request has been set. Nothing enforces the order, and a member or the
+    /// labels set after the call are not screened by it. That is also how a
+    /// member the operator configured is kept apart: set it after this
+    /// call, which then does not touch it. With more than one matcher to
+    /// satisfy, call this once for each.
+    ///
+    /// What step 2 does and does not catch: pieces of a token in values that
+    /// are next to each other in the joined text. Pieces with another value
+    /// between them are both written; they are then in separate members, so
+    /// the token's text is not in one piece anywhere on the line.
     #[must_use]
     pub fn screened(mut self, matcher: &Matcher) -> Self {
         for member in [

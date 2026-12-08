@@ -66,7 +66,7 @@ pub struct Caller {
 
 /// Only this many members of `metadata` are looked at, so that a request
 /// cannot make an alert expensive. An alert carries at most 16 labels.
-pub const METADATA_MEMBERS_READ: usize = 64;
+pub const METADATA_MEMBERS_READ: usize = honeyhook_core::alert::MAX_LABELS_OFFERED;
 
 /// The longest a JSON string of [`CONTEXT_VALUE_MAX_BYTES`] bytes can be as
 /// it is written: every byte as a `\uXXXX` escape, and the two quotes.
