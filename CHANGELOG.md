@@ -13,12 +13,19 @@ Added:
 - **Coverage.** `honeyhook coverage` replays recorded agent runs against the placement file and reports which decoys the runs would have reached, which they nearly reached, and what it could not judge. The trace format is in `docs/spec/trace-format.md`. A sample report on a synthetic trace set is in `demo/coverage/`.
 - **Benchmark tiers 3 and 4** (corpus 0.2.0): 18 nested transforms, and 8 fixed tokens spelled out or described 13 ways each. honeyhook with decoding finds 56% of tier 3 (10 transforms fully, 8 not at all: compression, three layers, base32 or reversal inside base64) and 0% of tier 4, as does every string matcher. Tiers 0 to 2 are unchanged.
 - **Expiry warnings.** The hook server and the Envoy filter write a log line for every active token within `--expiry-warning-days` of its expiry date (default 30; 0 turns it off), and for every expired one: at start, after each reload and once a day. The MCP proxy does so at start. An expired token is still matched. The warning is a log line, not an alert event.
-- **Open spec 1.0.** The manifest, verdict, alert, trace and placement formats are versioned 1.0 with a compatibility policy (`docs/spec/`). The search has two conformance levels: exact (mandatory) and decoding (optional, per pass, defined by cases). A conformance suite of 410 cases, with a language-neutral adapter contract, a runner and a small reference adapter, is in `docs/spec/conformance/`; honeyhook passes all of it. Nobody outside this project has implemented the spec yet. No format or behaviour changed from the draft.
+- **Open spec 1.0.** The manifest, verdict, alert, trace and placement formats are versioned 1.0 with a compatibility policy (`docs/spec/`). The search has two conformance levels: exact (mandatory) and decoding (optional, per pass, defined by cases). A conformance suite of 418 cases, with a language-neutral adapter contract, a runner and a small reference adapter, is in `docs/spec/conformance/`; honeyhook passes all of it. Nobody outside this project has implemented the spec yet. No format or behaviour changed from the draft.
 - **Agent skill.** `skills/honeyhook/SKILL.md` lets a coding agent run the lifecycle commands without seeing token text.
 
 Changed:
 
 - The repository is public. Release archives built from now on carry signed build provenance (`gh attestation verify`). Nothing is published to crates.io or PyPI yet.
+
+Fixed after review, before release. The new commands were reviewed line by line, as the 0.2 enforcement points were:
+
+- **Allowlists:** the gitleaks and trufflehog forms also hid real secrets in any file with a decoy's name in another directory; paths are now anchored to the scan root. The default detect-secrets baseline made `detect-secrets-hook` fail; the baseline is now built from what detect-secrets itself reports on the decoy files.
+- **Rotate, retire, revoke:** a failure partway (an unwritable log, a killed process) left the manifest, the placement file and the planted file disagreeing, and each retry added another orphan token. The state is now saved before the log, and `rotate` picks up the replacement an interrupted run left. `--revoke=false` revoked. Rotation ids could be reused. `revoke` now takes the token out of its location first and keeps it in the manifest if it cannot (`--force` overrides).
+- **Planting:** a planter command or `kubectl` that never finished hung the CLI with no output; children now have a deadline (`--timeout`, default 60 seconds) and results are printed as they happen. Planting `KEY=value` into a JSON, YAML, TOML or XML file is refused.
+- **Files:** the manifest was written through a fixed `.tmp` name that a symlink could redirect. `--key` re-signed a manifest without checking its existing signature.
 
 Known limits:
 

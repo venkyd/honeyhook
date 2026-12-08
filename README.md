@@ -315,7 +315,7 @@ Allowlists go by path, so a real secret in a file that also holds a decoy is pas
 
 ## Open spec
 
-[docs/spec](docs/spec/README.md) is version 1.0 of an open specification: the manifest (plaintext, hashed, signed), the verdict protocol (what each enforcement point answers), the alert, the trace format and the placement file. [docs/spec/conformance](docs/spec/conformance/README.md) is a suite of 410 cases that any implementation can run through a small adapter; honeyhook passes all of it. No implementation outside this project exists yet.
+[docs/spec](docs/spec/README.md) is version 1.0 of an open specification: the manifest (plaintext, hashed, signed), the verdict protocol (what each enforcement point answers), the alert, the trace format and the placement file. [docs/spec/conformance](docs/spec/conformance/README.md) is a suite of 418 cases that any implementation can run through a small adapter; honeyhook passes all of it. No implementation outside this project exists yet.
 
 ## Benchmark
 
