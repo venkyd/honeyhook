@@ -2,6 +2,8 @@
 
 [![CI](https://github.com/venkyd/honeyhook/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/venkyd/honeyhook/actions/workflows/ci.yml)
 [![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
+[![crates.io](https://img.shields.io/crates/v/honeyhook-cli?label=crates.io)](https://crates.io/crates/honeyhook-cli)
+[![PyPI](https://img.shields.io/pypi/v/honeyhook?label=PyPI)](https://pypi.org/project/honeyhook/)
 [![Rust 1.85+](https://img.shields.io/badge/rust-1.85%2B-orange)](#build)
 
 Honeyhook is a tripwire for AI agents. When a planted fake credential (a honeytoken) appears in a request it screens, Honeyhook can block the request before it reaches the model and send a security alert.
@@ -13,9 +15,19 @@ In the box: a Rust core library, a command-line tool, a hook server, a gateway m
 - **Not tied to one AI provider.** It checks the request, not the model. Five [ways to put it in the path](#not-tied-to-one-ai-provider): a Claude Enterprise hook, a gateway middleware, an Envoy filter, an MCP proxy and a Python package.
 - **Honest about its limits.** The benchmark publishes [what it misses](#what-it-catches-and-what-it-misses) as well as what it catches.
 
-[Try the demo](#quickstart) · [Install prebuilt binaries](docs/INSTALL.md) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
+[Install](#install) · [Try the demo](#quickstart) · [Deploy with Claude Enterprise](docs/CLAUDE.md)
 
-**Version 0.3.0.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats. Install with `cargo install honeyhook-cli honeyhook-server` or `pip install honeyhook`, or use the [release binaries](docs/INSTALL.md).
+**Version 0.3.0.** The library API and command line may change before 1.0. The [open spec](docs/spec/README.md) defines the versioned formats.
+
+## Install
+
+```sh
+cargo install honeyhook-cli       # the `honeyhook` command: generate, plant, verify, rotate
+cargo install honeyhook-server    # the hook server for Claude Enterprise
+pip install honeyhook             # the same matcher for Python
+```
+
+Cargo needs Rust 1.85 or later; the Python package needs CPython 3.11 or later. Prebuilt binaries, the MCP proxy and the Envoy filter are covered in the [install guide](docs/INSTALL.md). In a Rust gateway, add the middleware with `cargo add honeyhook-gateway`.
 
 ## Quickstart
 
