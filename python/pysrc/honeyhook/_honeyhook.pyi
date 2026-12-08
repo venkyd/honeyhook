@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Type stubs for the compiled module. Import these names from `honeyhook`."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from os import PathLike
 from typing import Final, Literal, TypeAlias, final
 
@@ -225,6 +225,15 @@ def ocsf_alert(
     outcome: AlertOutcome,
     request_reference: str | None = None,
     time_ms: int | None = None,
+    actor_id: str | None = None,
+    source_application: str | None = None,
+    session_id: str | None = None,
+    model: str | None = None,
+    agent_id: str | None = None,
+    run_id: str | None = None,
+    task_id: str | None = None,
+    labels: Mapping[str, str] | None = None,
+    matcher: Matcher | None = None,
 ) -> str | None:
     """Builds the alert for a verdict: one line of JSON, an OCSF Detection
     Finding, the same event the Rust enforcement points emit.
@@ -236,4 +245,18 @@ def ocsf_alert(
     (it went ahead although something was found, because the host fails open)
     or `dry_run`. `uid` must be unique at this enforcement point. `time_ms` is
     milliseconds since the Unix epoch and defaults to now.
+
+    The rest says who and what made the request, and is optional: `actor_id`
+    (the account), `source_application` (the product the request came
+    through), `session_id`, `model`, `agent_id`, `run_id`, `task_id`, and
+    `labels`, a mapping of string keys to string values. Each is written
+    under `unmapped`. A value that is empty, longer than 256 bytes or holds a
+    control character is left out, never cut short; so is a label with a key
+    that is not 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`, and
+    every label past the first 16 in order of key.
+
+    The verdict does not carry its matcher, so by default these values are
+    not screened for tokens. Pass `matcher`, the one the verdict came from,
+    and each value and each label is scanned with it and left out unless
+    nothing is found. Do so whenever a value came from the request.
     """

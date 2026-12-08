@@ -103,3 +103,103 @@ def test_text_is_escaped_not_trusted(exact: Matcher) -> None:
     event = alert(exact.scan(TOKEN.encode()), uid='a"b\nc', request_reference=" x")
     assert event["metadata"]["uid"] == 'a"b\nc'
     assert event["metadata"]["correlation_uid"] == " x"
+
+
+CONTEXT = {
+    "actor_id": "user_made_up_01",
+    "source_application": "claude-code",
+    "session_id": "session-41",
+    "model": "example-model",
+    "agent_id": "build-fixer",
+    "run_id": "run-0007",
+    "task_id": "nightly-triage",
+}
+
+
+def test_caller_context_goes_under_unmapped(exact: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    event = alert(verdict, labels={"team": "payments", "env": "prod"}, **CONTEXT)
+    assert event["unmapped"] == {
+        "enforcement_point": "python-test",
+        "dry_run": False,
+        "token_id": "env-prod-01",
+        "tenant": "payments",
+        "pass": "exact",
+        "labels": {"env": "prod", "team": "payments"},
+        **CONTEXT,
+    }
+    # Labels are written in order of key.
+    line = ocsf_alert(verdict, uid="u", enforcement_point="p", outcome="denied",
+                      labels={"team": "payments", "env": "prod"})
+    assert line is not None
+    assert '"labels":{"env":"prod","team":"payments"}' in line
+
+
+def test_without_context_the_alert_is_what_it_was(exact: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    arguments = {"uid": "u", "enforcement_point": "p", "outcome": "denied", "time_ms": 1}
+    plain = ocsf_alert(verdict, **arguments)
+    assert plain == ocsf_alert(verdict, **arguments, actor_id=None, labels=None, matcher=None)
+    assert plain == ocsf_alert(verdict, **arguments, labels={}, matcher=exact)
+    assert plain is not None
+    assert set(json.loads(plain)["unmapped"]) == {
+        "enforcement_point", "dry_run", "token_id", "tenant", "pass"
+    }
+
+
+@pytest.mark.parametrize("value", ["", "s" * 257, "\u20ac" * 86, "two\nlines", "tab\there", "nul\0"])
+def test_a_context_value_that_does_not_fit_is_left_out_not_cut(exact: Matcher, value: str) -> None:
+    event = alert(exact.scan(TOKEN.encode()), session_id=value, model="m" * 256,
+                  labels={"note": value, "env": "prod"})
+    assert "session_id" not in event["unmapped"]
+    assert event["unmapped"]["model"] == "m" * 256
+    assert event["unmapped"]["labels"] == {"env": "prod"}
+
+
+def test_with_the_matcher_a_value_that_holds_a_token_is_left_out(
+    exact: Matcher, decoding: Matcher
+) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    encoded = base64.b64encode(b"x" + TOKEN.encode()).decode()
+    arguments = {
+        "uid": "u", "enforcement_point": "p", "outcome": "denied",
+        "session_id": f"session-{TOKEN}", "run_id": encoded, "model": "example-model",
+        "labels": {"note": f"see {TOKEN}", TOKEN: "v", "env": "prod"},
+    }
+    line = ocsf_alert(verdict, **arguments, matcher=exact)
+    assert line is not None and TOKEN not in line
+    unmapped = json.loads(line)["unmapped"]
+    assert "session_id" not in unmapped
+    assert unmapped["model"] == "example-model"
+    assert unmapped["labels"] == {"env": "prod"}
+    # The same passes as the request: the exact search does not see base64.
+    assert unmapped["run_id"] == encoded
+    line = ocsf_alert(verdict, **arguments, matcher=decoding)
+    assert line is not None and TOKEN not in line and encoded not in line
+    assert "run_id" not in json.loads(line)["unmapped"]
+
+
+def test_labels_are_bounded(exact: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    many = {f"k{n:02}": "v" for n in reversed(range(20))}
+    event = alert(verdict, labels=many)
+    assert list(event["unmapped"]["labels"]) == [f"k{n:02}" for n in range(16)]
+    bad_keys = {"Env": "v", "-a": "v", "a b": "v", "": "v", "k" * 65: "v", "ok.key_1-x": "v"}
+    event = alert(verdict, labels=bad_keys)
+    assert event["unmapped"]["labels"] == {"ok.key_1-x": "v"}
+    event = alert(verdict, labels={"Env": "v"})
+    assert "labels" not in event["unmapped"]
+
+
+def test_labels_must_map_strings_to_strings(exact: Matcher) -> None:
+    verdict = exact.scan(TOKEN.encode())
+    arguments = {"uid": "u", "enforcement_point": "p", "outcome": "denied"}
+    for bad in [{"count": 7}, {7: "v"}, {"nested": {"a": "b"}}]:
+        with pytest.raises(TypeError):
+            ocsf_alert(verdict, **arguments, labels=bad)  # type: ignore[arg-type]
+    with pytest.raises((TypeError, AttributeError)):
+        ocsf_alert(verdict, **arguments, labels=["env=prod"])  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ocsf_alert(verdict, **arguments, session_id=41)  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        ocsf_alert(verdict, **arguments, matcher="exact")  # type: ignore[arg-type]

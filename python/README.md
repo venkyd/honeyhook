@@ -124,6 +124,35 @@ if line is not None:
 
 `outcome` is what the host did: `"denied"`, `"allowed"` (it failed open) or `"dry_run"`.
 
+The alert can also say who and what made the request. Every argument is keyword-only and optional, and without them the event is unchanged:
+
+```python
+line = ocsf_alert(verdict, uid=f"gateway-{request_id}", enforcement_point="python-gateway",
+                  outcome="denied", request_reference=request_id,
+                  actor_id=user_id, source_application="support-console",
+                  session_id=session_id, model=model,
+                  agent_id="build-fixer", run_id=run_id, task_id=task_id,
+                  labels={"env": "prod", "team": "payments"},
+                  matcher=matcher)
+```
+
+| Argument | Alert member |
+|---|---|
+| `actor_id` | `unmapped.actor_id`: the account, as an opaque id |
+| `source_application` | `unmapped.source_application`: the product the request came through |
+| `session_id` | `unmapped.session_id` |
+| `model` | `unmapped.model` |
+| `agent_id` | `unmapped.agent_id`: which agent, as you name it |
+| `run_id` | `unmapped.run_id`: one run of that agent |
+| `task_id` | `unmapped.task_id`: the task the run is for |
+| `labels` | `unmapped.labels`: a mapping of `str` to `str`, at most 16 |
+| `matcher` | Not written. The matcher the verdict came from, to screen the values above |
+
+- A value that is empty, over 256 bytes or holds a control character is left out. It is never cut short.
+- A label is dropped if its key is not 1 to 64 characters from `a-z`, `0-9`, `_`, `.` and `-` starting with a letter or digit, or its value breaks the rule above. Past 16, the first 16 in order of key are kept. A key or value that is not a `str` raises `TypeError`.
+- **Screening.** A verdict does not carry its matcher, so by default these values are checked for form only. Pass `matcher=` and each value, and each label's key and value, is scanned with it and left out unless nothing is found. Do this whenever a value came from the request: it is the rule the Rust enforcement points follow, and what keeps a token out of the alert.
+- These describe the caller. They do not authenticate it. There is no argument for an email address.
+
 ### Errors
 
 ```

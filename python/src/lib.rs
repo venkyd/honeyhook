@@ -16,7 +16,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use honeyhook_core::alert::{Alert, Finding, OCSF_VERSION, Outcome as AlertOutcome};
+use honeyhook_core::alert::{
+    Alert, AlertContext, AlertLabels, Finding, OCSF_VERSION, Outcome as AlertOutcome,
+    context_value_fits, screen_context_value,
+};
 use honeyhook_core::{Limits, Pass, Passes, StreamScanner, Token};
 use pyo3::buffer::PyBuffer;
 use pyo3::create_exception;
@@ -663,8 +666,23 @@ impl Stream {
 /// (it went ahead although something was found, because the host fails open)
 /// or `dry_run`. `uid` must be unique at this enforcement point. `time_ms` is
 /// milliseconds since the Unix epoch and defaults to now.
+///
+/// The rest says who and what made the request, and is optional: `actor_id`
+/// (the account), `source_application` (the product the request came
+/// through), `session_id`, `model`, `agent_id`, `run_id`, `task_id`, and
+/// `labels`, a mapping of string keys to string values. Each is written
+/// under `unmapped`. A value that is empty, longer than 256 bytes or holds a
+/// control character is left out, never cut short; so is a label with a key
+/// that is not 1 to 64 characters of `a-z`, `0-9`, `_`, `.` and `-`, and
+/// every label past the first 16 in order of key.
+///
+/// The verdict does not carry its matcher, so by default these values are
+/// not screened for tokens. Pass `matcher`, the one the verdict came from,
+/// and each value and each label is scanned with it and left out unless
+/// nothing is found. Do so whenever a value came from the request.
 #[pyfunction]
-#[pyo3(signature = (verdict, *, uid, enforcement_point, outcome, request_reference=None, time_ms=None))]
+#[pyo3(signature = (verdict, *, uid, enforcement_point, outcome, request_reference=None, time_ms=None, actor_id=None, source_application=None, session_id=None, model=None, agent_id=None, run_id=None, task_id=None, labels=None, matcher=None))]
+#[allow(clippy::too_many_arguments)]
 fn ocsf_alert(
     verdict: &Verdict,
     uid: &str,
@@ -672,7 +690,44 @@ fn ocsf_alert(
     outcome: &str,
     request_reference: Option<&str>,
     time_ms: Option<i64>,
+    actor_id: Option<&str>,
+    source_application: Option<&str>,
+    session_id: Option<&str>,
+    model: Option<&str>,
+    agent_id: Option<&str>,
+    run_id: Option<&str>,
+    task_id: Option<&str>,
+    labels: Option<&Bound<'_, PyAny>>,
+    matcher: Option<&Matcher>,
 ) -> PyResult<Option<String>> {
+    let matcher = matcher.map(|matcher| &*matcher.inner);
+    // The one check the Rust enforcement points use, when there is a
+    // matcher; without one, the rules of form alone.
+    let safe = |value: &&str| match matcher {
+        Some(matcher) => screen_context_value(matcher, value).is_some(),
+        None => context_value_fits(value),
+    };
+    let mut kept = AlertLabels::new();
+    if let Some(labels) = labels {
+        for item in labels.call_method0("items")?.try_iter()? {
+            let (key, value): (String, String) = item?
+                .extract()
+                .map_err(|_| PyTypeError::new_err("labels must map str keys to str values"))?;
+            match matcher {
+                Some(matcher) => kept.offer(matcher, &key, &value),
+                None => kept.offer_unscreened(&key, &value),
+            }
+        }
+    }
+    let context = AlertContext::new()
+        .actor_id(actor_id.filter(safe))
+        .source_application(source_application.filter(safe))
+        .session_id(session_id.filter(safe))
+        .model(model.filter(safe))
+        .agent_id(agent_id.filter(safe))
+        .run_id(run_id.filter(safe))
+        .task_id(task_id.filter(safe))
+        .labels(&kept);
     let outcome = match outcome {
         "denied" => AlertOutcome::Denied,
         "allowed" => AlertOutcome::Allowed,
@@ -708,7 +763,7 @@ fn ocsf_alert(
         finding,
         outcome,
     };
-    Ok(Some(alert.to_ocsf()))
+    Ok(Some(alert.to_ocsf_with_context(None, &context)))
 }
 
 /// The compiled part of the `honeyhook` package. Import `honeyhook` instead.

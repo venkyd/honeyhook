@@ -8,6 +8,7 @@ also checked against what the compiled module really does.
 """
 
 import pathlib
+from collections.abc import Mapping
 from typing import assert_type
 
 from honeyhook import (
@@ -93,6 +94,17 @@ def alerts(verdict: Verdict) -> str | None:
     assert_type(line, str | None)
     ocsf_alert(verdict, uid="example-2", enforcement_point="example", outcome="dry_run",
                request_reference="req_1", time_ms=1_796_000_000_000)
+    return line
+
+
+def alert_context(verdict: Verdict, matcher: Matcher, labels: Mapping[str, str]) -> str | None:
+    line = ocsf_alert(verdict, uid="example-3", enforcement_point="example", outcome="denied",
+                      actor_id="user_made_up_01", source_application="claude-code",
+                      session_id="session-41", model="example-model", agent_id="build-fixer",
+                      run_id="run-0007", task_id="nightly-triage", labels=labels, matcher=matcher)
+    assert_type(line, str | None)
+    ocsf_alert(verdict, uid="example-4", enforcement_point="example", outcome="denied",
+               actor_id=None, labels={"env": "prod"}, matcher=None)
     return line
 
 
